@@ -137,6 +137,19 @@ typedef struct {
 } WsSite;
 
 /*
+ * Inline TRAP arguments, from [[trap_inline]] in game.toml. Some games place
+ * argument bytes after a TRAP and the handler advances the stacked PC past
+ * them, so the bytes after TRAP #n are data, not code. Lengths are TOTAL
+ * inline bytes after the 2-byte TRAP opcode:
+ *   [[trap_inline]] vector = 1, bytes = 2
+ * A vector without an entry takes 0 bytes (resume at TRAP+2).
+ */
+typedef struct {
+    bool     present;
+    uint8_t  bytes;             /* fixed total inline length */
+} TrapInlineCfg;
+
+/*
  * Per-game RAM layout, parsed from the [ram_layout] table of game.toml.
  * The recompiler reads these here, then emits <prefix>_layout.c that
  * declares the runtime struct (GameRamLayout in runner/game_layout.h)
@@ -275,6 +288,10 @@ typedef struct {
     int            ws_site_count;
     int            ws_site_cap;
     GameRamLayoutCfg ram_layout;
+    /* [[trap_inline]] per TRAP vector (index = n of TRAP #n). Consumed at
+     * discovery and codegen time. trap_inline_count = vectors configured. */
+    TrapInlineCfg  trap_inline[16];
+    int            trap_inline_count;
 } GameConfig;
 
 /* Returns the widescreen site for `addr`, or NULL if none. */

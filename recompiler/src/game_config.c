@@ -559,6 +559,61 @@ bool game_config_load(GameConfig *cfg, const char *path) {
         }
     }
 
+    /* [[trap_inline]] — inline argument lengths after TRAP #n (consumed at
+     * discovery and codegen). Malformed entries fail the load: a wrong
+     * length silently decodes data as code. */
+    {
+        toml_array_t *tis = toml_array_in(root, "trap_inline");
+        if (!tis && toml_key_exists(root, "trap_inline")) {
+            /* e.g. a single [trap_inline] table instead of [[trap_inline]] */
+            fprintf(stderr, "[GameConfig] trap_inline must be an array of tables "
+                    "([[trap_inline]])\n");
+            toml_free(root);
+            return false;
+        }
+        if (tis) {
+            int n = toml_array_nelem(tis);
+            for (int i = 0; i < n; i++) {
+                toml_table_t *t = toml_table_at(tis, i);
+                toml_datum_t vd = t ? toml_int_in(t, "vector") : (toml_datum_t){0};
+                if (!t || !vd.ok || vd.u.i < 0 || vd.u.i > 15) {
+                    fprintf(stderr, "[GameConfig] [[trap_inline]] #%d: 'vector' must be 0..15\n", i);
+                    toml_free(root);
+                    return false;
+                }
+                TrapInlineCfg *ti = &cfg->trap_inline[vd.u.i];
+                if (ti->present) {
+                    fprintf(stderr, "[GameConfig] [[trap_inline]] #%d: vector %d listed twice\n",
+                            i, (int)vd.u.i);
+                    toml_free(root);
+                    return false;
+                }
+                /* An unknown key (a typo, or a form this build does not
+                 * support) fails the load rather than being ignored. */
+                const char *key;
+                for (int k = 0; (key = toml_key_in(t, k)) != NULL; k++) {
+                    if (strcmp(key, "vector") != 0 && strcmp(key, "bytes") != 0) {
+                        fprintf(stderr, "[GameConfig] [[trap_inline]] #%d (vector %d): "
+                                "unknown key '%s'\n", i, (int)vd.u.i, key);
+                        toml_free(root);
+                        return false;
+                    }
+                }
+                toml_datum_t bd = toml_int_in(t, "bytes");
+                if (!bd.ok || bd.u.i < 0 || bd.u.i > 64 || (bd.u.i & 1)) {
+                    fprintf(stderr, "[GameConfig] [[trap_inline]] #%d (vector %d): expected "
+                            "'bytes = <even 0..64>'\n", i, (int)vd.u.i);
+                    toml_free(root);
+                    return false;
+                }
+                ti->bytes = (uint8_t)bd.u.i;
+                ti->present = true;
+                cfg->trap_inline_count++;
+            }
+            printf("[GameConfig] [[trap_inline]] loaded: %d vectors\n", cfg->trap_inline_count);
+        }
+    }
+
     /* Inline [functions] / [[jump_table]] / [[protected_range]] from
      * the root document — same merge function as the discovery files. */
     bool ok = merge_toml(cfg, root, path);
