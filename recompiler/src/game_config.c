@@ -592,21 +592,49 @@ bool game_config_load(GameConfig *cfg, const char *path) {
                  * support) fails the load rather than being ignored. */
                 const char *key;
                 for (int k = 0; (key = toml_key_in(t, k)) != NULL; k++) {
-                    if (strcmp(key, "vector") != 0 && strcmp(key, "bytes") != 0) {
+                    if (strcmp(key, "vector") != 0 && strcmp(key, "bytes") != 0 &&
+                        strcmp(key, "selector") != 0 && strcmp(key, "selector_bytes") != 0) {
                         fprintf(stderr, "[GameConfig] [[trap_inline]] #%d (vector %d): "
                                 "unknown key '%s'\n", i, (int)vd.u.i, key);
                         toml_free(root);
                         return false;
                     }
                 }
+                /* The form is chosen by which keys are present, whatever
+                 * their types, so a wrongly typed key is an error rather
+                 * than a silent fall-back to the other form. */
+                bool sel_key   = toml_key_exists(t, "selector");
+                bool bytes_key = toml_key_exists(t, "bytes");
+                bool sb_key    = toml_key_exists(t, "selector_bytes");
+                char sel[16] = {0};
+                bool has_sel = toml_string_into(t, "selector", sel, sizeof(sel));
                 toml_datum_t bd = toml_int_in(t, "bytes");
-                if (!bd.ok || bd.u.i < 0 || bd.u.i > 64 || (bd.u.i & 1)) {
+                toml_array_t *sb = toml_array_in(t, "selector_bytes");
+                bool ok = true;
+                if (sel_key) {
+                    if (!has_sel || strcmp(sel, "u16") != 0 || bytes_key || !sb) ok = false;
+                    int m = sb ? toml_array_nelem(sb) : 0;
+                    if (m < 1 || m > GAMECFG_TRAP_SELECTOR_MAX) ok = false;
+                    for (int k = 0; ok && k < m; k++) {
+                        toml_datum_t e = toml_int_at(sb, k);
+                        /* A selector entry counts the selector word itself. */
+                        if (!e.ok || e.u.i < 2 || e.u.i > 64 || (e.u.i & 1)) ok = false;
+                        else ti->selector_bytes[k] = (uint8_t)e.u.i;
+                    }
+                    ti->selector_count = ok ? m : 0;
+                    ti->has_selector = true;
+                } else {
+                    if (!bd.ok || bd.u.i < 0 || bd.u.i > 64 || (bd.u.i & 1) || sb_key) ok = false;
+                    else ti->bytes = (uint8_t)bd.u.i;
+                }
+                if (!ok) {
                     fprintf(stderr, "[GameConfig] [[trap_inline]] #%d (vector %d): expected "
-                            "'bytes = <even 0..64>'\n", i, (int)vd.u.i);
+                            "'bytes = <even 0..64>' or 'selector = \"u16\", selector_bytes = "
+                            "[<even 2..64>, ...]' (at most %d entries)\n",
+                            i, (int)vd.u.i, GAMECFG_TRAP_SELECTOR_MAX);
                     toml_free(root);
                     return false;
                 }
-                ti->bytes = (uint8_t)bd.u.i;
                 ti->present = true;
                 cfg->trap_inline_count++;
             }

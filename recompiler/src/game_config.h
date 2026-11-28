@@ -140,13 +140,21 @@ typedef struct {
  * Inline TRAP arguments, from [[trap_inline]] in game.toml. Some games place
  * argument bytes after a TRAP and the handler advances the stacked PC past
  * them, so the bytes after TRAP #n are data, not code. Lengths are TOTAL
- * inline bytes after the 2-byte TRAP opcode:
+ * inline bytes after the 2-byte TRAP opcode, including any selector word:
  *   [[trap_inline]] vector = 1, bytes = 2
- * A vector without an entry takes 0 bytes (resume at TRAP+2).
+ *   [[trap_inline]] vector = 9, selector = "u16", selector_bytes = [2,6,6,6,6]
+ * The selector form reads the big-endian word at TRAP+2 from the ROM at
+ * recompile time (ROM sites only) and indexes selector_bytes with it. A
+ * vector without an entry takes 0 bytes (resume at TRAP+2).
  */
+#define GAMECFG_TRAP_SELECTOR_MAX 16
+
 typedef struct {
     bool     present;
-    uint8_t  bytes;             /* fixed total inline length */
+    bool     has_selector;      /* selector = "u16" */
+    uint8_t  bytes;             /* fixed total inline length (no selector) */
+    uint8_t  selector_bytes[GAMECFG_TRAP_SELECTOR_MAX];
+    int      selector_count;    /* selector values 0..count-1 are defined */
 } TrapInlineCfg;
 
 /*
