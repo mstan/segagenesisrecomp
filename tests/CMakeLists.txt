@@ -60,7 +60,7 @@ foreach(_hd_planes 0 1)
     add_test(NAME vdp_hd_jobs_${_hd_planes} COMMAND vdp_hd_jobs_${_hd_planes}_test)
 endforeach()
 add_executable(vdp_hd_machine_restore_test runtime/vdp_hd_machine_restore_test.c
-    ../runner/video/genesis_machine.c ../runner/video/genesis_vdp.c ../runner/video/genesis_raster_jobs.c)
+    ../runner/video/genesis_machine.c ../runner/genesis_stage.c ../runner/video/genesis_vdp.c ../runner/video/genesis_raster_jobs.c)
 target_include_directories(vdp_hd_machine_restore_test PRIVATE ../runner/video ../runner ../runner/include ../runner/external/superzazu)
 target_compile_features(vdp_hd_machine_restore_test PRIVATE c_std_11)
 target_compile_definitions(vdp_hd_machine_restore_test PRIVATE GENESIS_HD_JOBS=1 GENESIS_BATCHED_PLANES=1)
@@ -84,7 +84,7 @@ endif()
 add_test(NAME game_video_frame COMMAND game_video_frame_test)
 add_subdirectory(segacd)
 enable_language(CXX)
-add_executable(sim_step_test runtime/sim_step_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/sim_step.c")
+add_executable(sim_step_test runtime/sim_step_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/sim_step.c" "${CMAKE_CURRENT_LIST_DIR}/../runner/genesis_stage.c")
 target_include_directories(sim_step_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/include" "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu" "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon")
 add_test(NAME sim_step COMMAND sim_step_test)
 
@@ -402,6 +402,7 @@ add_test(NAME vdp_sprite_limit COMMAND vdp_sprite_limit_test)
 add_executable(vdp_host_sprite_test runtime/vdp_host_sprite_test.c
     "${CMAKE_CURRENT_LIST_DIR}/../runner/video/genesis_vdp.c"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/video/genesis_machine.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/genesis_stage.c"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu/z80.c")
 target_include_directories(vdp_host_sprite_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner/video"
     "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu")
@@ -409,6 +410,7 @@ add_test(NAME vdp_host_sprite COMMAND vdp_host_sprite_test)
 add_executable(vdp_host_sprite_batched_test runtime/vdp_host_sprite_test.c
     "${CMAKE_CURRENT_LIST_DIR}/../runner/video/genesis_vdp.c"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/video/genesis_machine.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/genesis_stage.c"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu/z80.c")
 target_include_directories(vdp_host_sprite_batched_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner/video"
     "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu")
@@ -431,7 +433,8 @@ add_test(NAME genesis_bus_sram COMMAND genesis_bus_sram_test)
 
 add_executable(genesis_machine_sram_state_test
     runtime/genesis_machine_sram_state_test.c
-    "${CMAKE_CURRENT_LIST_DIR}/../runner/video/genesis_machine.c")
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/video/genesis_machine.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/genesis_stage.c")
 target_include_directories(genesis_machine_sram_state_test PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../runner"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/video"

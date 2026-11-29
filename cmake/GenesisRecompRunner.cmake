@@ -51,6 +51,7 @@ endif()
 
 set(GENESIS_RUNNER_CORE_SOURCES
     main.c
+    genesis_stage.c
     host_wait.c
     sim_step.c
     engine_worker.c
@@ -103,6 +104,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
 # deliberate divergence the reconciler must not paper over.
 set(GENESIS_RUNNER_RECONCILED_SOURCES
     rb_capture.c
+    genesis_stage.c
     host_wait.c
     cosim_state.c
     sim_step.c

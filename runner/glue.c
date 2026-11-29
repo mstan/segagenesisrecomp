@@ -48,6 +48,7 @@ static int s_native_pc_scope,s_native_instruction_open,s_native_vblank_completed
 #include "game_layout.h"
 #include "game_spec.h"
 #include "runtime_evidence.h"
+#include "genesis_stage.h"
 
 int genesis_game_instruction_hook(uint32_t pc)
 {
@@ -422,8 +423,11 @@ int recomp_dispatch_ram_stub(uint32_t addr)
     static uint32_t s_reported_addr;
     uint32_t exit_pc = 0;
     M68kiStatus st = m68k_interp_run_ram_handler(addr, &exit_pc);
+    gunit_add(GUNIT_RAM_CALLS, 1);
+    gunit_add(GUNIT_RAM_INSNS, g_m68ki_insn_count);
     if (st == M68KI_OK)
         return 1;
+    gunit_add(GUNIT_RAM_FAILURES, 1);
 
     if (s_reported_addr != addr) {
         s_reported_addr = addr;
@@ -719,6 +723,8 @@ static int create_game_fiber(uint32_t resume_pc)
 static MainCpuClock s_main_cpu_clock;
 static uint32_t s_main_cpu_stalls;
 static int s_irq_in_progress = 0; /* also excludes interleaved IRQs from acceleration */
+/* A7 at the start of the interrupt handler body being delivered (floor use). */
+static uint32_t s_irq_entry_sp = 0xFFFFFFFFu;
 static int     s_game_yielded_vblank = 0;
 static int s_state_requested,s_state_parked;
 void glue_state_boundary_request(int requested)
@@ -984,6 +990,7 @@ static void own_deliver_vint(GVDP *vdp)
     uint8_t vbla_routine_at_entry =
         glue_peek8(g_game_layout.vint_routine_addr & 0xFFFFFF);
 #endif
+    s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
     if (genesis_force_interp()) {
         /* Interpret the V-int handler body from the level-6 autovector; delivery
          * (A7/stack save-restore, stamp rebase, cycle charging) is identical. */
@@ -1064,6 +1071,7 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     s_irq_in_progress = 1;
     uint8_t saved_vb = vdp->in_vblank; vdp->in_vblank = 1;
     g_rte_pending = 0; g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
+    s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
     if (genesis_force_interp()) {
         m68k_interp_run_handler(m68k_read32(level == 6 ? 0x78 : 0x70) & 0xFFFFFFu);
     } else
@@ -1163,6 +1171,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         g_rte_pending = 0; g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
         /* H-int handler cycles owe raster time too (same rule as V-int). */
         uint32_t cyc_before = g_audio_cycle_counter;
+        s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
         if (genesis_force_interp()) {
             /* Interpret the H-int handler body from the level-4 autovector. */
             m68k_interp_run_handler(m68k_read32(0x70) & 0xFFFFFFu);
@@ -2339,38 +2348,19 @@ static void floor_unsafe_record(uint32_t miss_addr, uint32_t run_at,
     if (runtime_evidence_add(RT_EVIDENCE_FLOOR_UNSAFE, miss_addr, g_frame_count, note))
         runtime_evidence_sync(RT_EVIDENCE_FLOOR_UNSAFE);
 }
-/* Floor enable switch (GENESIS_FLOOR=1/on/yes). DEFAULT OFF: opt-in.
- *
- * The interpreter is validated 0-divergence vs clown68000 and works in-game on
- * Sonic 1 (it correctly executes interior-label "Duff's-device" misses that the
- * static dispatch can only no-op). But it does NOT yet model the per-instruction
- * cycle accounting + glue_check_vblank() that the generated native code emits,
- * so a floor run that should span a VBlank skips it — harmless for short
- * mid-game handlers, but it desyncs timing-sensitive code (Sonic 3&K froze at
- * frame ~2014 from a frame-5 boot miss; A/B-confirmed it's the floor's
- * EXECUTION, not pre-existing). Until that interaction is root-caused, the floor
- * ships OFF by default so no game regresses; enable per-game where validated. */
-static int floor_enabled(void) {
-    static int e = -1;
-    if (e < 0) {
-        const char *v = getenv("GENESIS_FLOOR");
-        if (v) {
-            /* Env var overrides in EITHER direction (1/on/yes vs 0/off/no). */
-            e = (v[0] == '1' || v[0] == 'o' || v[0] == 'O' || v[0] == 'y' || v[0] == 'Y') ? 1 : 0;
-            fprintf(stderr, "[FLOOR] %s via GENESIS_FLOOR=%s\n",
-                    e ? "ENABLED" : "DISABLED", v);
-        } else {
-            /* Per-game default: games without full disasm coverage (RKA) run
-             * the miss-fallback + floor_coverage.toml feedback loop always-on;
-             * disasm-complete games keep misses loud-and-fatal-ish. */
-            e = g_game_spec.tier3_floor_default ? 1 : 0;
-            if (e) fprintf(stderr, "[FLOOR] ENABLED by game spec default\n");
-        }
-    }
-    return e;
-}
+/* The Tier-3 floor is always on; there is no switch. A computed-dispatch miss
+ * is guest code the static recompiler did not emit. It runs on the clean-room
+ * interpreter, which charges per-instruction cycles and reaches
+ * glue_check_vblank() like the generated tail (m68k_interp.c
+ * interp_account_cycles). Every run is counted in the exit path audit
+ * (floor_runs / floor_insns) and recorded in floor_coverage.toml as a lead to
+ * compile. A miss is still not executed when the floor declines it (unsafe
+ * exit or unrunnable target, then blacklisted), when its address is already
+ * blacklisted, or when the target cannot be run (out of ROM/RAM, odd
+ * address); those are counted as misses skipped. */
 
-void genesis_log_dispatch_miss(uint32_t addr)
+/* 1 when the missed code was executed (by the floor); 0 when it was skipped. */
+static int log_dispatch_miss_body(uint32_t addr)
 {
     g_miss_count_any++;
     g_miss_last_addr  = addr;
@@ -2395,8 +2385,31 @@ void genesis_log_dispatch_miss(uint32_t addr)
      * recorded loudly and declined, never silently resumed (oracle-parity
      * charter: interpreter fallback is fine, silent corruption is defeat).
      *
-     * Default OFF (GENESIS_FLOOR); enabled per game where validated. */
-    if (floor_enabled() && !s_in_floor && !floor_blacklisted(addr)) {
+     * Always on; runs are counted in the exit path audit. */
+    /* A missed interrupt handler body, dispatched by the delivery itself: no
+     * return address was pushed, so run it handler-style to its depth-0 RTE
+     * (the same path GENESIS_FORCE_INTERP uses for every handler). */
+    if (!s_in_floor && !floor_blacklisted(addr) &&
+        (s_in_vblank_service || s_irq_in_progress) &&
+        (g_cpu.A[7] & 0xFFFFFFu) == s_irq_entry_sp) {
+        M68KState floor_cpu_checkpoint = g_cpu;
+        s_in_floor = 1;
+        M68kiStatus st = m68k_interp_run_handler(addr);
+        s_in_floor = 0;
+        gunit_add(GUNIT_FLOOR_RUNS, 1);
+        gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
+        if (st == M68KI_OK) {
+            floor_record_coverage(addr, addr);
+            runtime_evidence_sync(RT_EVIDENCE_FLOOR_COVERAGE);
+            return 1;
+        }
+        g_cpu = floor_cpu_checkpoint;
+        floor_blacklist_add(addr);
+        fprintf(stderr, "[FLOOR] declined interrupt-handler miss $%06X (status %d, opcode $%04X at $%06X); blacklisted\n",
+                addr, (int)st, g_m68ki_bad_op, g_m68ki_bad_pc);
+        return 0;
+    }
+    if (!s_in_floor && !floor_blacklisted(addr)) {
         uint32_t rl = g_game_spec.expected_rom_size
                           ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
         /* The native loose-A7 return the caller (JSR site / enclosing JSR) is
@@ -2426,6 +2439,8 @@ void genesis_log_dispatch_miss(uint32_t addr)
             s_in_floor = 1;
             M68kiStatus st = m68k_interp_run_framed(run_at, &exit_pc);
             s_in_floor = 0;
+            gunit_add(GUNIT_FLOOR_RUNS, 1);   /* a declined run is rolled back below */
+            gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
 
             if (st == M68KI_OK) {
                 int plausible = exit_pc && !(exit_pc & 1u) &&
@@ -2437,7 +2452,7 @@ void genesis_log_dispatch_miss(uint32_t addr)
                     for (int i = 0; i < g_m68ki_discover_count; i++)
                         floor_record_coverage(g_m68ki_discover[i], addr);
                     runtime_evidence_sync(RT_EVIDENCE_FLOOR_COVERAGE);
-                    return;  /* handled; native caller performs the single A7 pop */
+                    return 1;  /* handled; native caller performs the single A7 pop */
                 }
                 floor_unsafe_record(addr, run_at, exit_pc, expected_ret,
                                     "capsule exit_pc != native loose-A7 return");
@@ -2474,7 +2489,7 @@ void genesis_log_dispatch_miss(uint32_t addr)
          * double the bookkeeping). */
         for (int i = 0; i < g_miss_unique_count; i++)
             if (g_miss_unique_addrs[i] == addr)
-                return;
+                return 0;
         if (g_miss_unique_count < MAX_MISS_UNIQUE)
             g_miss_unique_addrs[g_miss_unique_count++] = addr;
 
@@ -2494,7 +2509,7 @@ void genesis_log_dispatch_miss(uint32_t addr)
                                      g_frame_count, note))
                 runtime_evidence_sync(RT_EVIDENCE_INTERIOR_LABEL);
         }
-        return;
+        return 0;
     }
 
     /* Skip out-of-ROM addresses. Gate on the per-game ROM size (Principle 21)
@@ -2506,13 +2521,13 @@ void genesis_log_dispatch_miss(uint32_t addr)
         uint32_t rom_limit = g_game_spec.expected_rom_size
                                  ? g_game_spec.expected_rom_size
                                  : (uint32_t)sizeof(g_rom);
-        if (addr >= rom_limit) return;
+        if (addr >= rom_limit) return 0;
     }
 
     /* Only process each unique address once */
     for (int i = 0; i < g_miss_unique_count; i++)
         if (g_miss_unique_addrs[i] == addr)
-            return;  /* already reported */
+            return 0;  /* already reported */
 
     fprintf(stderr, "dispatch miss: $%06X (frame %" PRIu64 ")\n",
             addr, g_frame_count);
@@ -2522,6 +2537,13 @@ void genesis_log_dispatch_miss(uint32_t addr)
 
     /* Record a true-miss lead separately from the shared interior-label pool. */
     log_true_miss(addr);
+    return 0;
+}
+
+void genesis_log_dispatch_miss(uint32_t addr)
+{
+    gunit_add(GUNIT_MISSES, 1);
+    if (!log_dispatch_miss_body(addr)) gunit_add(GUNIT_MISSES_SKIPPED, 1);
 }
 
 /* NOTE: call_by_address() is implemented by sonic_dispatch.c (generated).
