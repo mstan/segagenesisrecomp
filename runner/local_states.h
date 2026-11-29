@@ -13,6 +13,8 @@ void genesis_local_states_clear(void);
 /* Published guest+presentation blobs and allocated thumbnail metadata.
  * Excludes the RB capture ring's single reusable unpublished spare. */
 size_t genesis_local_states_history_bytes(void);
+/* Rewind snapshots captured since start (path audit). */
+uint64_t genesis_local_states_captures(void);
 void genesis_local_states_note_frame(const uint32_t *pixels, int stride,
                                      int width, int height);
 void genesis_local_states_slot_saved(int slot);

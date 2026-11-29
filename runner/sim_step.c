@@ -2,6 +2,7 @@
 #include "sim_step.h"
 #include "diagnostic_replay.h"
 #include "game_spec.h"
+#include "genesis_stage.h"
 
 #include <string.h>
 
@@ -47,8 +48,15 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
 {
     static const GenesisSimHooks no_hooks;
     if (!hooks) hooks = &no_hooks;
+    /* A tick with no scanline sink presents nothing (rollback replay, the
+     * determinism probe): its work is charged to the unpresented bank. */
+    const int bank = gstage_set_bank(!hooks->sink);
+    const GenesisStage outer = gstage_enter(GSTAGE_SIM);
+    gunit_add(GUNIT_TICKS, 1);
     GenesisSimInput sealed=in?*in:s_in;
-    if(!genesis_replay_begin(&sealed))return 0;
+    (void)gstage_enter(GSTAGE_REPLAY);
+    if(!genesis_replay_begin(&sealed)){gstage_leave(outer);(void)gstage_set_bank(bank);return 0;}
+    gstage_leave(GSTAGE_SIM);
     s_in=sealed;
 
     /* Game-owned simulation changes run once per sealed tick, including
@@ -57,7 +65,11 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
     if(g_game_spec.on_frame_pre)g_game_spec.on_frame_pre(s_ticks);
 
     glue_reset_frame_sync();
-    glue_run_game_frame();
+    {
+        const GenesisStage s = gstage_enter(GSTAGE_M68K);
+        glue_run_game_frame();
+        gstage_leave(s);
+    }
     for (int port = 0; port < 2; port++) {
         machine_set_pad_type(port, s_in.pad_type[port]);
         machine_set_pad(port, s_in.pad[port]);
@@ -71,19 +83,37 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
                                     s_scratch_psg, SIM_SCRATCH_PSG_FRAMES, NULL };
         const GenesisSimAudio *a = (audio && audio->fm && audio->psg) ? audio : &scratch;
         size_t fm_n = 0, psg_n = 0;
+        const GenesisStage s = gstage_enter(GSTAGE_AUDIO_SYNTH);
         audio_mixer_drain(GENESIS_SIM_WALL_FRAME_MASTER_CYCLES,
                           a->fm,  a->fm_cap,  &fm_n,
                           a->psg, a->psg_cap, &psg_n);
+        gstage_leave(s);
+        gunit_add(GUNIT_FM_SAMPLES, fm_n);
+        gunit_add(GUNIT_PSG_SAMPLES, psg_n);
         if (a->fm_count)  *a->fm_count  = fm_n;
         if (a->psg_count) *a->psg_count = psg_n;
     }
-    if (hooks->post_drain && !hooks->post_drain(hooks->ctx))
+    if (hooks->post_drain && !hooks->post_drain(hooks->ctx)) {
+        gstage_leave(outer);
+        (void)gstage_set_bank(bank);
         return 0;
+    }
 
-    glue_service_vblank();
+    {
+        const GenesisStage s = gstage_enter(GSTAGE_M68K);
+        glue_service_vblank();
+        gstage_leave(s);
+    }
     glue_end_of_wall_frame();
     if(g_game_spec.on_frame_post)g_game_spec.on_frame_post(s_ticks);
     s_ticks++;
-    genesis_replay_end();
+    {
+        const GenesisStage s = gstage_enter(GSTAGE_REPLAY);
+        if (genesis_replay_recording()) gunit_add(GUNIT_REPLAY_TICKS, 1);
+        genesis_replay_end();
+        gstage_leave(s);
+    }
+    gstage_leave(outer);
+    (void)gstage_set_bank(bank);
     return 1;
 }

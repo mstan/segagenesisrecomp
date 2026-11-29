@@ -104,6 +104,7 @@ static int snapshot(const void *data, size_t n) {
   return 1;
 }
 int genesis_replay_playing(void) { return playing; }
+int genesis_replay_recording(void) { return initialized && !failed && (active || playing); }
 int genesis_replay_failed(void) { return failed; }
 int genesis_replay_finished(void) { return finished; }
 const char *genesis_replay_path(void) { return path; }

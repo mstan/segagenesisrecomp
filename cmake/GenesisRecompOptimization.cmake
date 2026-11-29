@@ -35,7 +35,10 @@ function(genesisrecomp_native_optimization target)
         set_property(TARGET ${target} PROPERTY
             INTERPROCEDURAL_OPTIMIZATION_${_config} FALSE)
     endforeach()
+    # The exit path audit (runner/genesis_stage.c) prints what was applied.
+    target_compile_definitions(${target} PRIVATE GENESIS_BUILD_PGO_MODE=$<IF:$<STREQUAL:${_genesis_pgo_mode},USE>,2,$<IF:$<STREQUAL:${_genesis_pgo_mode},GENERATE>,1,0>>)
     if(_genesis_ipo_mode STREQUAL "OFF")
+        target_compile_definitions(${target} PRIVATE GENESIS_BUILD_IPO_MODE=0)
         if(NOT _genesis_pgo_mode STREQUAL "OFF")
             message(FATAL_ERROR "Native PGO requires native IPO")
         endif()
@@ -57,10 +60,12 @@ function(genesisrecomp_native_optimization target)
             set_property(TARGET ${target} PROPERTY
                 INTERPROCEDURAL_OPTIMIZATION_${_config} TRUE)
         endforeach()
+        target_compile_definitions(${target} PRIVATE GENESIS_BUILD_IPO_MODE=1)
         message(STATUS "Genesis native IPO: ${target} enabled (${_languages})")
     elseif(_genesis_ipo_mode STREQUAL "ON")
         message(FATAL_ERROR "Genesis native IPO requested but unsupported: ${_reason}")
     else()
+        target_compile_definitions(${target} PRIVATE GENESIS_BUILD_IPO_MODE=0)
         message(STATUS "Genesis native IPO: ${target} unavailable; ordinary compilation retained: ${_reason}")
     endif()
 

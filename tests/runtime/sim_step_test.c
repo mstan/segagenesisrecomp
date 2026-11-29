@@ -16,6 +16,7 @@ const GameSpec g_game_spec={.on_frame_pre=pre,.on_frame_post=post};
 int genesis_replay_begin(GenesisSimInput *input)
 {CHECK(!phase);input->pad[0]=0x31;phase=1;return accepted;}
 void genesis_replay_end(void){CHECK(phase==9);phase=10;}
+int genesis_replay_recording(void){return 0;}
 void glue_reset_frame_sync(void){CHECK(phase==2);phase=3;}
 void glue_run_game_frame(void){CHECK(phase==3);phase=4;}
 void machine_set_pad_type(int p,int type){(void)p;(void)type;CHECK(phase==4);}

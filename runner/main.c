@@ -1325,6 +1325,7 @@ static const char *resolve_runner_path(const char *path, char *buf, size_t buf_l
 /* GROWNS4 includes YM2612 timer A in the raw machine image. */
 static const char OWN_SAVE_MAGIC[8] = "GROWNS4\0";
 #include "host_state.h"
+#include "genesis_stage.h"
 
 int runner_save_state_file(const char *path)
 {
@@ -1968,6 +1969,44 @@ static int s_offline_after_netplay = 0;
 
 static int s_digest_every = -1;
 static const char *s_custom_video_cli;   /* --widescreen, if given */
+
+/* ---- exit path audit + stage split (genesis_stage.h) ----------------------- */
+static int  s_stage_netplay_seen;
+static char s_stage_renderer[48];
+static void print_stage_report(uint32_t frames)
+{
+    extern int glue_floor_state(const char **source);
+    GenesisPathAudit *p = &g_gpath;
+    p->vdp_plane_impl = gvdp_plane_implementation();
+#ifdef GENESIS_Z80_RECOMP
+    p->z80_impl = "recompiled";
+#else
+    p->z80_impl = "interpreter";
+#endif
+    p->digest_impl = genesis_rb_digest_implementation();
+#if GEN_ENABLE_TRACE
+    p->trace_server = 1;
+#endif
+#ifdef GEN_DEV_TRACE
+    p->dev_trace = 1;
+#endif
+#if GENESIS_HAS_RECOMP_NET
+    p->netplay_built = 1;
+#endif
+    p->netplay_active = s_stage_netplay_seen;
+    p->replay_recording = genesis_replay_recording();
+    p->rewind_enabled = g_app_config.rewind_enabled;
+    p->rewind_interval = g_app_config.rewind_interval;
+    p->floor_enabled = glue_floor_state(&p->floor_source);
+    p->video_mode = s_custom_video_cli ? s_custom_video_cli
+                  : g_game_spec.video ? (g_app_config.custom_widescreen
+                                         ? app_config_aspect_mode(g_app_config.custom_aspect) : "off")
+                  : (g_app_config.widescreen ? "widescreen" : "native");
+    p->renderer = s_stage_renderer[0] ? s_stage_renderer : NULL;
+    p->hd_scale = (int)s_hd_scale;
+    g_gunit[0][GUNIT_REWIND_CAPTURES] = genesis_local_states_captures();
+    genesis_stage_report(stderr, frames);
+}
 
 /* What reopening the launcher for a soft return needs (set on first use). */
 static struct {
@@ -3238,6 +3277,7 @@ int main(int argc, char *argv[])
         SDL_RendererInfo ri;
         memset(&ri, 0, sizeof(ri));
         SDL_GetRendererInfo(renderer, &ri);
+        snprintf(s_stage_renderer, sizeof s_stage_renderer, "%s", ri.name ? ri.name : "");
         fprintf(stderr, "%s name=%s vsync=%d\n",
                 benchmark_frames ? "GENESISRECOMP_BENCHMARK_RENDERER" : "[VIDEO] renderer",
                 ri.name ? ri.name : "(unknown)",
@@ -3678,6 +3718,7 @@ session_begin:;
         (benchmark_frames || runtime_measure_frames) ? benchmark_process_cpu_seconds() : 0.0;
     uint64_t benchmark_cycles_start =
         (benchmark_frames || runtime_measure_frames) ? benchmark_process_cpu_cycles() : 0;
+    genesis_stage_begin();
 
     while (running) {
         if (max_frames && frame_num >= max_frames) break;
@@ -3915,6 +3956,8 @@ session_begin:;
 
 #if GENESIS_HAS_RECOMP_NET
         if (genesis_netplay_active()) {
+            s_stage_netplay_seen = 1;
+            const GenesisStage net_stage = gstage_enter(GSTAGE_NETPLAY);
             uint32_t desync_tick = 0, local_hash = 0, remote_hash = 0;
             if (genesis_netplay_needs_local_sample())
                 genesis_netplay_stage_local(
@@ -3931,6 +3974,7 @@ session_begin:;
                 fprintf(stderr, "genesis_netplay: coordinated stop complete â€” leaving the match\n");
                 s_netplay_match_over = 1;
                 running = 0;
+                gstage_leave(net_stage);
                 continue;
             }
             /* Headless rounds end by draining at a fixed tick count. */
@@ -3949,6 +3993,7 @@ session_begin:;
                         why ? why : "peer left or local request");
                 s_netplay_match_over = 1;
                 running = 0;
+                gstage_leave(net_stage);
                 continue;
             }
             if (!genesis_netplay_poll_admit()) {
@@ -3957,8 +4002,10 @@ session_begin:;
                  * putting every input-confirm round trip outside the frame
                  * budget and visibly slowing the game. */
                 genesis_netplay_wait_recv(1);
+                gstage_leave(net_stage);
                 continue;
             }
+            gstage_leave(net_stage);
         }
 #endif
 
@@ -4068,6 +4115,7 @@ session_begin:;
             }
         }
         if (genesis_netplay_active() && !genesis_netplay_rollback_active()) {
+            const GenesisStage net_stage = gstage_enter(GSTAGE_NETPLAY);
             /* Delay-sync: kick off the next tick immediately. Audio mixing,
              * texture upload, and the blocking vsync present below then
              * overlap the peer's INPUT/CONFIRM work instead of serialising it
@@ -4077,6 +4125,7 @@ session_begin:;
                 genesis_netplay_stage_local(
                     collect_pad_mask(genesis_netplay_input_player()));
             (void)genesis_netplay_poll_admit();
+            gstage_leave(net_stage);
         }
 #endif
 
@@ -4182,10 +4231,15 @@ session_begin:;
          * is being recorded so --wav works with --turbo for headless
          * paired captures. */
         { extern int audio_wav_active(void);
-          if (!turbo || audio_wav_active())
+          if (!turbo || audio_wav_active()) {
+            const GenesisStage audio_stage = gstage_enter(GSTAGE_AUDIO_OUT);
             audio_flush(frame_num, !turbo,
                         (const int16_t *)s_fm_accum, s_fm_count,
-                        (const int16_t *)s_psg_accum, s_psg_count); }
+                        (const int16_t *)s_psg_accum, s_psg_count);
+            gstage_leave(audio_stage);
+            gunit_add(GUNIT_AUDIO_FLUSHES, 1);
+            gunit_add(GUNIT_MIX_FRAMES, s_psg_count);
+          } }
 
         FRAME_PHASE(4);
         /* Audio queue drift monitor â€” log every 300 frames (~5 seconds) */
@@ -4248,6 +4302,7 @@ session_begin:;
                 (void)genesis_persist_destroy(s_sram_writer);s_sram_writer=NULL;
                 audio_wav_stop();
                 if(!genesis_host_stream_flush_all())fprintf(stderr,"[capture] final write failed\n");
+                print_stage_report(frame_num);
                 genesis_replay_shutdown();
                 report_z80_sync();
                 return input_script_exit_code();
@@ -4302,6 +4357,7 @@ session_begin:;
          * is enabled, transform a COPY into s_present_buf and upload that â€”
          * s_framebuf (the verified/hashed raw VDP output) is never modified. */
         if (!benchmark_frames) {
+        const GenesisStage present_stage = gstage_enter(GSTAGE_PRESENT);
         const uint32_t *present_src = s_framebuf;
 #if RECOMP_LAUNCHER
         if (!g_game_spec.video && s_runtime_ui.view_mode == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE
@@ -4480,9 +4536,10 @@ session_begin:;
                 SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
                 SDL_RenderClear(renderer);SDL_RenderCopy(renderer,texture,&src,NULL);
                 now=SDL_GetPerformanceCounter();
-                if(now<at)genesis_host_wait_until(at,perf_frequency);
+                if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);}
                 draw_load_hold(renderer);
                 SDL_RenderPresent(renderer);
+                gunit_add(GUNIT_PRESENTS, 1);
                 ++presentation_count;interpolation_count+=interpolated!=0;
                 if(presentation_trace) {
                     uint64_t hash=14695981039346656037ull;
@@ -4499,8 +4556,11 @@ session_begin:;
         } else {
             presentation_clock_reset(&presentation_clock);
             Uint64 now=SDL_GetPerformanceCounter();
-            if(!turbo && !runtime_uncapped && now<guest_deadline)
+            if(!turbo && !runtime_uncapped && now<guest_deadline) {
+                const GenesisStage s = gstage_enter(GSTAGE_PACER);
                 genesis_host_wait_until(guest_deadline,perf_frequency);
+                gstage_leave(s);
+            }
             draw_load_hold(renderer);
         if (capture_out) {
             uint32_t idx = frame_num - 1;   /* 0-based game frame just rendered */
@@ -4530,6 +4590,7 @@ session_begin:;
             }
         }
         SDL_RenderPresent(renderer);++presentation_count;
+        gunit_add(GUNIT_PRESENTS, 1);
         }
         FRAME_PHASE(8);
 #if GENESIS_HAS_RECOMP_NET
@@ -4538,8 +4599,12 @@ session_begin:;
 #if RECOMP_LAUNCHER
         if (!recomp_runtime_ui_is_open(s_runtime_ui.ui))
 #endif
+        {
+            (void)gstage_enter(GSTAGE_REWIND);
             genesis_local_states_note_frame(present_src, s_frame_stride,
                                             s_screen_width, s_screen_height);
+        }
+        gstage_leave(present_stage);
         }
         FRAME_PHASE(6);
 #if GEN_ENABLE_TRACE
@@ -4709,6 +4774,7 @@ session_begin:;
     }
 
     if (!window_close_requested || host_timing_dump_requested()) {
+    print_stage_report(frame_num);
     { extern int glue_interp_total_calls(void);
       extern int glue_interp_seen_count(void);
       extern uint64_t glue_miss_count_any(void);

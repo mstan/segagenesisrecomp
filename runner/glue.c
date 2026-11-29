@@ -48,6 +48,7 @@ static int s_native_pc_scope,s_native_instruction_open,s_native_vblank_completed
 #include "game_layout.h"
 #include "game_spec.h"
 #include "runtime_evidence.h"
+#include "genesis_stage.h"
 
 int genesis_game_instruction_hook(uint32_t pc)
 {
@@ -422,8 +423,11 @@ int recomp_dispatch_ram_stub(uint32_t addr)
     static uint32_t s_reported_addr;
     uint32_t exit_pc = 0;
     M68kiStatus st = m68k_interp_run_ram_handler(addr, &exit_pc);
+    gunit_add(GUNIT_RAM_CALLS, 1);
+    gunit_add(GUNIT_RAM_INSNS, g_m68ki_insn_count);
     if (st == M68KI_OK)
         return 1;
+    gunit_add(GUNIT_RAM_FAILURES, 1);
 
     if (s_reported_addr != addr) {
         s_reported_addr = addr;
@@ -2350,6 +2354,7 @@ static void floor_unsafe_record(uint32_t miss_addr, uint32_t run_at,
  * frame ~2014 from a frame-5 boot miss; A/B-confirmed it's the floor's
  * EXECUTION, not pre-existing). Until that interaction is root-caused, the floor
  * ships OFF by default so no game regresses; enable per-game where validated. */
+static const char *s_floor_source = "game spec";
 static int floor_enabled(void) {
     static int e = -1;
     if (e < 0) {
@@ -2357,6 +2362,7 @@ static int floor_enabled(void) {
         if (v) {
             /* Env var overrides in EITHER direction (1/on/yes vs 0/off/no). */
             e = (v[0] == '1' || v[0] == 'o' || v[0] == 'O' || v[0] == 'y' || v[0] == 'Y') ? 1 : 0;
+            s_floor_source = "GENESIS_FLOOR";
             fprintf(stderr, "[FLOOR] %s via GENESIS_FLOOR=%s\n",
                     e ? "ENABLED" : "DISABLED", v);
         } else {
@@ -2370,7 +2376,8 @@ static int floor_enabled(void) {
     return e;
 }
 
-void genesis_log_dispatch_miss(uint32_t addr)
+/* 1 when the missed code was executed (by the floor); 0 when it was skipped. */
+static int log_dispatch_miss_body(uint32_t addr)
 {
     g_miss_count_any++;
     g_miss_last_addr  = addr;
@@ -2426,6 +2433,8 @@ void genesis_log_dispatch_miss(uint32_t addr)
             s_in_floor = 1;
             M68kiStatus st = m68k_interp_run_framed(run_at, &exit_pc);
             s_in_floor = 0;
+            gunit_add(GUNIT_FLOOR_RUNS, 1);   /* a declined run is rolled back below */
+            gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
 
             if (st == M68KI_OK) {
                 int plausible = exit_pc && !(exit_pc & 1u) &&
@@ -2437,7 +2446,7 @@ void genesis_log_dispatch_miss(uint32_t addr)
                     for (int i = 0; i < g_m68ki_discover_count; i++)
                         floor_record_coverage(g_m68ki_discover[i], addr);
                     runtime_evidence_sync(RT_EVIDENCE_FLOOR_COVERAGE);
-                    return;  /* handled; native caller performs the single A7 pop */
+                    return 1;  /* handled; native caller performs the single A7 pop */
                 }
                 floor_unsafe_record(addr, run_at, exit_pc, expected_ret,
                                     "capsule exit_pc != native loose-A7 return");
@@ -2474,7 +2483,7 @@ void genesis_log_dispatch_miss(uint32_t addr)
          * double the bookkeeping). */
         for (int i = 0; i < g_miss_unique_count; i++)
             if (g_miss_unique_addrs[i] == addr)
-                return;
+                return 0;
         if (g_miss_unique_count < MAX_MISS_UNIQUE)
             g_miss_unique_addrs[g_miss_unique_count++] = addr;
 
@@ -2494,7 +2503,7 @@ void genesis_log_dispatch_miss(uint32_t addr)
                                      g_frame_count, note))
                 runtime_evidence_sync(RT_EVIDENCE_INTERIOR_LABEL);
         }
-        return;
+        return 0;
     }
 
     /* Skip out-of-ROM addresses. Gate on the per-game ROM size (Principle 21)
@@ -2506,13 +2515,13 @@ void genesis_log_dispatch_miss(uint32_t addr)
         uint32_t rom_limit = g_game_spec.expected_rom_size
                                  ? g_game_spec.expected_rom_size
                                  : (uint32_t)sizeof(g_rom);
-        if (addr >= rom_limit) return;
+        if (addr >= rom_limit) return 0;
     }
 
     /* Only process each unique address once */
     for (int i = 0; i < g_miss_unique_count; i++)
         if (g_miss_unique_addrs[i] == addr)
-            return;  /* already reported */
+            return 0;  /* already reported */
 
     fprintf(stderr, "dispatch miss: $%06X (frame %" PRIu64 ")\n",
             addr, g_frame_count);
@@ -2522,6 +2531,20 @@ void genesis_log_dispatch_miss(uint32_t addr)
 
     /* Record a true-miss lead separately from the shared interior-label pool. */
     log_true_miss(addr);
+    return 0;
+}
+
+void genesis_log_dispatch_miss(uint32_t addr)
+{
+    gunit_add(GUNIT_MISSES, 1);
+    if (!log_dispatch_miss_body(addr)) gunit_add(GUNIT_MISSES_SKIPPED, 1);
+}
+
+int glue_floor_state(const char **source)
+{
+    int e = floor_enabled();
+    if (source) *source = s_floor_source;
+    return e;
 }
 
 /* NOTE: call_by_address() is implemented by sonic_dispatch.c (generated).

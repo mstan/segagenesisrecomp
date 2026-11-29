@@ -13,6 +13,7 @@
 #include "genesis_frame_pixels.h"
 #include "genesis_dac.h"  /* authentic Genesis output-DAC color ladder */
 #include "chip_trace.h"   /* [CHIP-TRACE] shared FM/PSG stream ring + g_snd_* globals */
+#include "../genesis_stage.h"
 #include <string.h>
 #include <stdio.h>   /* [SND-TRACE] temporary sound-command lifecycle trace */
 
@@ -486,10 +487,14 @@ static uint32_t z80_run_span(GenesisMachine *m, uint32_t done, uint32_t target)
         unsigned long c0 = m->z80.cyc;
         z80_step(&m->z80);     /* one instruction, then interrupt processing */
         done += (uint32_t)(m->z80.cyc - c0);
+        gunit_add(GUNIT_Z80_INSNS, 1);
 #endif
     }
 #endif
-    if (done > start) s_z80_progress += done - start;
+    if (done > start) {
+        s_z80_progress += done - start;
+        gunit_add(GUNIT_Z80_CYCLES, done - start);
+    }
     return done;
 }
 
@@ -550,7 +555,9 @@ void machine_z80_sync_to(uint32_t master_now)
         return;
     }
     if (clamped) s_z80_sync_capped++;   /* a running Z80 stopped short of the 68K */
+    const GenesisStage stage = gstage_enter(GSTAGE_Z80);
     uint32_t done = z80_run_span(m, have, want);
+    gstage_leave(stage);
     m->z80_cycle_debt = done - s_z80_line_target;
     s_z80_sync_runs++;
     s_z80_sync_cycles += done - have;
@@ -602,6 +609,8 @@ typedef struct NativeRowContext {
 static void native_row_prepare(NativeRowContext *r)
 {
     if(r->indices_ready)return;
+    const GenesisStage stage = gstage_enter(GSTAGE_VDP);
+    gunit_add(GUNIT_VDP_ROWS, 1);
     r->width=r->raster ? gvdp_compose_captured(r->raster,r->indices) :
                          gvdp_render_scanline(r->vdp,r->line,r->indices);
     const uint32_t *host_palette=r->raster ? r->raster->host_palette : gvdp_host_palette();
@@ -610,12 +619,14 @@ static void native_row_prepare(NativeRowContext *r)
     else if(gvdp_ext_active())for(int k=0;k<GVDP_EXT_LINES*16;++k)
         s_cram_argb[GVDP_HOST_PALETTE_BASE+k]=bgr9_to_argb(gvdp_ext_color(r->line,1+k/16,k%16),0);
     r->indices_ready=1;
+    gstage_leave(stage);
 }
 static const uint32_t *native_row_fetch(void *ctx)
 {
     NativeRowContext *r=(NativeRowContext *)ctx;
-    if(!r->ready){native_row_prepare(r);genesis_pixels_expand(r->pixels,r->indices,r->width,
-        s_cram_argb,GVDP_OUTPUT_PALETTE_SIZE,0xff000000u);r->ready=1;}
+    if(!r->ready){const GenesisStage stage=gstage_enter(GSTAGE_VDP);
+        native_row_prepare(r);genesis_pixels_expand(r->pixels,r->indices,r->width,
+        s_cram_argb,GVDP_OUTPUT_PALETTE_SIZE,0xff000000u);r->ready=1;gstage_leave(stage);}
     return r->pixels;
 }
 void genesis_indexed_sink_adapter(void *ctx,int line,const uint32_t *argb,int width)
@@ -643,6 +654,7 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
         s_z80_line_target = 0;   /* Z80 sits at line-relative z80_cycle_debt */
 
         /* Advance the recompiled 68K ~one scanline (it parks at WaitForVBlank). */
+        GenesisStage stage = gstage_enter(GSTAGE_M68K);
         glue_run_game_chunk(M68K_PER_LINE);
 
         /* If a prior V-int was latched while the 68K had IRQs masked (e.g. a
@@ -653,7 +665,9 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
         glue_own_hint_service_latched(&m->vdp);
 
         /* Step the Z80 (SMPS driver) for its share of the line. */
+        (void)gstage_enter(GSTAGE_Z80);
         step_z80(m, Z80_PER_LINE);
+        gstage_leave(stage);
         s_z80_line_target = Z80_PER_LINE;   /* halted or not, the line's time passed */
 
         /* Deliver interrupts to the 68K (and the Z80 at vblank). */
@@ -684,7 +698,9 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
 #else
             m->z80.int_pending = 1;   /* level-triggered vblank IRQ assert */
 #endif
+            stage = gstage_enter(GSTAGE_M68K);
             glue_own_interrupt(6, &m->vdp);
+            gstage_leave(stage);
         }
 
         /* Render + emit active scanlines. In interlace mode 2 each raster
@@ -699,11 +715,13 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
          * 2026-09-25: replays without rendering forked in the vdp partition
          * in 1-2 of 691 dense probe passes per game). */
         if (line < active_h) {
+            stage = gstage_enter(GSTAGE_VDP);
             int dbl = gvdp_interlace_double(&m->vdp);
             for (int sub = 0; sub <= dbl; sub++) {
                 int row = (line << dbl) + sub;
                 if (!sink) {
                     gvdp_evaluate_scanline(&m->vdp, row);
+                    gunit_add(GUNIT_VDP_EVAL_ROWS, 1);
                     continue;
                 }
                 NativeRowContext native = { &m->vdp, row, 0, 0, 0, idxbuf, rowbuf, NULL };
@@ -719,28 +737,40 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
                         else
                             native_row_fetch(&native);
                     } else gvdp_evaluate_scanline(&m->vdp, row);
+                    const GenesisStage vdp_stage = gstage_enter(GSTAGE_TITLE_VIDEO);
                     producer->render(producer_user, &m->vdp, row, gvdp_active_width(&m->vdp),
                                      native_row_fetch, &native, native.raster);
+                    gstage_leave(vdp_stage);
+                    gunit_add(GUNIT_PRODUCER_ROWS, 1);
                 } else {
 #if GENESIS_FINAL_PIXEL_PIPELINE
                     if(pixels && pixels->indexed) {
                         native_row_prepare(&native);
                         if(!pixels->accepts || pixels->accepts(pixels->user,row,native.width)) {
+                            const GenesisStage sink_stage = gstage_enter(GSTAGE_TITLE_VIDEO);
                             pixels->indexed(pixels->user,row,native.indices,native.width,s_cram_argb);
+                            gstage_leave(sink_stage);
                             continue;
                         }
                     }
 #endif
                     const uint32_t *argb=native_row_fetch(&native);
+                    const GenesisStage sink_stage = gstage_enter(GSTAGE_TITLE_VIDEO);
                     sink(user,row,argb,native.width);
+                    gstage_leave(sink_stage);
                 }
             }
+            gstage_leave(stage);
         }
 
         /* IRQ4 follows the completed active scanline. Its palette/plane
          * writes affect the next row, including a counter of223 used to
          * prepare an offscreen water palette after the last visible row. */
-        if (irq & GVDP_IRQ_HBLANK) glue_own_interrupt(4, &m->vdp);
+        if (irq & GVDP_IRQ_HBLANK) {
+            stage = gstage_enter(GSTAGE_M68K);
+            glue_own_interrupt(4, &m->vdp);
+            gstage_leave(stage);
+        }
 
         m->master_cycle += MASTER_PER_LINE;
     }

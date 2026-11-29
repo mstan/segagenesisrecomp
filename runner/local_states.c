@@ -36,6 +36,8 @@ static RbeSnapRing *s_ring;
 static LocalSnap *s_meta;
 static int s_depth, s_interval, s_count, s_head, s_cadence, s_mode, s_selected;
 static uint32_t s_tick;
+static uint64_t s_captures;
+uint64_t genesis_local_states_captures(void) { return s_captures; }
 static char s_dir[512];
 static uint32_t s_live_thumb[THUMB_W * THUMB_H];
 static uint32_t s_panel[PANEL_W * PANEL_H];
@@ -211,6 +213,7 @@ void genesis_local_states_note_frame(const uint32_t *pixels, int stride,
     uint32_t tick = s_tick + 1u;
     if (!rbe_snap_ring_capture(s_ring, tick, genesis_rb_capture, NULL)){free(presentation);return;}
     s_tick = tick;
+    ++s_captures;
     size_t guest_size=0;(void)rbe_snap_ring_peek(s_ring,tick,&guest_size);
     if (!s_count) {
         size_t n = 0;
