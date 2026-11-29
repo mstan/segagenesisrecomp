@@ -2938,18 +2938,36 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    /* Scripted launches must never request desktop input. Resolve the saved
+     * path before either launcher or native chooser, then fail closed if the
+     * test did not supply a readable image. Explicit --launcher still allows
+     * launcher tests, with this same known image prefilled. */
+    int automation = (max_frames || hash_frames || hash_on_mode || input_script_path ||
+                      snd_dump_frame || snd_dump_vint || target_fps_cli != 0.0 ||
+                      mem_write_log_spec || wav_path || s_script_start_frame ||
+                      s_script_right_frame || debug_port_cli || start_turbo ||
+                      no_launcher || getenv("GENESIS_NO_LAUNCHER") != NULL ||
+                      getenv("GENESIS_NONINTERACTIVE") != NULL ||
+                      getenv("LNG_SCRIPT") != NULL ||
+                      getenv("LNG_TEST_HIDDEN") != NULL);
+    if (automation) {
+        static char automation_rom[600];
+        if (!rom_path && rom_cfg_read(rom_cfg_path, automation_rom, sizeof automation_rom))
+            rom_path = automation_rom;
+        FILE *probe = rom_path && rom_path[0] ? fopen(rom_path, "rb") : NULL;
+        if (!probe) {
+            fprintf(stderr, "[rom] Noninteractive launch requires a readable ROM path; "
+                    "pass the original image on the command line or prefill rom.cfg.\n");
+            return 1;
+        }
+        fclose(probe);
+    }
     {
-        /* The GUI launcher only runs for a plain double-click: no positional
-         * ROM and no automation/headless flag (preserves every scripted dev /
-         * CI invocation in CLAUDE.md). */
+        /* A positional image normally boots directly. --launcher explicitly
+         * opens the launcher and uses that image as its initial selection. */
         int positional_rom = (rom_path != NULL);
-        int automation = (max_frames || hash_frames || hash_on_mode || input_script_path ||
-                          snd_dump_frame || snd_dump_vint || target_fps_cli != 0.0 ||
-                          mem_write_log_spec || wav_path || s_script_start_frame ||
-                          s_script_right_frame || debug_port_cli || start_turbo ||
-                          no_launcher || getenv("GENESIS_NO_LAUNCHER") != NULL);
 #if RECOMP_LAUNCHER
-        if (!positional_rom && !automation) {
+        if (force_launcher || (!positional_rom && !automation)) {
             static char cached_rom[600];
             int booted_cached = 0;
             if (g_app_config.skip_launcher && !force_launcher &&
@@ -2959,7 +2977,8 @@ int main(int argc, char *argv[])
             }
             if (!booted_cached) {
                 char initial_rom[600] = "";
-                rom_cfg_read(rom_cfg_path, initial_rom, sizeof initial_rom);
+                if (rom_path) snprintf(initial_rom, sizeof initial_rom, "%s", rom_path);
+                else rom_cfg_read(rom_cfg_path, initial_rom, sizeof initial_rom);
                 char ltitle[200];
                 snprintf(ltitle, sizeof ltitle, "%s",
                          g_game_spec.display_name ? g_game_spec.display_name : "Genesis");
@@ -2995,6 +3014,10 @@ int main(int argc, char *argv[])
     }
 
     if (!rom_path) {
+        if (automation) {
+            fprintf(stderr, "[rom] Noninteractive launch has no ROM; file picker suppressed.\n");
+            return 1;
+        }
 #ifdef _WIN32
         static char picked_path[512] = {0};
         {
@@ -4456,6 +4479,7 @@ session_begin:;
         const SDL_Rect *base_upload_rect =
             s_frame_texture_filtered ? NULL : &upload_rect;
         SDL_Texture *frame_texture = texture;
+        int base_upload_pending=0;
         if(s_hd_requested&&!ui_open&&!netplay_peer_view_active()&&!s_video_frame.owner) {
             if(!hd_checked){hd_gpu=genesis_hd_gpu_create(renderer,texture);hd_checked=1;
                 if(!hd_gpu)fprintf(stderr,"[HD_GPU] unavailable; native presentation retained\n");}
@@ -4490,8 +4514,9 @@ session_begin:;
                 if(next){interpolation_image=next;interpolation_capacity=need;}else high_refresh=0;
             }
         }
-        /* The high-refresh path draws and uploads its first actual slot below. */
-        if(!high_refresh)SDL_RenderClear(renderer);
+        /* Nothing is drawn yet: a fractional slot below draws and uploads its
+         * own picture, and the base frame is drawn only when no slot was
+         * submitted (ordinary playback or a missed high-refresh deadline). */
         if(frame_texture==texture) {
             static int peer_view_was_active = 0;
             int peer_view_is_active = netplay_peer_view_active();
@@ -4530,14 +4555,16 @@ session_begin:;
                     fprintf(stderr, "[NETVIEW] slot=%d crop=%d,%d %dx%d\n",
                             slot, src.x, peer_source_y, src.w, src.h);
 #endif
-            } else if(!high_refresh || s_frame_texture_filtered) {
-                /* Linear sampling still needs the full initialized texture. */
+            } else if(high_refresh && s_frame_texture_filtered) {
+                /* Linear sampling still needs the full initialized texture
+                 * before a fractional slot replaces only its active area. */
                 SDL_UpdateTexture(texture, base_upload_rect, present_src,
                                   MAX_SCREEN_WIDTH * (int)sizeof(uint32_t));
+            } else {
+                base_upload_pending=1;
             }
             peer_view_was_active = peer_view_is_active;
         }
-        if(!high_refresh)SDL_RenderCopy(renderer, frame_texture, &src, NULL);
 #if GENESIS_HAS_RECOMP_NET
         /* Process the peer INPUT and emit our CONFIRM before the blocking
          * present, so confirmation delivery overlaps vsync as well. */
@@ -4551,10 +4578,10 @@ session_begin:;
         Uint64 guest_deadline=SDL_GetPerformanceCounter();
         if(turbo || runtime_uncapped)frame_pacer_reset(&frame_pacer);
         else guest_deadline=frame_pacer_deadline(&frame_pacer,guest_deadline);
+        int submitted=0;
         if(high_refresh) {
             Uint64 now=SDL_GetPerformanceCounter();
             Uint64 guest_work=now-frame_start;
-            int submitted=0;
             presentation_clock_begin(&presentation_clock,perf_frequency,display_rate,guest_deadline);
             Uint64 at;double phase;
             while(presentation_clock_next(&presentation_clock,guest_deadline,
@@ -4594,8 +4621,15 @@ session_begin:;
                     png_write_argb(presentation_snap,pixels,s_screen_width,s_screen_height,s_frame_stride);
                 now=SDL_GetPerformanceCounter();
             }
-        } else {
-            presentation_clock_reset(&presentation_clock);
+        }
+        if(!submitted) {
+            if(!high_refresh)presentation_clock_reset(&presentation_clock);
+            /* A fractional submission owns its complete upload. The base
+             * frame is needed only for ordinary playback or a missed deadline. */
+            SDL_RenderClear(renderer);
+            if(base_upload_pending)
+                SDL_UpdateTexture(texture,base_upload_rect,present_src,s_frame_stride*(int)sizeof(uint32_t));
+            SDL_RenderCopy(renderer,frame_texture,&src,NULL);
             Uint64 now=SDL_GetPerformanceCounter();
             if(!turbo && !runtime_uncapped && now<guest_deadline) {
                 const GenesisStage s = gstage_enter(GSTAGE_PACER);
