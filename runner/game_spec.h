@@ -97,14 +97,10 @@ typedef struct GameSpec {
     const GameRomAlias *rom_aliases;
     size_t num_rom_aliases;
 
-    /* Tier-3 interpreter floor default for THIS game (0 = off). When on,
-     * every computed-dispatch miss executes CORRECTLY on the A7-neutral
-     * interpreter capsule instead of silently no-op'ing, and the executed
-     * subtree is written to floor_coverage.toml as [functions].extra leads for
-     * the next regen — the psxrecomp-style fallback + feedback loop. The
-     * GENESIS_FLOOR env var still overrides in either direction. Enable
-     * per game once validated (RKA: on; Sonics ship with full disasm
-     * coverage and keep it off so a miss stays a loud regression). */
+    /* Retained for source compatibility; no longer read. The Tier-3
+     * interpreter floor is on for every title (glue.c floor_enabled), every
+     * run is counted in the exit path audit, and GENESIS_FLOOR=0 turns it
+     * off for a developer A/B. */
     int         tier3_floor_default;
 
     /* Optional statically-recompiled Z80 coprocessor backend. The generated

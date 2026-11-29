@@ -2343,34 +2343,41 @@ static void floor_unsafe_record(uint32_t miss_addr, uint32_t run_at,
     if (runtime_evidence_add(RT_EVIDENCE_FLOOR_UNSAFE, miss_addr, g_frame_count, note))
         runtime_evidence_sync(RT_EVIDENCE_FLOOR_UNSAFE);
 }
-/* Floor enable switch (GENESIS_FLOOR=1/on/yes). DEFAULT OFF: opt-in.
+/* Floor enable switch. DEFAULT ON for every title.
  *
- * The interpreter is validated 0-divergence vs clown68000 and works in-game on
- * Sonic 1 (it correctly executes interior-label "Duff's-device" misses that the
- * static dispatch can only no-op). But it does NOT yet model the per-instruction
- * cycle accounting + glue_check_vblank() that the generated native code emits,
- * so a floor run that should span a VBlank skips it — harmless for short
- * mid-game handlers, but it desyncs timing-sensitive code (Sonic 3&K froze at
- * frame ~2014 from a frame-5 boot miss; A/B-confirmed it's the floor's
- * EXECUTION, not pre-existing). Until that interaction is root-caused, the floor
- * ships OFF by default so no game regresses; enable per-game where validated. */
-static const char *s_floor_source = "game spec";
+ * A computed-dispatch miss is guest code the static recompiler did not emit.
+ * With the floor on it runs on the clean-room interpreter, which charges
+ * per-instruction cycles and reaches glue_check_vblank() exactly like the
+ * generated tail (m68k_interp.c interp_account_cycles), on the A7-neutral
+ * framed capsule (no interior-label double pop). Every run is counted in the
+ * exit path audit (floor_runs / floor_insns) and recorded in
+ * floor_coverage.toml as a lead to compile. With the floor off the missed code
+ * is not executed at all; that is counted as misses skipped.
+ *
+ * GENESIS_FLOOR=0/off/no turns it off (developer A/B; sealed into the netplay
+ * engine knobs); GENESIS_FLOOR=1 is accepted for symmetry. */
+static const char *s_floor_source = "engine default";
+static int floor_env_ieq(const char *a, const char *b)
+{
+    for (;; ++a, ++b) {
+        int ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+        if (ca != cb || !ca) return ca - cb;
+    }
+}
 static int floor_enabled(void) {
     static int e = -1;
     if (e < 0) {
         const char *v = getenv("GENESIS_FLOOR");
         if (v) {
-            /* Env var overrides in EITHER direction (1/on/yes vs 0/off/no). */
-            e = (v[0] == '1' || v[0] == 'o' || v[0] == 'O' || v[0] == 'y' || v[0] == 'Y') ? 1 : 0;
+            /* 0/off/no/false turn it off; anything else leaves it on. */
+            e = !(!strcmp(v, "0") || !floor_env_ieq(v, "off") ||
+                  !floor_env_ieq(v, "no") || !floor_env_ieq(v, "false"));
             s_floor_source = "GENESIS_FLOOR";
             fprintf(stderr, "[FLOOR] %s via GENESIS_FLOOR=%s\n",
                     e ? "ENABLED" : "DISABLED", v);
         } else {
-            /* Per-game default: games without full disasm coverage (RKA) run
-             * the miss-fallback + floor_coverage.toml feedback loop always-on;
-             * disasm-complete games keep misses loud-and-fatal-ish. */
-            e = g_game_spec.tier3_floor_default ? 1 : 0;
-            if (e) fprintf(stderr, "[FLOOR] ENABLED by game spec default\n");
+            e = 1;
         }
     }
     return e;
@@ -2402,7 +2409,8 @@ static int log_dispatch_miss_body(uint32_t addr)
      * recorded loudly and declined, never silently resumed (oracle-parity
      * charter: interpreter fallback is fine, silent corruption is defeat).
      *
-     * Default OFF (GENESIS_FLOOR); enabled per game where validated. */
+     * Default ON for every title (floor_enabled); runs are counted in the exit
+     * path audit. */
     if (floor_enabled() && !s_in_floor && !floor_blacklisted(addr)) {
         uint32_t rl = g_game_spec.expected_rom_size
                           ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
