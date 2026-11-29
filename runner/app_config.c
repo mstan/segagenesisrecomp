@@ -10,6 +10,20 @@
 #include <string.h>
 
 AppConfig g_app_config;
+static void (*s_online_diag_apply)(void);
+static const char *(*s_online_diag_status)(void);
+static const char *(*s_online_diag_path)(void);
+void app_config_online_diagnostics_hooks(void (*apply)(void), const char *(*status)(void),
+                                         const char *(*path)(void))
+{ s_online_diag_apply=apply;s_online_diag_status=status;s_online_diag_path=path; }
+static const char *const shortcut_ids[]={"original","none","south","east","west","north","back","guide","start","left-stick","right-stick","left-shoulder","right-shoulder","up","down","left","right"};
+static const char *const shortcut_labels[]={"Original shortcut","Unbound","South button (A / Cross)","East button (B / Circle)","West button (X / Square)","North button (Y / Triangle)","Back / View / Select","Guide / Home","Start / Menu","Left stick press","Right stick press","Left shoulder (LB / L1)","Right shoulder (RB / R1)","D-pad Up","D-pad Down","D-pad Left","D-pad Right"};
+const char *input_shortcut_button_id(int code)
+{return code>=-2&&code<15?shortcut_ids[code+2]:"none";}
+const char *input_shortcut_button_label(int code)
+{return code>=-2&&code<15?shortcut_labels[code+2]:"Unbound";}
+int input_shortcut_button_code(const char *id)
+{if(id)for(int i=0;i<17;++i)if(!strcmp(id,shortcut_ids[i]))return i-2;return -3;}
 static int s_default_custom_widescreen, s_default_custom_aspect;
 
 int app_config_set_video_default(const char *mode)
@@ -46,6 +60,7 @@ void app_config_defaults(void)
     g_app_config.rewind_depth     = 60;
     g_app_config.rewind_interval  = 6;
     g_app_config.replay_diagnostics = 1;
+    g_app_config.online_diagnostics = 0;
 }
 
 /* ---- tiny ini helpers ---------------------------------------------------- */
@@ -117,6 +132,8 @@ int app_config_load(const char *path)
             else if (!strcmp(name, "mods.widescreen")) section = 3;
             else if (!strcmp(name, "rewind"))   section = 4;
             else if (!strcmp(name, "mods.diagnostics")) section = 5;
+            else if (!strcmp(name, "mods.online_diagnostics")) section = 7;
+            else if (!strcmp(name,"controller.states")) section=6;
             else if (!strcmp(name, "input.p1")) section = 10;
             else if (!strcmp(name, "input.p2")) section = 11;
             else if (!strcmp(name, "input.p3")) section = 12;
@@ -173,6 +190,18 @@ int app_config_load(const char *path)
             else if (!strcmp(key, "interval")) g_app_config.rewind_interval = atoi(val);
         } else if (section == 5) {
             if (!strcmp(key,"enabled")) g_app_config.replay_diagnostics=atoi(val)!=0;
+        } else if (section == 7) {
+            if (!strcmp(key,"enabled")) g_app_config.online_diagnostics=atoi(val)!=0;
+        } else if(section==6) {
+            InputShortcuts *s=&g_input_map.shortcuts;
+            int button=input_shortcut_button_code(val);
+            if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
+            else if(!strcmp(key,"activation"))s->selector=!strcmp(val,"selector");
+            else if(button>=-2) {
+                if(!strcmp(key,"save"))s->save_button=button;
+                else if(!strcmp(key,"load"))s->load_button=button;
+                else if(!strcmp(key,"rewind"))s->rewind_button=button;
+            }
         } else if (section >= 10 && section < 10 + INPUT_MAX_PLAYERS) {
             PlayerInput *pi = &g_input_map.p[section - 10];
             if      (!strcmp(key, "device"))   pi->device       = atoi(val);
@@ -213,11 +242,15 @@ static void write_player(FILE *f, int player)
 void app_config_reload_preserving_mods(const char *path)
 {
     int on=g_app_config.custom_widescreen,aspect=g_app_config.custom_aspect,diagnostics=g_app_config.replay_diagnostics;
+    int online=g_app_config.online_diagnostics;
     int rate=g_app_config.presentation_rate,bypass=g_app_config.audio_filter_bypass;
+    InputShortcuts shortcuts=g_input_map.shortcuts;
     app_config_load(path);
     g_app_config.presentation_rate=rate;g_app_config.audio_filter_bypass=bypass;
     g_app_config.custom_widescreen=on;g_app_config.custom_aspect=aspect;
     g_app_config.replay_diagnostics=diagnostics;
+    g_app_config.online_diagnostics=online;
+    g_input_map.shortcuts=shortcuts;
 }
 int app_config_save(const char *path)
 {
@@ -247,6 +280,11 @@ int app_config_save(const char *path)
     fprintf(f, "[mods.widescreen]\nenabled = %d\naspect = %s\n\n",
             g_app_config.custom_widescreen, app_config_aspect_mode(g_app_config.custom_aspect));
     fprintf(f,"[mods.diagnostics]\nenabled = %d\n\n",g_app_config.replay_diagnostics);
+    fprintf(f,"[mods.online_diagnostics]\nenabled = %d\n\n",g_app_config.online_diagnostics);
+    const InputShortcuts *s=&g_input_map.shortcuts;
+    fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n\n",
+        s->enabled,input_shortcut_button_id(s->save_button),input_shortcut_button_id(s->load_button),
+        input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct");
 
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
 
@@ -285,7 +323,7 @@ void app_config_apply_video(const GameVideo *video)
  * offered only when the game supplies a custom renderer; no external archive
  * or game-specific addresses belong in the shared settings bridge. */
 static char s_mod_settings[600],s_mod_error[128];
-static int s_mod_video_available,s_mod_interp_available;
+static int s_mod_video_available,s_mod_interp_available,s_mod_online_available;
 static int interpolation_identity(const char *p,const char *f)
 { return p && f && !strcmp(p,"high-refresh") && !strcmp(f,"interpolation"); }
 static int audio_identity(const char *p,const char *f)
@@ -299,12 +337,37 @@ static int video_mod_identity(const char *package,const char *feature)
 {
     return package && feature && !strcmp(package,"custom-widescreen") && !strcmp(feature,"widescreen");
 }
-static int video_mod_count(void *ctx) { (void)ctx;return 2+s_mod_video_available+s_mod_interp_available; }
+static int online_identity(const char *p,const char *f)
+{ return p && f && !strcmp(p,"online-diagnostics") && !strcmp(f,"online-log"); }
+/* Index layout: [widescreen] replay [interpolation] audio shortcuts [online].
+ * Online is last so every existing index is unchanged. */
+static int online_index(void) { return 3+s_mod_video_available+s_mod_interp_available; }
+static int video_mod_count(void *ctx) { (void)ctx;return online_index()+s_mod_online_available; }
+static int shortcut_identity(const char *p,const char *f)
+{return p&&f&&!strcmp(p,"controller-shortcuts")&&!strcmp(f,"state-actions");}
+static const char *const shortcut_options[]={"save-button","load-button","rewind-button","activation"};
+static const char *const shortcut_option_labels[]={"Save state shortcut","Load state shortcut","Rewind shortcut","Save / load action"};
+static int *shortcut_option_value(int i)
+{return i==0?&g_input_map.shortcuts.save_button:i==1?&g_input_map.shortcuts.load_button:&g_input_map.shortcuts.rewind_button;}
+/* SDL standard shoulder IDs also used by the persisted input map. */
+static int shortcut_effective_button(int action,int code)
+{return code==INPUT_SHORTCUT_ORIGINAL?(action==0?9:action==1?10:-1):code;}
 #define MOD_COPY(dst,src) snprintf(dst,sizeof(dst),"%s",src)
 static int video_mod_package(void *ctx,int i,RecompLauncherCModPackage *out)
 {
     (void)ctx;if(!out || i<0 || i>=video_mod_count(ctx))return 0;
     memset(out,0,sizeof(*out));
+    if(s_mod_online_available && i==online_index()) {
+        MOD_COPY(out->id,"online-diagnostics");MOD_COPY(out->name,"Online Diagnostics");MOD_COPY(out->version,"1");
+        MOD_COPY(out->author,"GenesisRecomp contributors");MOD_COPY(out->license,"PolyForm Noncommercial 1.0.0");
+        MOD_COPY(out->description,"Record a log of online play to send with a bug report.");
+        out->enabled=g_app_config.online_diagnostics;return 1;
+    }
+    if(i==2+s_mod_video_available+s_mod_interp_available) {
+        MOD_COPY(out->id,"controller-shortcuts");MOD_COPY(out->name,"Controller Shortcuts");MOD_COPY(out->version,"1");
+        MOD_COPY(out->description,"Choose, unbind or disable Player 1's controller state shortcuts. Keyboard state controls remain available.");
+        out->enabled=g_input_map.shortcuts.enabled;return 1;
+    }
     if(i==1+s_mod_video_available+s_mod_interp_available) {
         MOD_COPY(out->id,"audio-output");MOD_COPY(out->name,"Audio");MOD_COPY(out->version,"1");
         MOD_COPY(out->description,"Native sound output options.");out->enabled=g_app_config.audio_filter_bypass;return 1;
@@ -330,6 +393,27 @@ static int video_mod_feature(void *ctx,int i,RecompLauncherCModFeature *out)
 {
     (void)ctx;if(!out || i<0 || i>=video_mod_count(ctx))return 0;
     memset(out,0,sizeof(*out));
+    if(s_mod_online_available && i==online_index()) {
+        MOD_COPY(out->id,"online-log");MOD_COPY(out->package_id,"online-diagnostics");
+        MOD_COPY(out->package_name,"Online Diagnostics");MOD_COPY(out->package_version,"1");
+        MOD_COPY(out->name,"Online diagnostics");MOD_COPY(out->group,"Diagnostics");
+        MOD_COPY(out->author,"GenesisRecomp contributors");
+        snprintf(out->description,sizeof out->description,
+            "Off by default. If online play does not work (for example a black screen after Play): "
+            "turn this on, try again, close the game, then send %s from the game folder. "
+            "It records what the game reports while hosting, joining and playing online, "
+            "including network addresses and lobby names, but no passwords. "
+            "It does not change gameplay or who you can play with.",
+            s_online_diag_path?s_online_diag_path():"the online diagnostics file in logs");
+        MOD_COPY(out->status,s_online_diag_status?s_online_diag_status():"Off");
+        out->enabled=g_app_config.online_diagnostics;return 1;
+    }
+    if(i==2+s_mod_video_available+s_mod_interp_available) {
+        MOD_COPY(out->id,"state-actions");MOD_COPY(out->package_id,"controller-shortcuts");MOD_COPY(out->package_name,"Controller Shortcuts");
+        MOD_COPY(out->name,"Controller State Shortcuts");MOD_COPY(out->group,"Input");
+        MOD_COPY(out->description,"Use Player 1's assigned gamepad. Original retains LB save, hold RB load and Back + right stick rewind; three-button gameplay keeps its original shoulder rules. Choose a button or Unbound for each action. Custom shortcut buttons are reserved for that action. Keyboard F7/F8 remain available when disabled.");
+        out->enabled=g_input_map.shortcuts.enabled;out->option_count=4;return 1;
+    }
     if(i==1+s_mod_video_available+s_mod_interp_available) {
         MOD_COPY(out->id,"unfiltered");MOD_COPY(out->package_id,"audio-output");MOD_COPY(out->package_name,"Audio");
         MOD_COPY(out->name,"Unfiltered audio");MOD_COPY(out->group,"Audio");
@@ -362,6 +446,13 @@ static int video_mod_feature(void *ctx,int i,RecompLauncherCModFeature *out)
 static int video_mod_option(void *ctx,const char *package,const char *feature,int i,RecompLauncherCModOption *out)
 {
     (void)ctx;
+    if(shortcut_identity(package,feature)) {
+        if(!out||i<0||i>=4)return 0;memset(out,0,sizeof *out);out->type=RECOMP_MOD_OPTION_CHOICE;
+        MOD_COPY(out->id,shortcut_options[i]);MOD_COPY(out->label,shortcut_option_labels[i]);
+        MOD_COPY(out->description,i==3?"Open the full state selector, or save directly and hold to load.":"Original keeps the existing shortcut. Unbound removes it.");
+        MOD_COPY(out->value,i==3?(g_input_map.shortcuts.selector?"selector":"direct"):input_shortcut_button_id(*shortcut_option_value(i)));
+        MOD_COPY(out->default_value,i==3?"direct":"original");out->choice_count=i==3?2:17;return 1;
+    }
     if(out && i==0 && s_mod_interp_available && interpolation_identity(package,feature)) {
         memset(out,0,sizeof(*out));out->type=RECOMP_MOD_OPTION_CHOICE;out->step=1;out->choice_count=4;
         MOD_COPY(out->id,"rate");MOD_COPY(out->label,"Presentation rate");
@@ -377,6 +468,12 @@ static int video_mod_option(void *ctx,const char *package,const char *feature,in
 static int video_mod_choice(void *ctx,const char *package,const char *feature,const char *option,int i,RecompLauncherCModChoice *out)
 {
     (void)ctx;
+    if(shortcut_identity(package,feature)) {
+        int n=0;while(n<4&&(!option||strcmp(option,shortcut_options[n])))++n;
+        if(!out||n==4||i<0||i>=(n==3?2:17))return 0;memset(out,0,sizeof *out);
+        MOD_COPY(out->value,n==3?(i?"selector":"direct"):input_shortcut_button_id(i-2));
+        MOD_COPY(out->label,n==3?(i?"Open state menu":"Save / hold to load"):input_shortcut_button_label(i-2));return 1;
+    }
     if(out && option && !strcmp(option,"rate") && i>=0 && i<4 && s_mod_interp_available && interpolation_identity(package,feature)) {
         memset(out,0,sizeof(*out));MOD_COPY(out->value,presentation_choices[i]);MOD_COPY(out->label,presentation_labels[i]);return 1;
     }
@@ -386,17 +483,32 @@ static int video_mod_choice(void *ctx,const char *package,const char *feature,co
 }
 static int video_mod_enable(void *ctx,const char *package,const char *feature,int on)
 {
+    if(shortcut_identity(package,feature)){g_input_map.shortcuts.enabled=on!=0;return 1;}
     if(audio_identity(package,feature)) {g_app_config.audio_filter_bypass=on!=0;return 1;}
     if(s_mod_interp_available && interpolation_identity(package,feature)) {
         g_app_config.presentation_rate=on?(g_app_config.presentation_rate?g_app_config.presentation_rate:120):0;return 1;
     }
     if(diagnostic_identity(package,feature)) {g_app_config.replay_diagnostics=on!=0;return 1;}
+    if(s_mod_online_available && online_identity(package,feature)) {
+        g_app_config.online_diagnostics=on!=0;
+        if(s_online_diag_apply)s_online_diag_apply();   /* takes effect now, not next launch */
+        return 1;
+    }
     (void)ctx;if(!video_mod_identity(package,feature))return 0;
     g_app_config.custom_widescreen=on!=0;return 1;
 }
 static int video_mod_set(void *ctx,const char *package,const char *feature,const char *option,const char *value)
 {
     (void)ctx;
+    if(shortcut_identity(package,feature)) {
+        s_mod_error[0]=0;int n=0;while(n<4&&(!option||strcmp(option,shortcut_options[n])))++n;
+        if(n==4||!value)return 0;
+        if(n==3){if(strcmp(value,"direct")&&strcmp(value,"selector"))return 0;g_input_map.shortcuts.selector=!strcmp(value,"selector");return 1;}
+        int code=input_shortcut_button_code(value);if(code<INPUT_SHORTCUT_ORIGINAL)return 0;
+        int button=shortcut_effective_button(n,code);
+        for(int i=0;button>=0&&i<3;++i)if(i!=n&&shortcut_effective_button(i,*shortcut_option_value(i))==button){MOD_COPY(s_mod_error,"That button already has a state shortcut. Unbind it there first.");return 0;}
+        *shortcut_option_value(n)=code;return 1;
+    }
     if(s_mod_interp_available && interpolation_identity(package,feature) && option && !strcmp(option,"rate") && value) {
         for(int n=0;n<4;++n)if(!strcmp(value,presentation_choices[n])) {g_app_config.presentation_rate=app_config_presentation_rate(n);return 1;}
         return 0;
@@ -410,6 +522,7 @@ static int video_mod_commit(void *ctx,const char *image)
     (void)ctx;(void)image;s_mod_error[0]=0;
     /* Keep any controller rebindings the launcher already persisted. */
     app_config_reload_preserving_mods(s_mod_settings);
+    if(s_online_diag_apply)s_online_diag_apply();
     if(app_config_save(s_mod_settings))return 1;
     MOD_COPY(s_mod_error,"Unable to save widescreen settings.ini");return 0;
 }
@@ -419,6 +532,7 @@ const RecompLauncherCModProvider *app_config_video_mods(const GameVideo *video,c
     static RecompLauncherCModProvider provider;
     s_mod_video_available=game_video_has_viewport(video);
     s_mod_interp_available=video && video->interpolate && video->presentation_capture && video->presentation_configure;
+    s_mod_online_available=s_online_diag_apply!=NULL;
     snprintf(s_mod_settings,sizeof s_mod_settings,"%s",path?path:"");s_mod_error[0]=0;
     memset(&provider,0,sizeof provider);
     provider.package_count=video_mod_count;provider.package_get=video_mod_package;

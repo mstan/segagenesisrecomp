@@ -48,6 +48,8 @@
 #include "load_hold.h"
 #include "gamepad.h"
 #include "diagnostic_replay.h"
+#include "console_capture.h"
+#include "online_diagnostics.h"
 
 static GenesisLoadHold s_load_hold;
 static SDL_Keycode s_load_key;
@@ -574,6 +576,8 @@ static void set_interlace_display_mode(const char *value)
 
 static int display_logical_height(void)
 {
+    if (s_video_frame.height)
+        return s_screen_height;
     if (netplay_peer_view_active())
         return s_screen_height / 2;
     if (s_screen_height > 240 && s_interlace_display_mode == INTERLACE_DISPLAY_TV)
@@ -757,6 +761,7 @@ static GenesisIndexedSink s_direct_pixels={NULL,own_scanline_sink,own_indexed_si
 static int own_custom_row_enabled(void *user)
 {
     (void)user;
+    if(s_video_frame.height)return 1;
     const GameVideo *owner=s_video_frame.owner;
     const GameVideo *adapter=s_video_frame.adapter;
     int capture=g_app_config.presentation_rate && adapter && adapter->presentation_capture &&
@@ -772,6 +777,11 @@ static void own_custom_row(void *user, const GVDP *vdp, int line, int native_w,
 {
     (void)user;
     if (line < 0 || line >= MAX_SCREEN_HEIGHT) return;
+    if(s_video_frame.height) {
+        s_video_frame.owner->canvas_scanline(vdp,line,native_w,s_framebuf,s_frame_stride,
+            s_video_frame.width,s_video_frame.height,native_row,native_ctx);
+        return;
+    }
     /* The machine supplies actual H32/H40/margin/canvas row geometry. */
     uint32_t *row = s_framebuf + line * MAX_SCREEN_WIDTH;
     s_screen_width = game_video_draw_presented_row(&s_video_frame, vdp, line, native_w,
@@ -819,7 +829,9 @@ static void custom_video_prepare(void)
             return;
         }
     }
-    if (width < 320) { game_video_native_fallback(&s_video_frame); return; }
+    if (width < 320 || s_video_frame.height > MAX_SCREEN_HEIGHT) {
+        game_video_native_fallback(&s_video_frame); return;
+    }
     if (width > s_frame_stride) {
         size_t count = (size_t)width * MAX_SCREEN_HEIGHT;
         uint32_t *frame = (uint32_t *)calloc(count, sizeof(uint32_t));
@@ -2559,6 +2571,8 @@ static void replay_view(GenesisReplayView *v,int apply)
 
 int main(int argc, char *argv[])
 {
+    /* First: capture console output from launch (console_capture.h). */
+    (void)console_capture_install();
     cmd_server_owner_review_init(getenv("GENESIS_OWNER_REVIEW"));
     init_exe_dir(argv[0]);
     const char *user_dir=getenv("GENESIS_USER_DIR");
@@ -2874,6 +2888,11 @@ int main(int argc, char *argv[])
     app_config_defaults();
     app_config_load(settings_ini);   /* also seeds g_input_map controller bindings */
     if (g_game_spec.load_settings) g_game_spec.load_settings(settings_ini);
+#if GENESIS_HAS_RECOMP_NET
+    /* Offers Mods > Diagnostics > Online diagnostics and, when it is on,
+     * starts the file now (before the launcher and lobby run). */
+    online_diagnostics_init();
+#endif
 #if GENESIS_HAS_RECOMP_NET && RECOMP_LAUNCHER
     {
         /* Content identity for the lobby: the ROM's SHA-256, when a ROM is
@@ -3872,11 +3891,24 @@ session_begin:;
             uint32_t pad = gamepad_overlay_mask();
             uint32_t menu = GP_OVERLAY_BACK | GP_OVERLAY_RB;
             uint32_t rewind = GP_OVERLAY_BACK | GP_OVERLAY_R3;
-            if ((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)
+            int shortcuts=g_input_map.shortcuts.enabled&&(g_input_map.p[0].device&INPUT_DEV_GAMEPAD);
+            if (shortcuts && g_input_map.shortcuts.rewind_button==INPUT_SHORTCUT_ORIGINAL &&
+                (pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)
                 overlay_request = 1;
-            else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu)
+            else if (shortcuts && g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL &&
+                     (pad & menu) == menu && (prev_overlay_pad & menu) != menu)
                 overlay_request = 2;
             prev_overlay_pad = pad;
+            int rewind_press=gamepad_consume_rewind(),state_press=0;
+            if(g_input_map.shortcuts.selector) {
+                int save=gamepad_consume_quicksave(),load=gamepad_consume_quickload();
+                state_press=save||load;
+            }
+            if(!overlay_request && !input_gameplay_blocked() && s_load_hold_focused &&
+               (SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)) {
+                if(rewind_press)overlay_request=1;
+                else if(state_press)overlay_request=2;
+            }
         }
         if (overlay_request) {
 #if GENESIS_HAS_RECOMP_NET
@@ -3995,6 +4027,7 @@ session_begin:;
                 continue;
             }
             if (!genesis_netplay_poll_admit()) {
+                genesis_netplay_link_status(0, g_app_config.online_diagnostics);
                 /* Wake as soon as peer UDP arrives. SDL_Delay(1) can stretch
                  * several milliseconds under two-process render/audio load,
                  * putting every input-confirm round trip outside the frame
@@ -4003,6 +4036,7 @@ session_begin:;
                 gstage_leave(net_stage);
                 continue;
             }
+            genesis_netplay_link_status(1, g_app_config.online_diagnostics);
             gstage_leave(net_stage);
         }
 #endif
@@ -4063,7 +4097,7 @@ session_begin:;
           /* Output height doubles in interlace mode 2 (S2 2P split-screen);
            * the existing interlace display modes (tv squash / raw) take over
            * from here, same as the clownmdemu path. */
-          s_screen_height = gvdp_output_height(&g_machine.vdp);
+          s_screen_height = s_video_frame.height ? s_video_frame.height : gvdp_output_height(&g_machine.vdp);
           if (!completed) {                        /* reverse-debug quit */
               fprintf(stderr,genesis_replay_finished()?"[session] diagnostic replay completed\n":
                   "[session] tick stopped by the post-drain hook (reverse-debug quit)\n");
@@ -4410,7 +4444,6 @@ session_begin:;
                 ui_width, s_screen_height, MAX_SCREEN_WIDTH * 4);
 #endif
         update_render_logical_size(renderer);
-        SDL_RenderClear(renderer);
 
         /* Nearest-filtered presentation uploads only the active area the VDP
          * reported. Linear filtering keeps the full upload so edge sampling
@@ -4433,6 +4466,32 @@ session_begin:;
                     frame_texture=enhanced;SDL_QueryTexture(enhanced,NULL,NULL,&src.w,&src.h);src.x=src.y=0;}
             }gvdp_hd_release(job);}
         }
+        /* Guest deadlines stay at the original tick rate. The independent
+         * display clock may issue two OR three fractional pictures in one
+         * tick (144/59.94), without another sim/audio/input call. */
+        double display_rate=g_app_config.presentation_rate;
+        int high_refresh=display_rate!=0 && !turbo && !runtime_uncapped &&
+            target_fps>40 && target_fps<70 && s_screen_height==224 && !s_video_frame.height &&
+            g_game_spec.video && g_game_spec.video->interpolate && frame_texture==texture;
+#if RECOMP_LAUNCHER
+        if(recomp_runtime_ui_is_open(s_runtime_ui.ui))high_refresh=0;
+#endif
+#if GENESIS_HAS_RECOMP_NET
+        if(netplay_peer_view_active())high_refresh=0;
+#endif
+        if(high_refresh && display_rate<0) {
+            SDL_DisplayMode dm;int display=SDL_GetWindowDisplayIndex(window);
+            display_rate=display>=0 && SDL_GetCurrentDisplayMode(display,&dm)==0 && dm.refresh_rate>0?dm.refresh_rate:target_fps;
+        }
+        if(high_refresh) {
+            size_t need=(size_t)s_frame_stride*MAX_SCREEN_HEIGHT;
+            if(need>interpolation_capacity) {
+                uint32_t *next=(uint32_t*)realloc(interpolation_image,need*sizeof *next);
+                if(next){interpolation_image=next;interpolation_capacity=need;}else high_refresh=0;
+            }
+        }
+        /* The high-refresh path draws and uploads its first actual slot below. */
+        if(!high_refresh)SDL_RenderClear(renderer);
         if(frame_texture==texture) {
             static int peer_view_was_active = 0;
             int peer_view_is_active = netplay_peer_view_active();
@@ -4471,36 +4530,20 @@ session_begin:;
                     fprintf(stderr, "[NETVIEW] slot=%d crop=%d,%d %dx%d\n",
                             slot, src.x, peer_source_y, src.w, src.h);
 #endif
-            } else {
+            } else if(!high_refresh || s_frame_texture_filtered) {
+                /* Linear sampling still needs the full initialized texture. */
                 SDL_UpdateTexture(texture, base_upload_rect, present_src,
                                   MAX_SCREEN_WIDTH * (int)sizeof(uint32_t));
             }
             peer_view_was_active = peer_view_is_active;
         }
-        SDL_RenderCopy(renderer, frame_texture, &src, NULL);
+        if(!high_refresh)SDL_RenderCopy(renderer, frame_texture, &src, NULL);
 #if GENESIS_HAS_RECOMP_NET
         /* Process the peer INPUT and emit our CONFIRM before the blocking
          * present, so confirmation delivery overlaps vsync as well. */
         if (genesis_netplay_active() && !genesis_netplay_rollback_active())
             (void)genesis_netplay_poll_admit();
 #endif
-        /* Guest deadlines stay at the original tick rate. The independent
-         * display clock may issue two OR three fractional pictures in one
-         * tick (144/59.94), without another sim/audio/input call. */
-        double display_rate=g_app_config.presentation_rate;
-        int high_refresh=display_rate!=0 && !turbo && !runtime_uncapped &&
-            target_fps>40 && target_fps<70 && s_screen_height==224 &&
-            g_game_spec.video && g_game_spec.video->interpolate && frame_texture==texture;
-#if RECOMP_LAUNCHER
-        if(recomp_runtime_ui_is_open(s_runtime_ui.ui))high_refresh=0;
-#endif
-#if GENESIS_HAS_RECOMP_NET
-        if(netplay_peer_view_active())high_refresh=0;
-#endif
-        if(high_refresh && display_rate<0) {
-            SDL_DisplayMode dm;int display=SDL_GetWindowDisplayIndex(window);
-            display_rate=display>=0 && SDL_GetCurrentDisplayMode(display,&dm)==0 && dm.refresh_rate>0?dm.refresh_rate:target_fps;
-        }
         int want_vsync=high_refresh?0:original_vsync;
         if(want_vsync!=presentation_vsync) {
             if(SDL_RenderSetVSync(renderer,want_vsync)==0)presentation_vsync=want_vsync;
@@ -4509,14 +4552,9 @@ session_begin:;
         if(turbo || runtime_uncapped)frame_pacer_reset(&frame_pacer);
         else guest_deadline=frame_pacer_deadline(&frame_pacer,guest_deadline);
         if(high_refresh) {
-            size_t need=(size_t)s_frame_stride*MAX_SCREEN_HEIGHT;
-            if(need>interpolation_capacity) {
-                uint32_t *next=(uint32_t*)realloc(interpolation_image,need*sizeof *next);
-                if(next){interpolation_image=next;interpolation_capacity=need;}else high_refresh=0;
-            }
-        }
-        if(high_refresh) {
             Uint64 now=SDL_GetPerformanceCounter();
+            Uint64 guest_work=now-frame_start;
+            int submitted=0;
             presentation_clock_begin(&presentation_clock,perf_frequency,display_rate,guest_deadline);
             Uint64 at;double phase;
             while(presentation_clock_next(&presentation_clock,guest_deadline,
@@ -4524,6 +4562,10 @@ session_begin:;
                 /* A late draw drops an output deadline rather than queuing
                  * overdue pictures or changing the guest clock. */
                 if(now>at && now-at>(Uint64)((double)perf_frequency/display_rate))continue;
+                /* An extra picture can be on time for the display and still
+                 * leave too little time for the next guest frame. */
+                Uint64 ready=now>at?now:at;
+                if(submitted && (ready>=frame_pacer.next || frame_pacer.next-ready<=guest_work))break;
                 int interpolated=g_game_spec.video->interpolate(phase,interpolation_image,s_frame_stride,s_screen_height);
                 const uint32_t *pixels=interpolated?interpolation_image:s_framebuf;
                 if(s_color_lut_on) {
@@ -4538,6 +4580,7 @@ session_begin:;
                 draw_load_hold(renderer);
                 SDL_RenderPresent(renderer);
                 gunit_add(GUNIT_PRESENTS, 1);
+                submitted=1;
                 ++presentation_count;interpolation_count+=interpolated!=0;
                 if(presentation_trace) {
                     uint64_t hash=14695981039346656037ull;
