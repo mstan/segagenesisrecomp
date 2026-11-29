@@ -10,7 +10,7 @@ endforeach()
 foreach(_mode IN ITEMS pipeline fallback)
     add_executable(pixels_${_mode} "${_pixel_source}/pixel_pipeline_test.c" "${_pixel_source}/pixel_original.c")
     add_executable(indexed_machine_${_mode} "${_pixel_source}/indexed_machine_test.c"
-        "${_pixel_root}/runner/video/genesis_machine.c" "${_pixel_root}/runner/video/genesis_vdp.c"
+        "${_pixel_root}/runner/video/genesis_machine.c" "${_pixel_root}/runner/genesis_stage.c" "${_pixel_root}/runner/video/genesis_vdp.c"
         "${_pixel_root}/runner/external/superzazu/z80.c" $<TARGET_OBJECTS:pixel_original_machine>)
     target_compile_definitions(indexed_machine_${_mode} PRIVATE GENESIS_BATCHED_PLANES=1)
     foreach(_target IN ITEMS pixels_${_mode} indexed_machine_${_mode})

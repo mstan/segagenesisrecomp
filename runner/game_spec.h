@@ -97,14 +97,10 @@ typedef struct GameSpec {
     const GameRomAlias *rom_aliases;
     size_t num_rom_aliases;
 
-    /* Tier-3 interpreter floor default for THIS game (0 = off). When on,
-     * every computed-dispatch miss executes CORRECTLY on the A7-neutral
-     * interpreter capsule instead of silently no-op'ing, and the executed
-     * subtree is written to floor_coverage.toml as [functions].extra leads for
-     * the next regen — the psxrecomp-style fallback + feedback loop. The
-     * GENESIS_FLOOR env var still overrides in either direction. Enable
-     * per game once validated (RKA: on; Sonics ship with full disasm
-     * coverage and keep it off so a miss stays a loud regression). */
+    /* DEPRECATED, never read. The Tier-3 floor is always on for every title.
+     * Kept only so titles that still set it keep building:
+     * RocketKnightAdventuresRecomp game/rka_spec.c. Remove together with
+     * those initializers. */
     int         tier3_floor_default;
 
     /* Optional statically-recompiled Z80 coprocessor backend. The generated
@@ -311,6 +307,9 @@ typedef struct GameSpec {
      * use this to swap interpreter execution for native execution
      * one function at a time during divergence hunting. NULL+0 is
      * legal and means "no overrides". */
+    /* Optional scene-specific override of state_boundary_at_frame_end.
+     * Appended so existing positional source initializers retain their fields. */
+    int (*state_boundary_needs_frame_end)(void);
 } GameSpec;
 
 #define GAME_RESUME_PC_UNSUPPORTED UINT32_MAX

@@ -51,6 +51,7 @@ endif()
 
 set(GENESIS_RUNNER_CORE_SOURCES
     main.c
+    genesis_stage.c
     host_wait.c
     sim_step.c
     engine_worker.c
@@ -69,6 +70,8 @@ set(GENESIS_RUNNER_CORE_SOURCES
     runtime_evidence.c
     diagnostic_replay.c
     replay_writer.c
+    console_capture.c
+    online_diagnostics.c
     fiber_compat.c
     crash_report.c
     input_script.c
@@ -103,6 +106,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
 # deliberate divergence the reconciler must not paper over.
 set(GENESIS_RUNNER_RECONCILED_SOURCES
     rb_capture.c
+    genesis_stage.c
     host_wait.c
     cosim_state.c
     sim_step.c
@@ -118,7 +122,9 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     overlay_draw.c
     runtime_evidence.c
     diagnostic_replay.c
-    replay_writer.c)
+    replay_writer.c
+    console_capture.c
+    online_diagnostics.c)
 list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES video/genesis_raster_jobs.c video/genesis_hd_gpu.c)
 
 function(genesisrecomp_runner_sources out_var)

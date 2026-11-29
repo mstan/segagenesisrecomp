@@ -1,17 +1,20 @@
 # Shadow Audio + Screen Enhancements (Genesis / Mega Drive backport)
 
 Backport of the gbarecomp "verified-enhancement" QoL layer to
-segagenesisrecomp. All work lives on the `feat/shadow-enhancements` branch /
-`_shadow_segagenesisrecomp` worktree (sibling of the `segagenesisrecomp`
-checkout, off `master`). It does not touch the existing `dev`,
-`vdp-own-port`, `declown-headers`, or `dev-genesisrecomp-runners` branches.
+segagenesisrecomp. The layer is on `master` (`runner/audio/audio_shadow.c`,
+`runner/audio/fm_shadow.cpp`, `runner/video/color_lut.c`) and is off by
+default (`GENESIS_AUDIO_SHADOW`).
 
-## Governing principle (the carve-out)
+## Scope of the verification rules
 
-Faithfulness is the product; these are an opt-in layer on top. The one
-permitted form of HLE here is a **verified-enhancement shadow**, allowed only
-when ALL hold (recomp-template/PRINCIPLES.md, "Verified-Enhancement HLE Is
-Allowed; Load-Bearing HLE Is Not"):
+This document covers one feature: optional present-time enhancements that
+run beside the default output. It does not set the engine's HLE policy. That
+policy is `recomp-template/HLE.md` and `HLE-HEADROOM.md` section 1: HLE is the
+default for every title, a native replacement of a whole guest operation may
+carry the output (load-bearing) as long as what the player sees, hears and
+controls is kept, and LLE is a deliberate build selection.
+
+A **verified-enhancement shadow** under this document must satisfy ALL of:
 
 1. The emulated (canon) path keeps running and stays both the authoritative
    output and the verify oracle. The shadow is never ground truth.

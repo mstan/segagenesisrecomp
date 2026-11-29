@@ -1408,18 +1408,22 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
     g_m68ki_discover_count = 0;
     if (out_exit_pc) *out_exit_pc = 0;
 
-    int depth = 0;
+    /* The capsule's own return is the one that would pop the caller's return
+     * address, which sits at A7 on entry. Detect it by the stack position,
+     * not by counting JSR/RTS: guest routines that drop their caller's frame
+     * (`addq.l #4,sp` then RTS, e.g. Sonic 1's Sonic_Jump) unwind two levels
+     * with one RTS, and a counter then runs on into the caller's code. */
+    const uint32_t entry_sp = g_cpu.A[7] & 0xFFFFFFu;
     for (;;) {
         uint32_t pc = g_cpu.PC & 0xFFFFFFu;
         if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
         if (interp_game_hook(pc)) {
-            /* Implicit RTS: at depth 0 the capsule's own return (peeked). */
-            if (depth == 0) {
+            /* Implicit RTS: at the entry frame it is the capsule's own return (peeked). */
+            if ((g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) {
                 if (out_exit_pc) *out_exit_pc = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
                 return M68KI_OK;
             }
             g_cpu.PC = pop32_rts() & 0xFFFFFFu;
-            depth--;
             continue;
         }
 
@@ -1431,7 +1435,8 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
 
         /* The capsule's own return: peek, don't pop (A7-neutral). RTS pops PC;
          * RTR pops a CCR word first, so its PC is one word deeper. */
-        if (depth == 0 && (ins.mnemonic == MN_RTS || ins.mnemonic == MN_RTR)) {
+        if ((ins.mnemonic == MN_RTS && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) ||
+            (ins.mnemonic == MN_RTR && ((g_cpu.A[7] + 2u) & 0xFFFFFFu) >= entry_sp)) {
             uint32_t ret = (ins.mnemonic == MN_RTR)
                                ? m68k_read32(g_cpu.A[7] + 2u)
                                : m68k_read32(g_cpu.A[7]);
@@ -1449,13 +1454,6 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
         }
         g_cpu.PC = next & 0xFFFFFFu;
         interp_account_cycles(&ins);
-        /* Net-depth bookkeeping (after exec). A nested RTS/RTR balances a prior
-         * JSR/BSR within the capsule; depth never goes below 0 because a
-         * depth-0 return is intercepted above. */
-        if (ins.mnemonic == MN_JSR || ins.mnemonic == MN_BSR)
-            depth++;
-        else if (ins.mnemonic == MN_RTS || ins.mnemonic == MN_RTR)
-            depth--;
 
         if (++g_m68ki_insn_count > M68KI_INSN_GUARD) {
             g_m68ki_bad_pc = g_cpu.PC; return M68KI_HALT_GUARD;

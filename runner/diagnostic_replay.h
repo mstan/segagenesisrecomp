@@ -20,6 +20,8 @@ int genesis_replay_boot_sram(const char *playback, void *sram, size_t size,
                              int *loaded);
 void genesis_replay_shutdown(void);
 int genesis_replay_playing(void);
+/* 1 while ticks are recorded or verified (the per-tick input row and hashes). */
+int genesis_replay_recording(void);
 int genesis_replay_failed(void);
 int genesis_replay_finished(void);
 const char *genesis_replay_path(void);
