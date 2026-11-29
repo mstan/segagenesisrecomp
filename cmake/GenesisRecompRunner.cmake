@@ -32,6 +32,11 @@ include("${CMAKE_CURRENT_LIST_DIR}/GenesisRecompOptimization.cmake")
 option(GENESIS_FM_BLOCK_SAMPLES "Batch faithful FM samples between register writes" ON)
 option(GENESIS_FAST_RB_DIGEST "Use portable XXH64 for complete rollback section bytes" ON)
 option(GENESIS_ENGINE_WORKERS "Allow same-drain synthesis of the opted-in FM shadow on a host worker" ON)
+set(GENESIS_AUDIO_MIXER "OUTPUT" CACHE STRING "Default host mixer: OUTPUT (mix at the device rate) or EXACT (PSG-rate mix)")
+set_property(CACHE GENESIS_AUDIO_MIXER PROPERTY STRINGS OUTPUT EXACT)
+if(NOT GENESIS_AUDIO_MIXER MATCHES "^(OUTPUT|EXACT)$")
+    message(FATAL_ERROR "GENESIS_AUDIO_MIXER must be OUTPUT or EXACT")
+endif()
 set(GENESIS_VDP_PLANE_IMPL "BATCHED" CACHE STRING "VDP scanline renderer (planes, sprites and composition)")
 set_property(CACHE GENESIS_VDP_PLANE_IMPL PROPERTY STRINGS SCALAR BATCHED)
 if(NOT GENESIS_VDP_PLANE_IMPL MATCHES "^(SCALAR|BATCHED)$")
@@ -155,7 +160,8 @@ function(genesisrecomp_runner_target target)
         GENESIS_FM_BLOCK_SAMPLES=$<BOOL:${GENESIS_FM_BLOCK_SAMPLES}>
         GENESIS_FAST_RB_DIGEST=$<BOOL:${GENESIS_FAST_RB_DIGEST}>
         GENESIS_ENGINE_WORKERS=$<BOOL:${GENESIS_ENGINE_WORKERS}>
-        GENESIS_BATCHED_PLANES=$<STREQUAL:${GENESIS_VDP_PLANE_IMPL},BATCHED>)
+        GENESIS_BATCHED_PLANES=$<STREQUAL:${GENESIS_VDP_PLANE_IMPL},BATCHED>
+        GENESIS_AUDIO_MIXER_DEFAULT=$<STREQUAL:${GENESIS_AUDIO_MIXER},OUTPUT>)
     get_target_property(_done ${target} GENESIS_RUNNER_REQUIREMENTS)
     if(_done)
         return()

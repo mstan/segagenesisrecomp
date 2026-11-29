@@ -2004,6 +2004,7 @@ static void print_stage_report(uint32_t frames)
                   : (g_app_config.widescreen ? "widescreen" : "native");
     p->renderer = s_stage_renderer[0] ? s_stage_renderer : NULL;
     p->hd_scale = (int)s_hd_scale;
+    p->audio_mixer = audio_mixer_name(audio_mixer());
     g_gunit[0][GUNIT_REWIND_CAPTURES] = genesis_local_states_captures();
     genesis_stage_report(stderr, frames);
 }
@@ -3315,6 +3316,7 @@ int main(int argc, char *argv[])
      * PSG never needs resampling; FM is upsampled to this rate. */
     if (!benchmark_frames && !capture_mode) {
         audio_set_output_rate(g_app_config.audio_freq);
+        audio_set_mixer(g_app_config.audio_mixer ? AUDIO_MIXER_OUTPUT : AUDIO_MIXER_EXACT);
         int audio_status = audio_init(GENESIS_PSG_SAMPLE_RATE_NTSC);
         if (runtime_measure_frames && audio_status != 0) {
             fprintf(stderr, "--measure-runtime requires a working audio device/mixer\n");

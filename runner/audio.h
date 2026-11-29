@@ -15,6 +15,18 @@ void audio_close(void);
  * and WAV capture are unchanged. SDL may negotiate another supported rate. */
 void audio_set_output_rate(int hz);
 
+/* Host mixer selection, before audio_init. Both consume the same chip PCM;
+ * neither touches chip state, so the choice is host-side only.
+ *   AUDIO_MIXER_OUTPUT (default): mix at the output rate. PSG is box-averaged
+ *     over each output sample's span, FM linearly interpolated; the device
+ *     bridge then runs at ratio ~1.
+ *   AUDIO_MIXER_EXACT: mix at the PSG rate (~223721 Hz) with FM held to it;
+ *     the bridge downsamples. Sample-identical to the historical output. */
+enum { AUDIO_MIXER_EXACT = 0, AUDIO_MIXER_OUTPUT = 1 };
+void audio_set_mixer(int mixer);
+int  audio_mixer(void);
+const char *audio_mixer_name(int mixer);
+
 /* Master output volume, 0..100 (settings.ini / launcher). Speaker stream only;
  * the WAV capture tap stays bit-exact. */
 void audio_set_master_volume(int pct);

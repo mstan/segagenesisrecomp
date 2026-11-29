@@ -34,6 +34,7 @@ typedef struct AppConfig {
     int volume;             /* 0..100 */
     int audio_freq;         /* requested host-device rate, Hz */
     int audio_filter_bypass; /* native output without hardware low-pass filters */
+    int audio_mixer;         /* AUDIO_MIXER_OUTPUT (default) or AUDIO_MIXER_EXACT; host-side only */
     /* launcher */
     int skip_launcher;      /* 1 = boot straight to the game next time */
     int rewind_enabled;     /* local rewind; never available in netplay */

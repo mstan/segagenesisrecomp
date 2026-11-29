@@ -138,6 +138,20 @@ static uint64_t s_prepared_blocks,s_legacy_blocks;
 static AudioExtraSource s_extra_source;
 static double s_mix_rate;
 static int s_output_rate = 48000;
+#ifndef GENESIS_AUDIO_MIXER_DEFAULT
+#define GENESIS_AUDIO_MIXER_DEFAULT AUDIO_MIXER_OUTPUT
+#endif
+static int s_mixer = GENESIS_AUDIO_MIXER_DEFAULT;
+/* Output-rate mixer: running position in the PSG stream and the next
+ * output-sample boundary, carried across frames (host state only). */
+static uint64_t s_om_psg_pos, s_om_out_pos;
+static int64_t s_om_sum;
+static uint32_t s_om_count;
+static uint32_t s_wav_rate = 223721;
+void audio_set_mixer(int mixer)
+{ s_mixer = mixer == AUDIO_MIXER_EXACT ? AUDIO_MIXER_EXACT : AUDIO_MIXER_OUTPUT; }
+int audio_mixer(void) { return s_mixer; }
+const char *audio_mixer_name(int mixer) { return mixer == AUDIO_MIXER_EXACT ? "exact" : "output"; }
 void audio_set_extra_source(AudioExtraSource source) { s_extra_source = source; }
 void audio_set_output_rate(int hz)
 { s_output_rate = hz >= 8000 && hz <= 192000 ? hz : 48000; }
@@ -145,6 +159,7 @@ void audio_set_output_rate(int hz)
 int audio_init(int psg_sample_rate)
 {
     s_mix_rate = (double)psg_sample_rate;
+    s_om_psg_pos = s_om_out_pos = 0; s_om_sum = 0; s_om_count = 0;
     const char *buffer_trace = getenv("GENESIS_AUDIO_BUFFER_TRACE");
     s_buffer_trace = buffer_trace && *buffer_trace && strcmp(buffer_trace, "0");
     s_prepare_ticks = s_publish_ticks = s_publish_max_ticks = 0;
@@ -182,7 +197,12 @@ int audio_init(int psg_sample_rate)
     rab_config cfg;
     rab_config_defaults(&cfg);
     cfg.channels    = 2;
-    cfg.source_rate = (double)psg_sample_rate; /* internal FM+PSG mix rate */
+    /* The bridge's source is whatever the selected mixer produces. */
+    if (s_mixer == AUDIO_MIXER_OUTPUT) {
+        s_output_rate = got.freq;
+        s_mix_rate = (double)got.freq;
+    }
+    cfg.source_rate = s_mix_rate;             /* internal FM+PSG mix rate */
     cfg.host_rate   = (double)got.freq;         /* device rate (48 kHz) */
     /* Phase-1 stall concealment: a ~200 ms boot pre-roll hides the cold-start
      * hitch for free (the servo drains the excess down to target over time),
@@ -206,9 +226,9 @@ int audio_init(int psg_sample_rate)
     /* No manual silence prime: the bridge holds output muted until its ring
      * reaches the pre-roll fill, then fades in (clean startup, no edge click). */
     SDL_PauseAudioDevice(s_dev, 0);
-    fprintf(stderr, "[audio] DRC bridge: %d Hz internal -> %d Hz device "
+    fprintf(stderr, "[audio] DRC bridge: %.0f Hz internal (%s mixer) -> %d Hz device "
             "(preroll %.0f ms, conceal %s)\n",
-            psg_sample_rate, got.freq, cfg.preroll_ms,
+            s_mix_rate, audio_mixer_name(s_mixer), got.freq, cfg.preroll_ms,
             cfg.stretch_enable ? "on" : "off");
     return 0;
 }
@@ -337,19 +357,61 @@ void audio_flush(uint32_t wall_frame, int realtime,
             s_out[i * 2 + 1] = (int16_t)r;                                   \
         }
 
+    size_t out_frames = psg_frames;
+    if (s_mixer == AUDIO_MIXER_OUTPUT) {
+        /* Output-rate mix: output sample g covers PSG samples
+         * [floor(g*P/O), floor((g+1)*P/O)) of the continuous stream. PSG is
+         * averaged over that span; FM (its own rate, frame-local) is linearly
+         * interpolated at the span centre. Spans may straddle frames. */
+        const uint64_t P = 223721u, O = (uint64_t)(s_output_rate > 0 ? s_output_rate : 48000);
+        const uint64_t base = s_om_psg_pos;
+        uint64_t next = ((s_om_out_pos + 1u) * P) / O;
+        size_t n = 0;
+        for (size_t i = 0; i < psg_frames; ++i) {
+            s_om_sum += psg_buf[i];
+            s_om_count++;
+            while (base + i + 1u >= next && n < OUT_BUF_FRAMES) {
+                int32_t p = s_om_count ? (int32_t)(s_om_sum / (int64_t)s_om_count) / s_psg_vol_div : 0;
+                int32_t l = p, r = p;
+                if (fm_buf != NULL && fm_frames > 0) {
+                    /* span centre in frame-local PSG units, mapped to FM */
+                    double centre = (double)i + 0.5 - (double)s_om_count * 0.5;
+                    double f = centre * (double)fm_frames / (double)psg_frames;
+                    if (f < 0) f = 0;
+                    size_t f0 = (size_t)f;
+                    if (f0 >= fm_frames) f0 = fm_frames - 1;
+                    size_t f1 = f0 + 1 < fm_frames ? f0 + 1 : f0;
+                    double t = f - (double)f0;
+                    l += (int32_t)((double)fm_buf[f0 * 2 + 0] * (1.0 - t) + (double)fm_buf[f1 * 2 + 0] * t) / FM_VOL_DIV;
+                    r += (int32_t)((double)fm_buf[f0 * 2 + 1] * (1.0 - t) + (double)fm_buf[f1 * 2 + 1] * t) / FM_VOL_DIV;
+                }
+                if (l >  32767) l =  32767; else if (l < -32768) l = -32768;
+                if (r >  32767) r =  32767; else if (r < -32768) r = -32768;
+                s_out[n * 2 + 0] = (int16_t)l;
+                s_out[n * 2 + 1] = (int16_t)r;
+                ++n;
+                s_om_sum = 0; s_om_count = 0;
+                s_om_out_pos++;
+                next = ((s_om_out_pos + 1u) * P) / O;
+            }
+        }
+        s_om_psg_pos += psg_frames;
+        out_frames = n;
+    } else {
     /* Mix one video frame at the internal PSG rate into s_out (PSG ratio 1; FM
      * upsampled to PSG rate). This is the single mix, a FIXED conversion, so it
      * no longer crackles. The DRC bridge owns the downsample and the servo. */
     MIX_INTO(psg_frames);
+    }
     if (s_extra_source)
-        s_extra_source(s_out, psg_frames, s_mix_rate);
+        s_extra_source(s_out, out_frames, s_mixer == AUDIO_MIXER_OUTPUT ? (double)s_output_rate : s_mix_rate);
 
     /* WAV capture taps the GENERATED stream at ratio 1, before master volume
      * and before the bridge — WAV content stays bit-deterministic across runs
      * and pacing modes (the paired-capture diffing contract). The delivery
      * rings, not the WAV, are the record of what the speaker got. */
     if (s_wav_file) {
-        uint32_t bytes = (uint32_t)(psg_frames * 2 * sizeof(int16_t));
+        uint32_t bytes = (uint32_t)(out_frames * 2 * sizeof(int16_t));
         if (s_wav_stream) genesis_host_stream_write(s_wav_stream, s_out, bytes);
         else fwrite(s_out, 1, bytes, s_wav_file);
         s_wav_data_bytes += bytes;
@@ -358,7 +420,7 @@ void audio_flush(uint32_t wall_frame, int realtime,
     /* Master volume — speaker output only (applied after the WAV tap, so paired
      * captures stay bit-deterministic regardless of this setting). */
     if (s_master_vol != 256) {
-        for (size_t i = 0; i < psg_frames * 2; i++)
+        for (size_t i = 0; i < out_frames * 2; i++)
             s_out[i] = (int16_t)((int32_t)s_out[i] * s_master_vol / 256);
     }
 
@@ -371,7 +433,7 @@ void audio_flush(uint32_t wall_frame, int realtime,
     if (realtime && s_bridge_ready) {
         Uint64 prepare_begin = s_buffer_trace ? SDL_GetPerformanceCounter() : 0;
         if (s_playback_enabled) {
-            for (size_t i = 0; i < psg_frames * 2; ++i)
+            for (size_t i = 0; i < out_frames * 2; ++i)
                 s_prepared[i] = (float)s_out[i] * (1.0f / 32768.0f);
         }
         if (s_buffer_trace && s_playback_enabled)
@@ -390,8 +452,8 @@ void audio_flush(uint32_t wall_frame, int realtime,
         s_host_timing.fill_us = (uint32_t)(rab_fill_ms(&s_bridge) * 1000.0);
         if (s_playback_enabled) {
             Uint64 publish_begin = s_buffer_trace ? SDL_GetPerformanceCounter() : 0;
-            int prepared = rab_try_push_prepared(&s_bridge, s_prepared, (int)psg_frames);
-            if (!prepared) rab_push(&s_bridge, s_out, (int)psg_frames);
+            int prepared = rab_try_push_prepared(&s_bridge, s_prepared, (int)out_frames);
+            if (!prepared) rab_push(&s_bridge, s_out, (int)out_frames);
             if (s_buffer_trace) {
                 Uint64 ended = SDL_GetPerformanceCounter();
                 Uint64 ticks = ended - publish_begin;
@@ -469,8 +531,9 @@ int audio_wav_start(const char *path)
     s_wav_file = fopen(path, "wb");
     if (!s_wav_file) return -1;
     s_wav_data_bytes = 0;
+    s_wav_rate = s_mixer == AUDIO_MIXER_OUTPUT ? (uint32_t)(s_output_rate > 0 ? s_output_rate : 48000) : 223721u;
     /* Write placeholder header — will be updated on stop */
-    wav_write_header(s_wav_file, 223721, 0);
+    wav_write_header(s_wav_file, s_wav_rate, 0);
     s_wav_stream = genesis_host_stream_create(s_wav_file, 256u * 1024u);
     fprintf(stderr, "[audio] WAV capture started: %s\n", path);
     return 0;
@@ -484,7 +547,7 @@ void audio_wav_stop(void)
     s_wav_stream = NULL;
     /* Rewrite header with correct data size */
     if (fseek(s_wav_file, 0, SEEK_SET)) ok = 0;
-    else wav_write_header(s_wav_file, 223721, s_wav_data_bytes);
+    else wav_write_header(s_wav_file, s_wav_rate, s_wav_data_bytes);
     if (ferror(s_wav_file)) ok = 0;
     if (fclose(s_wav_file)) ok = 0;
     s_wav_file = NULL;

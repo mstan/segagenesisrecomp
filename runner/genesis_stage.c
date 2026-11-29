@@ -178,10 +178,10 @@ void genesis_stage_report(FILE *out, uint32_t frames)
             u[GUNIT_MISSES_SKIPPED] || u[GUNIT_RAM_FAILURES] ? "  GAP: guest code was not executed" :
             u[GUNIT_FLOOR_INSNS] || u[GUNIT_RAM_INSNS] ? "  GAP: guest code was interpreted" : "");
     fprintf(out, "[PATH-AUDIT] services replay_recording=%d replay_ticks=%llu replay_unpresented=%llu "
-                 "rewind=%d interval=%d captures=%llu netplay_active=%d\n",
+                 "rewind=%d interval=%d captures=%llu netplay_active=%d audio_mixer=%s\n",
             p->replay_recording, (unsigned long long)u[GUNIT_REPLAY_TICKS],
             (unsigned long long)g_gunit[1][GUNIT_REPLAY_TICKS], p->rewind_enabled, p->rewind_interval,
-            (unsigned long long)u[GUNIT_REWIND_CAPTURES], p->netplay_active);
+            (unsigned long long)u[GUNIT_REWIND_CAPTURES], p->netplay_active, s(p->audio_mixer));
     fprintf(out, "[PATH-AUDIT] video mode=%s renderer=%s hd_scale=%d native_rows=%llu producer_rows=%llu "
                  "eval_only_rows=%llu presents=%llu\n",
             s(p->video_mode), s(p->renderer), p->hd_scale,

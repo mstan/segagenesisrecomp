@@ -39,6 +39,10 @@ void app_config_defaults(void)
     g_app_config.custom_aspect = s_default_custom_aspect;
     g_app_config.presentation_rate = 0;
     g_app_config.audio_filter_bypass = 0;
+#ifndef GENESIS_AUDIO_MIXER_DEFAULT
+#define GENESIS_AUDIO_MIXER_DEFAULT 1
+#endif
+    g_app_config.audio_mixer      = GENESIS_AUDIO_MIXER_DEFAULT; /* 1 output-rate, 0 exact */
     g_app_config.volume           = 100;
     g_app_config.audio_freq       = 48000;
     g_app_config.skip_launcher    = 0;
@@ -154,6 +158,10 @@ int app_config_load(const char *path)
         } else if (section == 1) {
             if (!strcmp(key, "volume")) g_app_config.volume = atoi(val);
             else if (!strcmp(key,"bypass_filter")) g_app_config.audio_filter_bypass=atoi(val)==1;
+            else if (!strcmp(key,"mixer")) {
+                if (!strcmp(val,"exact")) g_app_config.audio_mixer = 0;
+                else if (!strcmp(val,"output")) g_app_config.audio_mixer = 1;
+            }
             else if (!strcmp(key, "frequency")) {
                 int rate = atoi(val);
                 g_app_config.audio_freq = rate == 32040 || rate == 32000 ||
@@ -238,7 +246,9 @@ int app_config_save(const char *path)
     fprintf(f, "[audio]\n");
     fprintf(f, "volume = %d\n",           g_app_config.volume);
     fprintf(f, "frequency = %d\n",      g_app_config.audio_freq);
-    fprintf(f, "bypass_filter = %d\n\n", g_app_config.audio_filter_bypass);
+    fprintf(f, "bypass_filter = %d\n", g_app_config.audio_filter_bypass);
+    fprintf(f, "mixer = %s          ; output (mix at the device rate) or exact (PSG-rate mix)\n\n",
+            g_app_config.audio_mixer ? "output" : "exact");
     fprintf(f, "[launcher]\n");
     fprintf(f, "skip_launcher = %d\n\n",  g_app_config.skip_launcher);
     fprintf(f, "[rewind]\nenabled = %d\ndepth = %d\ninterval = %d\n\n",

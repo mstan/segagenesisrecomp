@@ -161,6 +161,7 @@ typedef struct GenesisPathAudit {
     int replay_recording, rewind_enabled, rewind_interval, floor_enabled;
     const char *floor_source;
     int hd_scale;
+    const char *audio_mixer;
 } GenesisPathAudit;
 extern GenesisPathAudit g_gpath;
 
