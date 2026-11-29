@@ -1975,7 +1975,6 @@ static int  s_stage_netplay_seen;
 static char s_stage_renderer[48];
 static void print_stage_report(uint32_t frames)
 {
-    extern int glue_floor_state(const char **source);
     GenesisPathAudit *p = &g_gpath;
     p->vdp_plane_impl = gvdp_plane_implementation();
 #ifdef GENESIS_Z80_RECOMP
@@ -1997,7 +1996,6 @@ static void print_stage_report(uint32_t frames)
     p->replay_recording = genesis_replay_recording();
     p->rewind_enabled = g_app_config.rewind_enabled;
     p->rewind_interval = g_app_config.rewind_interval;
-    p->floor_enabled = glue_floor_state(&p->floor_source);
     p->video_mode = s_custom_video_cli ? s_custom_video_cli
                   : g_game_spec.video ? (g_app_config.custom_widescreen
                                          ? app_config_aspect_mode(g_app_config.custom_aspect) : "off")
@@ -3642,7 +3640,7 @@ session_begin:;
         {
             /* Simulation-affecting developer knobs, sealed verbatim. */
             static const char *const knob_env[] = {
-                "GENESIS_FORCE_INTERP", "GENESIS_INTERLEAVE_IRQ", "GENESIS_FLOOR",
+                "GENESIS_FORCE_INTERP", "GENESIS_INTERLEAVE_IRQ",
                 "GENESIS_MIXER_NO_SPREAD", "GENESIS_MIXER_NO_PAIRGUARD",
                 "GENESIS_MIXER_NO_LEFTOVER", "GENESIS_MIXER_NO_CLAMP",
                 "GENESIS_COSIM_WAITVBL_PC" };

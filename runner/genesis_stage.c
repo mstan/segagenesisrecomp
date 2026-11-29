@@ -168,9 +168,8 @@ void genesis_stage_report(FILE *out, uint32_t frames)
 #endif
             GENESIS_BUILD_IPO, GENESIS_BUILD_PGO, p->trace_server, p->dev_trace, p->netplay_built,
             s(p->vdp_plane_impl), s(p->z80_impl), s(p->digest_impl));
-    fprintf(out, "[PATH-AUDIT] code floor=%s(%s) misses=%llu skipped=%llu floor_runs=%llu floor_insns=%llu "
+    fprintf(out, "[PATH-AUDIT] code floor=always-on misses=%llu skipped=%llu floor_runs=%llu floor_insns=%llu "
                  "ram_calls=%llu ram_insns=%llu ram_failures=%llu%s\n",
-            p->floor_enabled ? "on" : "off", s(p->floor_source),
             (unsigned long long)u[GUNIT_MISSES], (unsigned long long)u[GUNIT_MISSES_SKIPPED],
             (unsigned long long)u[GUNIT_FLOOR_RUNS], (unsigned long long)u[GUNIT_FLOOR_INSNS],
             (unsigned long long)u[GUNIT_RAM_CALLS], (unsigned long long)u[GUNIT_RAM_INSNS],

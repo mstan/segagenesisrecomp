@@ -49,7 +49,6 @@ const GameSpec g_game_spec = {
      * capture — the full-charge ricochet spin-lock at $00D84C). Run the
      * tier-3 miss fallback always-on: a miss executes correctly on the
      * interpreter capsule and feeds floor_coverage.toml for the next regen. */
-    .tier3_floor_default    = 1,
 
     /* No battery SRAM (header carries no "RA"); sram_start/end stay 0. */
 

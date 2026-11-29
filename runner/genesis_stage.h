@@ -75,7 +75,7 @@ typedef enum GenesisUnit {
     GUNIT_RAM_INSNS,         /* instructions interpreted for RAM-resident code */
     GUNIT_RAM_FAILURES,      /* RAM code the interpreter could not run */
     GUNIT_MISSES,            /* computed-dispatch misses (ROM targets with no native entry) */
-    GUNIT_MISSES_SKIPPED,    /* misses not executed at all (floor off, declined, blacklisted, out of ROM) */
+    GUNIT_MISSES_SKIPPED,    /* misses not executed: floor declined, blacklisted, or target not runnable */
     GUNIT_FLOOR_RUNS,        /* misses executed by the Tier-3 floor */
     GUNIT_FLOOR_INSNS,       /* instructions interpreted by the floor */
     GUNIT_COUNT
@@ -158,8 +158,7 @@ static inline void gunit_add(GenesisUnit u, uint64_t n) { g_gunit[g_gstage_bank]
 typedef struct GenesisPathAudit {
     const char *vdp_plane_impl, *z80_impl, *digest_impl, *video_mode, *renderer;
     int trace_server, dev_trace, netplay_built, netplay_active;
-    int replay_recording, rewind_enabled, rewind_interval, floor_enabled;
-    const char *floor_source;
+    int replay_recording, rewind_enabled, rewind_interval;
     int hd_scale;
 } GenesisPathAudit;
 extern GenesisPathAudit g_gpath;

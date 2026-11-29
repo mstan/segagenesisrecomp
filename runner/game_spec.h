@@ -97,10 +97,10 @@ typedef struct GameSpec {
     const GameRomAlias *rom_aliases;
     size_t num_rom_aliases;
 
-    /* Retained for source compatibility; no longer read. The Tier-3
-     * interpreter floor is on for every title (glue.c floor_enabled), every
-     * run is counted in the exit path audit, and GENESIS_FLOOR=0 turns it
-     * off for a developer A/B. */
+    /* DEPRECATED, never read. The Tier-3 floor is always on for every title.
+     * Kept only so titles that still set it keep building:
+     * RocketKnightAdventuresRecomp game/rka_spec.c. Remove together with
+     * those initializers. */
     int         tier3_floor_default;
 
     /* Optional statically-recompiled Z80 coprocessor backend. The generated
