@@ -9,11 +9,17 @@
  * Ticks run without a scanline sink (rollback replays, the determinism
  * probe) charge a separate bank, so live and replayed work stay apart.
  *
+ * Per-scanline stages (68K, Z80, VDP, row delivery) are marked only on every
+ * GSTAGE_FINE_PERIOD-th tick; on the other ticks that work is charged to the
+ * enclosing sim stage, and the report splits the sim group of every tick in
+ * the measured proportions of the marked ticks. Frame-level stages (audio
+ * synthesis, replay, audio out, present, rewind, netplay) are timed on every
+ * tick. The counter is RDTSC on x86-64 (baseline ISA, no feature check
+ * needed; ticks are converted to time by a wall-clock calibration over the
+ * whole run) and the host monotonic clock elsewhere.
+ *
  * Nothing here enters simulation or any digest. The report is printed once
- * at exit (genesis_stage_report). Cost: one counter read per transition,
- * about 1,600 per frame; the counter is RDTSC on x86-64 (baseline ISA, no
- * feature check needed; ticks are converted to time by a wall-clock
- * calibration over the whole run), and the host monotonic clock elsewhere.
+ * at exit (genesis_stage_report).
  */
 #ifndef GENESIS_STAGE_H
 #define GENESIS_STAGE_H
@@ -79,6 +85,9 @@ extern GenesisStage g_gstage_cur;
 extern uint64_t     g_gstage_mark;
 extern int          g_gstage_bank;     /* 0 live, 1 unpresented (replayed) */
 extern uint64_t     g_gstage_ticks[2][GSTAGE_COUNT];
+extern uint64_t     g_gstage_fine_ticks[2][GSTAGE_COUNT];  /* the marked ticks only */
+extern int          g_gstage_fine;     /* this tick marks per-scanline stages */
+#define GSTAGE_FINE_PERIOD 8u
 extern uint64_t     g_gunit[2][GUNIT_COUNT];
 
 uint64_t genesis_stage_clock_portable(void);   /* host monotonic ticks */
@@ -93,32 +102,53 @@ static inline uint64_t gstage_now(void)
 #endif
 }
 
+static inline void gstage_charge(uint64_t t)
+{
+    uint64_t d = t - g_gstage_mark;
+    g_gstage_ticks[g_gstage_bank][g_gstage_cur] += d;
+    if (g_gstage_fine) g_gstage_fine_ticks[g_gstage_bank][g_gstage_cur] += d;
+    g_gstage_mark = t;
+}
+
 static inline GenesisStage gstage_enter(GenesisStage s)
 {
-    uint64_t t = gstage_now();
     GenesisStage prev = g_gstage_cur;
-    g_gstage_ticks[g_gstage_bank][prev] += t - g_gstage_mark;
-    g_gstage_mark = t;
+    gstage_charge(gstage_now());
     g_gstage_cur = s;
     return prev;
 }
 
 static inline void gstage_leave(GenesisStage prev)
 {
-    uint64_t t = gstage_now();
-    g_gstage_ticks[g_gstage_bank][g_gstage_cur] += t - g_gstage_mark;
-    g_gstage_mark = t;
+    gstage_charge(gstage_now());
     g_gstage_cur = prev;
+}
+
+/* Per-scanline marks: real transitions on marked ticks, no-ops otherwise. */
+static inline GenesisStage gstage_enter_fine(GenesisStage s)
+{
+    return g_gstage_fine ? gstage_enter(s) : g_gstage_cur;
+}
+static inline void gstage_leave_fine(GenesisStage prev)
+{
+    if (g_gstage_fine) gstage_leave(prev);
 }
 
 /* Charge the elapsed time first, so a bank change never moves time across. */
 static inline int gstage_set_bank(int bank)
 {
     int prev = g_gstage_bank;
-    uint64_t t = gstage_now();
-    g_gstage_ticks[prev][g_gstage_cur] += t - g_gstage_mark;
-    g_gstage_mark = t;
+    gstage_charge(gstage_now());
     g_gstage_bank = bank ? 1 : 0;
+    return prev;
+}
+
+/* Start / end of one tick's per-scanline marking window. */
+static inline int gstage_set_fine(int fine)
+{
+    int prev = g_gstage_fine;
+    gstage_charge(gstage_now());
+    g_gstage_fine = fine;
     return prev;
 }
 

@@ -51,11 +51,12 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
     /* A tick with no scanline sink presents nothing (rollback replay, the
      * determinism probe): its work is charged to the unpresented bank. */
     const int bank = gstage_set_bank(!hooks->sink);
+    const int fine = gstage_set_fine(!(g_gunit[!hooks->sink][GUNIT_TICKS] % GSTAGE_FINE_PERIOD));
     const GenesisStage outer = gstage_enter(GSTAGE_SIM);
     gunit_add(GUNIT_TICKS, 1);
     GenesisSimInput sealed=in?*in:s_in;
     (void)gstage_enter(GSTAGE_REPLAY);
-    if(!genesis_replay_begin(&sealed)){gstage_leave(outer);(void)gstage_set_bank(bank);return 0;}
+    if(!genesis_replay_begin(&sealed)){gstage_leave(outer);(void)gstage_set_fine(fine);(void)gstage_set_bank(bank);return 0;}
     gstage_leave(GSTAGE_SIM);
     s_in=sealed;
 
@@ -95,6 +96,7 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
     }
     if (hooks->post_drain && !hooks->post_drain(hooks->ctx)) {
         gstage_leave(outer);
+        (void)gstage_set_fine(fine);
         (void)gstage_set_bank(bank);
         return 0;
     }
@@ -114,6 +116,7 @@ int genesis_sim_step(const GenesisSimInput *in, const GenesisSimAudio *audio,
         gstage_leave(s);
     }
     gstage_leave(outer);
+    (void)gstage_set_fine(fine);
     (void)gstage_set_bank(bank);
     return 1;
 }

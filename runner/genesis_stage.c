@@ -13,6 +13,8 @@ GenesisStage g_gstage_cur = GSTAGE_HOST;
 uint64_t     g_gstage_mark;
 int          g_gstage_bank;
 uint64_t     g_gstage_ticks[2][GSTAGE_COUNT];
+uint64_t     g_gstage_fine_ticks[2][GSTAGE_COUNT];
+int          g_gstage_fine;
 uint64_t     g_gunit[2][GUNIT_COUNT];
 GenesisPathAudit g_gpath;
 
@@ -47,6 +49,8 @@ void genesis_stage_begin(void)
 {
     /* Boot work before the loop is not part of any frame. */
     memset(g_gstage_ticks, 0, sizeof g_gstage_ticks);
+    memset(g_gstage_fine_ticks, 0, sizeof g_gstage_fine_ticks);
+    g_gstage_fine = 0;
     memset(g_gunit, 0, sizeof g_gunit);
     g_gstage_cur = GSTAGE_HOST;
     g_gstage_bank = 0;
@@ -99,15 +103,33 @@ void genesis_stage_report(FILE *out, uint32_t frames)
     uint64_t counted = 0;
     for (int b = 0; b < 2; ++b)
         for (int i = 0; i < GSTAGE_COUNT; ++i) counted += g_gstage_ticks[b][i];
+    /* The sim group of every tick, split in the proportions measured on the
+     * marked ticks (each bank separately). Totals are unchanged. */
+    static const int group[] = { GSTAGE_SIM, GSTAGE_M68K, GSTAGE_Z80, GSTAGE_VDP, GSTAGE_TITLE_VIDEO };
+    for (int b = 0; b < 2; ++b) {
+        uint64_t all = 0, fine = 0;
+        for (unsigned g = 0; g < sizeof group / sizeof group[0]; ++g) {
+            all += g_gstage_ticks[b][group[g]];
+            fine += g_gstage_fine_ticks[b][group[g]];
+        }
+        if (!fine) continue;
+        uint64_t given = 0;
+        for (unsigned g = 1; g < sizeof group / sizeof group[0]; ++g) {
+            uint64_t v = (uint64_t)((double)g_gstage_fine_ticks[b][group[g]] * (double)all / (double)fine);
+            g_gstage_ticks[b][group[g]] = v;
+            given += v;
+        }
+        g_gstage_ticks[b][GSTAGE_SIM] = all > given ? all - given : 0;
+    }
     double wall_s = (double)wall / (double)genesis_stage_clock_portable_hz();
     double tick_s = counted ? wall_s / (double)counted : 0.0;   /* calibrated over the run */
     double per = frames ? 1.0 / (double)frames : 0.0;
     uint64_t replayed = g_gunit[1][GUNIT_TICKS];
 
     fprintf(out, "[STAGES] frames=%u unpresented_ticks=%llu wall_ms=%.1f ms_per_frame=%.4f clock=%s "
-                 "(exclusive; stages sum to the run)\n",
+                 "(exclusive; stages sum to the run; per-scanline split from every %uth tick)\n",
             frames, (unsigned long long)replayed, wall_s * 1000.0, frames ? wall_s * 1000.0 * per : 0.0,
-            GSTAGE_CLOCK_NAME);
+            GSTAGE_CLOCK_NAME, GSTAGE_FINE_PERIOD);
     for (int b = 0; b < 2; ++b) {
         uint64_t bank = 0;
         for (int i = 0; i < GSTAGE_COUNT; ++i) bank += g_gstage_ticks[b][i];
