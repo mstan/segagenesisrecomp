@@ -1,5 +1,16 @@
 # Shared-engine VDP batching and Windows qualification
 
+## Current state
+
+Since `c5e4c3a` (2026-10-29) the engine default is `GENESIS_VDP_PLANE_IMPL=BATCHED`
+on every platform (`cmake/GenesisRecompRunner.cmake`); the configured value is
+printed at configure time and in the exit path audit. `SCALAR` remains a fixed
+build selection and the reference the renderer differential compares against.
+BATCHED is an exact optimization of the per-scanline renderer: same inputs,
+same pixels and sprite status. It is not an HLE substitution of any guest
+operation. The sections below are the qualification history; statements in
+them that SCALAR is the default describe the state before `c5e4c3a`.
+
 Fresh attribution and follow-up qualification from 2026-10-22 are tracked in
 central `beads-8r88` and [PERFORMANCE.md](PERFORMANCE.md#2026-10-22-accuracy-preserving-investigation).
 The historical result below remains inconclusive; the follow-up uses coherent
@@ -10,8 +21,8 @@ bundle; SCALAR remains the default and owner handoff backend.
 
 Owner: central issue `beads-q9k6`. Baseline: `d9d37b18e53277931e30485d0c13b61c6f8e766d`.
 
-`GENESIS_VDP_PLANE_IMPL=SCALAR|BATCHED` is a fixed build choice defaulting to
-SCALAR. BATCHED fetches and expands native tile-row spans for both background
+`GENESIS_VDP_PLANE_IMPL=SCALAR|BATCHED` is a fixed build choice (default
+SCALAR at the time of this section; BATCHED since `c5e4c3a`). BATCHED fetches and expands native tile-row spans for both background
 planes, splitting at tile, vertical-scroll-column and window boundaries, before
 the existing pixel compositor. Sprite evaluation, status, priority,
 shadow/highlight, palette, widescreen margins and framebuffer delivery retain
@@ -207,7 +218,8 @@ positional ROM, without measurement/turbo/input-script flags. Scalar alternative
 `build/sonic-scalar-final/SonicTheHedgehogRecomp.exe`. Private human evidence is
 `build/vdp-service-qualification/human-sonic.json`, `human-sonic-basic.png`, and
 `human-sonic-wide.json`, with their normal-paced logs.
-`SCALAR` remains the shared framework default. Only Sonic1 Windows x64 opts into
+`SCALAR` remained the shared framework default until `c5e4c3a`, which made
+`BATCHED` the default for every title and platform. Before that, only Sonic1 Windows x64 opted into
 `BATCHED` by default, preserving `-DGENESIS_VDP_PLANE_IMPL=SCALAR` as its fixed
 LLE opt-out. Other titles and platforms retain their existing defaults.
 The mixed/failed RKA and Sonic3K attempts remain documented in draft
