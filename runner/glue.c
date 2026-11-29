@@ -723,6 +723,8 @@ static int create_game_fiber(uint32_t resume_pc)
 static MainCpuClock s_main_cpu_clock;
 static uint32_t s_main_cpu_stalls;
 static int s_irq_in_progress = 0; /* also excludes interleaved IRQs from acceleration */
+/* A7 at the start of the interrupt handler body being delivered (floor use). */
+static uint32_t s_irq_entry_sp = 0xFFFFFFFFu;
 static int     s_game_yielded_vblank = 0;
 static int s_state_requested,s_state_parked;
 void glue_state_boundary_request(int requested)
@@ -988,6 +990,7 @@ static void own_deliver_vint(GVDP *vdp)
     uint8_t vbla_routine_at_entry =
         glue_peek8(g_game_layout.vint_routine_addr & 0xFFFFFF);
 #endif
+    s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
     if (genesis_force_interp()) {
         /* Interpret the V-int handler body from the level-6 autovector; delivery
          * (A7/stack save-restore, stamp rebase, cycle charging) is identical. */
@@ -1068,6 +1071,7 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     s_irq_in_progress = 1;
     uint8_t saved_vb = vdp->in_vblank; vdp->in_vblank = 1;
     g_rte_pending = 0; g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
+    s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
     if (genesis_force_interp()) {
         m68k_interp_run_handler(m68k_read32(level == 6 ? 0x78 : 0x70) & 0xFFFFFFu);
     } else
@@ -1167,6 +1171,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         g_rte_pending = 0; g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
         /* H-int handler cycles owe raster time too (same rule as V-int). */
         uint32_t cyc_before = g_audio_cycle_counter;
+        s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
         if (genesis_force_interp()) {
             /* Interpret the H-int handler body from the level-4 autovector. */
             m68k_interp_run_handler(m68k_read32(0x70) & 0xFFFFFFu);
@@ -2411,6 +2416,29 @@ static int log_dispatch_miss_body(uint32_t addr)
      *
      * Default ON for every title (floor_enabled); runs are counted in the exit
      * path audit. */
+    /* A missed interrupt handler body, dispatched by the delivery itself: no
+     * return address was pushed, so run it handler-style to its depth-0 RTE
+     * (the same path GENESIS_FORCE_INTERP uses for every handler). */
+    if (floor_enabled() && !s_in_floor && !floor_blacklisted(addr) &&
+        (s_in_vblank_service || s_irq_in_progress) &&
+        (g_cpu.A[7] & 0xFFFFFFu) == s_irq_entry_sp) {
+        M68KState floor_cpu_checkpoint = g_cpu;
+        s_in_floor = 1;
+        M68kiStatus st = m68k_interp_run_handler(addr);
+        s_in_floor = 0;
+        gunit_add(GUNIT_FLOOR_RUNS, 1);
+        gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
+        if (st == M68KI_OK) {
+            floor_record_coverage(addr, addr);
+            runtime_evidence_sync(RT_EVIDENCE_FLOOR_COVERAGE);
+            return 1;
+        }
+        g_cpu = floor_cpu_checkpoint;
+        floor_blacklist_add(addr);
+        fprintf(stderr, "[FLOOR] declined interrupt-handler miss $%06X (status %d, opcode $%04X at $%06X); blacklisted\n",
+                addr, (int)st, g_m68ki_bad_op, g_m68ki_bad_pc);
+        return 0;
+    }
     if (floor_enabled() && !s_in_floor && !floor_blacklisted(addr)) {
         uint32_t rl = g_game_spec.expected_rom_size
                           ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
