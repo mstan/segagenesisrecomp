@@ -11,21 +11,21 @@ for bug reports, including settings, active mods, inputs, and state checks.
 includes `GenesisRecomp.exe`, its license/notices and usage instructions. Game
 runners and their launcher assets are distributed by the title projects below.
 
-**A beta static-recompilation framework for the Sega Genesis / Mega Drive
-and Sega CD / Mega-CD.** The cartridge pipeline translates 68000 code into
+**A beta static-recompilation framework for the Sega Genesis / Mega Drive.**
+The cartridge pipeline translates 68000 code into
 native C and supplies a shared VDP, audio, bus, scheduler and Z80 runtime,
 with an interpreter fallback for unresolved cartridge targets. Each game
 owns its input identity and integration.
 
-Sega CD support currently lives on **`feature/segacd-backend`**. Its first
-released consumer, **Sonic CD 0.0.1**, runs original Main/Sub 68000 and Z80
-programs as native code, with terminal misses and no interpreter fallback.
+**Sega CD / Mega-CD support lives in [segacdrecomp](https://github.com/mstan/segacdrecomp).**
+That separate engine pins this repository for shared Genesis hardware and host
+code. Start there for Sega CD engine builds and game integration.
 
 The Sonic trilogy, Sonic CD and Rocket Knight Adventures show what that enables:
 **adaptive ultrawide stages, modern controls, mods, multiplayer, save states
 and rewind**, with different feature limits for each game.
 
-**[Choose a game](#games)** · **[Start a cartridge integration](docs/GETTING_STARTED.md)** · **[Set up a Sega CD recomp](docs/SEGA_CD_SETUP.md)**
+**[Choose a game](#games)** · **[Start a cartridge integration](docs/GETTING_STARTED.md)** · **[Set up a Sega CD recomp](https://github.com/mstan/segacdrecomp#build-and-use)**
 — command-line tools and source code, with no AI required.
 
 ## Games
@@ -130,7 +130,7 @@ Screenshot provenance and version boundaries are recorded in
 | Cartridge Z80 static recompilation | Experimental | Optional cartridge backend; see [docs/Z80_STATIC_RECOMP.md](docs/Z80_STATIC_RECOMP.md) |
 | Widescreen injection | Per game | Current status and remaining conversions are in [WIDESCREEN_ISSUES.md](WIDESCREEN_ISSUES.md) |
 | Local rewind | Active | rbengine snapshots of the complete machine, with a paused filmstrip and branch trimming |
-| Sega CD hardware/runtime | Feature branch | Reusable Main/Sub buses, Word RAM, CDD/CDC/DMA, stamp graphics, PCM/CDDA and backup RAM on `feature/segacd-backend` |
+| Sega CD hardware/runtime | Separate engine | [segacdrecomp](https://github.com/mstan/segacdrecomp) owns Main/Sub coordination, Word RAM, CDD/CDC/DMA, stamp graphics, PCM/CDDA and backup RAM. |
 | Sega CD native execution | Released consumer | Sonic CD 0.0.1 executes Main/Sub 68000 and Z80 natively; see [CD setup and scope](docs/SEGA_CD_SETUP.md) |
 
 The save-state and rewind controls below apply to the cartridge runner.
@@ -215,10 +215,9 @@ disassembly submodules. See [DISASSEMBLIES.md](docs/DISASSEMBLIES.md) for
 ROM-verified annotation regeneration and headless Ghidra imports.
 There is no emulator-core or AGPL dependency in the repository.
 
-For Sega CD, use the [CD setup guide](docs/SEGA_CD_SETUP.md). It selects the
-backend branch and the two required CPU submodules, or the released game's
-pinned engine and Z80 generation frontend. The Genesis CLI and `game.toml`
-workflow above describe cartridge integration.
+For Sega CD, follow [segacdrecomp's build and integration instructions](https://github.com/mstan/segacdrecomp#build-and-use).
+The Sega CD engine pins its Genesis dependency and required CPU cores. The
+Genesis CLI and `game.toml` workflow above describe cartridge integration.
 
 ## Platform Support
 
