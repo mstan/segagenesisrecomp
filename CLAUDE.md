@@ -24,15 +24,17 @@ cross-check is the cosim harness (recomp vs our own Tier-3 interpreter,
   Sonic & Knuckles alone; native release targets (ships a `v0.1.0-linux`
   AppImage).
 - **SonicCDRecomp** — original Sonic CD US, released as 0.0.1 for Windows
-  and Linux x64 using the engine's `feature/segacd-backend` pin. Original
+  and Linux x64. It builds against the `segacdrecomp` repository, which
+  carries its own copy of the CD machine. Original
   Main/Sub 68000 and Z80 execution is strict native; missing code stops rather
   than using the cartridge interpreter floor. Users provide a qualified BIOS
   and disc. See [Sega CD setup](docs/SEGA_CD_SETUP.md).
 
 The cartridge architecture and `game.toml` integration described below are
 separate from the CD machine. Sega CD has its own buses, coordinator,
-guarded program catalogs, audio and backup RAM. Its code remains on the
-feature branch; a documentation update does not merge it into master.
+guarded program catalogs, audio and backup RAM. On `master` it lives in
+`runner/cd/` and is built by `tests/segacd/CMakeLists.txt`; `segacdrecomp`
+holds a second copy that has diverged from it.
 
 ## Repo topology (read this first)
 
