@@ -97,12 +97,6 @@ typedef struct GameSpec {
     const GameRomAlias *rom_aliases;
     size_t num_rom_aliases;
 
-    /* DEPRECATED, never read. The Tier-3 floor is always on for every title.
-     * Kept only so titles that still set it keep building:
-     * RocketKnightAdventuresRecomp game/rka_spec.c. Remove together with
-     * those initializers. */
-    int         tier3_floor_default;
-
     /* Optional statically-recompiled Z80 coprocessor backend. The generated
      * function executes exactly one instruction from the explicit Z80 PC and
      * returns; the shared Genesis scheduler remains responsible for cycle
