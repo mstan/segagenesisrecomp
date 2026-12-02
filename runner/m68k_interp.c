@@ -624,7 +624,7 @@ static void do_movem(const M68KInstr *ins, M68KSize sz) {
  * Replaces the coverage the deleted clown68000 oracle used to provide. Every
  * instruction the interpreter retires marks a bit here, so the record is
  * complete from process start rather than from the moment a probe attached —
- * whether the interpreter is driving the whole program (GENESIS_FORCE_INTERP)
+ * whether the interpreter is driving the whole program (the named LLE build)
  * or only running Tier-3 floor capsules.
  *
  * One bit per word-aligned address over the 4 MB cart space = 256 KB, lazily

@@ -331,13 +331,8 @@ add_test(NAME input_script_party COMMAND input_script_party_test
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_invalid_a7.input"
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_invalid_restart.input")
 
-add_executable(sonic1_video_test runtime/sonic1_video_test.c
-    "${CMAKE_CURRENT_LIST_DIR}/../sonicthehedgehog/sonic1_video.c")
-target_include_directories(sonic1_video_test PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/../runner"
-    "${CMAKE_CURRENT_LIST_DIR}/../runner/include"
-    "${CMAKE_CURRENT_LIST_DIR}/../sonicthehedgehog")
-add_test(NAME sonic1_video COMMAND sonic1_video_test)
+# Shared GameVideo behavior is covered by game_video_frame_test's neutral
+# synthetic adapter. Title renderers and their tests belong to their titles.
 add_executable(tile_row_test runtime/tile_row_test.c)
 target_include_directories(tile_row_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
 add_test(NAME tile_row COMMAND tile_row_test)

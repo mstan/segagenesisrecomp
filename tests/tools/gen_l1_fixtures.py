@@ -26,14 +26,12 @@ import re
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[5]
-LST_PATH  = REPO_ROOT / "_s1disasm" / "sonic.lst"
-OUT_PATH  = Path(__file__).resolve().parents[1] / "fixtures" / "sonic1" / "l1" / "instructions.txt"
+OUT_PATH  = Path(__file__).resolve().parents[2] / "build" / "disassembly" / "instructions.txt"
 # Side-output: every code address the disasm emits, including macro-
 # expanded instructions whose bytes-on-listing differ from the final
 # ROM (those don't go in the L1 fixture but DO count as code for
 # data-as-function detection).
-CODE_ADDR_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "sonic1" / "l1" / "code_addresses.txt"
+CODE_ADDR_PATH = OUT_PATH.parent / "code_addresses.txt"
 
 # Primary instruction line:
 #   "     212/     236 : 7000                \t\tmoveq\t#0,d0\t; clear d0"
@@ -146,7 +144,7 @@ def bytes_field_to_hex(bytes_field: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", action="count", default=0, help="verbose")
-    ap.add_argument("--lst", type=Path, default=LST_PATH)
+    ap.add_argument("--lst", type=Path, required=True)
     ap.add_argument("-o", "--output", type=Path, default=OUT_PATH,
                     help="instructions.txt output path")
     ap.add_argument("--code-addrs", type=Path, default=None,

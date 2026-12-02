@@ -7,6 +7,7 @@
  *       + <output-dir>/<prefix>_dispatch.c
  */
 #include <errno.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -21,6 +22,7 @@
 #include "codegen_diag.h"
 #include "annotations.h"
 #include "game_config.h"
+#include "m68k_decoder.h"
 
 #ifndef GENESIS_RECOMP_VERSION
 #define GENESIS_RECOMP_VERSION "development"
@@ -79,6 +81,63 @@ static bool make_output_path(char *dst, size_t dst_size,
     int written = snprintf(dst, dst_size, "%s/%s_%s.c",
                            directory, prefix, suffix);
     return written >= 0 && (size_t)written < dst_size;
+}
+
+/* Record only instructions actually emitted into a part TU. Function ranges
+ * include tables and unreachable gaps, so neither those ranges nor discovery
+ * roots are a release-data exemption. The emitter writes one exact PC marker
+ * after decoding each instruction; decode those markers again with the same
+ * decoder to recover opcode and operand bytes. Software overlays are excluded:
+ * release checks compare this map with the player's original cartridge only.
+ */
+static bool emit_release_code_map(const GenesisRom *rom, uint32_t original_size,
+                                 const char *directory, const char *prefix)
+{
+    char path[1024];
+    int length = snprintf(path, sizeof(path), "%s/%s_code.txt", directory, prefix);
+    if (length < 0 || (size_t)length >= sizeof(path)) return false;
+    FILE *output = fopen(path, "w");
+    uint8_t *seen = calloc(original_size, 1);
+    if (!output || !seen) {
+        if (output) fclose(output);
+        free(seen);
+        return false;
+    }
+    fprintf(output, "# Genesis decoded instruction bytes v1; original_size=%u\n", original_size);
+    bool okay = true;
+    for (unsigned part = 0; part < GENESIS_SPLIT_PART_COUNT && okay; ++part) {
+        length = snprintf(path, sizeof(path), "%s/%s_part%02u.c", directory, prefix, part);
+        if (length < 0 || (size_t)length >= sizeof(path)) { okay = false; break; }
+        FILE *input = fopen(path, "r");
+        if (!input) { okay = false; break; }
+        char line[4096];
+        while (fgets(line, sizeof(line), input)) {
+            unsigned address;
+            int consumed = 0;
+            if (sscanf(line, " /* $%x */ %n", &address, &consumed) != 1 || !consumed)
+                continue;
+            const char *rest = line + consumed;
+            while (isspace((unsigned char)*rest)) ++rest;
+            if (*rest || address >= original_size || seen[address]) continue;
+            M68KInstr instruction;
+            if (!m68k_decode(rom, address, &instruction) || instruction.byte_length <= 0) {
+                okay = false;
+                break;
+            }
+            if ((uint32_t)instruction.byte_length > original_size - address) continue;
+            seen[address] = 1;
+            fprintf(output, "rom %06X ", address);
+            for (int n = 0; n < instruction.byte_length; ++n)
+                fprintf(output, "%02X", rom->rom_data[address + (uint32_t)n]);
+            fputc('\n', output);
+        }
+        if (ferror(input)) okay = false;
+        if (fclose(input)) okay = false;
+    }
+    if (ferror(output)) okay = false;
+    if (fclose(output)) okay = false;
+    free(seen);
+    return okay;
 }
 
 /* Map separately assembled software after the original cartridge bytes.
@@ -188,6 +247,8 @@ int main(int argc, char *argv[]) {
     printf("[GenesisRecomp] Checksum: $%04X (header), $%04X (computed)\n",
            rom.header_checksum, rom.computed_checksum);
 
+    const uint32_t original_rom_size = rom.rom_size;
+
     for (unsigned i = 0; i < overlay_count; ++i) {
         if (!load_software_overlay(&rom, overlay_addresses[i], overlay_files[i])) {
             rom_free(&rom);
@@ -282,6 +343,13 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "[GenesisRecomp] Code generation failed\n");
         rom_free(&rom);
         function_list_free(&funcs);
+        return 1;
+    }
+    if (!emit_release_code_map(&rom, original_rom_size, output_dir, output_prefix)) {
+        fprintf(stderr, "[GenesisRecomp] Could not write decoded instruction map\n");
+        rom_free(&rom);
+        function_list_free(&funcs);
+        annotations_free(&at);
         return 1;
     }
 

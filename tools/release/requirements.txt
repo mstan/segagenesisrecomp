@@ -1,0 +1,3 @@
+# Build-host dependencies for self-contained converters and AppImage cover icons.
+PyInstaller==6.21.0
+Pillow==12.3.0

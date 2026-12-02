@@ -345,7 +345,6 @@ void cmd_server_mem_write_log_tick(void)
 
 #include "frame_record.h"
 #include "game_spec.h"
-#include "sonic_extras.h"
 #include "crash_report.h"
 
 static FrameRecord s_frame_history[FRAME_HISTORY_CAP];
@@ -687,10 +686,39 @@ static void handle_read_ram(int id, const char *json)
     free(resp);
 }
 
-/* sonic_state and object_table live in the Sonic 1 helper TU and are
- * registered through g_game_spec.commands. sonic_history stays here
- * because it walks the framework ring buffer; it just casts game_data
- * to SonicGameData (see sonic_extras.h) to decode each frame. */
+/* The engine owns history traversal; each title describes its own tail.
+ * sonic_history remains an alias for existing debug clients. */
+static size_t game_frame_fields(char *out, size_t cap,
+                               const uint8_t data[256], unsigned view)
+{
+    size_t at = 0;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!g_game_spec.frame_data_fields) return 0;
+    for (size_t i = 0; i < g_game_spec.num_frame_data_fields; ++i) {
+        const GameFrameField *field = &g_game_spec.frame_data_fields[i];
+        int64_t value;
+        if (!(field->views & view) || !field->name ||
+            !game_frame_read(field, data, &value)) continue;
+        int n = snprintf(out + at, cap - at, "%s\"%s\":%lld",
+                         at ? "," : "", field->name, (long long)value);
+        if (n < 0 || (size_t)n >= cap - at) { out[0] = 0; return 0; }
+        at += (size_t)n;
+    }
+    return at;
+}
+
+static int game_frame_query(const uint8_t data[256], const char *query,
+                            int64_t *value)
+{
+    if (!g_game_spec.frame_data_fields) return 0;
+    for (size_t i = 0; i < g_game_spec.num_frame_data_fields; ++i) {
+        const GameFrameField *field = &g_game_spec.frame_data_fields[i];
+        if (field->query && !strcmp(field->query, query))
+            return game_frame_read(field, data, value);
+    }
+    return 0;
+}
 
 static void handle_sonic_history(int id, const char *json)
 {
@@ -727,17 +755,17 @@ static void handle_sonic_history(int id, const char *json)
                 uint32_t idx = (uint32_t)f % FRAME_HISTORY_CAP;
                 const FrameRecord *r = &s_frame_history[idx];
                 if (r->frame == (uint32_t)f) {
-                    const SonicGameData *sd = sonic_extras_view(r->game_data);
+                    char fields[1024];
+                    size_t n = game_frame_fields(fields, sizeof fields,
+                                                 r->game_data, GAME_FRAME_HISTORY);
+                    if (buf_size - (size_t)pos < n + 128) {
+                        buf_size += n + 1024;
+                        char *next = realloc(buf, buf_size);
+                        if (!next) { free(buf); return; }
+                        buf = next;
+                    }
                     pos += snprintf(buf + pos, buf_size - pos,
-                        "{\"frame\":%u,\"x\":%u,\"y\":%u,"
-                        "\"xvel\":%d,\"yvel\":%d,\"inertia\":%d,"
-                        "\"routine\":%u,\"status\":%u,\"angle\":%u,"
-                        "\"game_mode\":%u,\"joy_held\":%u,\"joy_press\":%u}",
-                        r->frame, sd->sonic_x, sd->sonic_y,
-                        (int)sd->sonic_xvel, (int)sd->sonic_yvel,
-                        (int)sd->sonic_inertia,
-                        sd->sonic_routine, sd->sonic_status, sd->sonic_angle,
-                        sd->game_mode, sd->joy_held, sd->joy_press);
+                        "{\"frame\":%u%s%s}", r->frame, n ? "," : "", fields);
                     found = true;
                 }
             }
@@ -830,12 +858,17 @@ static void handle_frame_range(int id, const char *json)
                 uint32_t idx = (uint32_t)f % FRAME_HISTORY_CAP;
                 const FrameRecord *r = &s_frame_history[idx];
                 if (r->frame == (uint32_t)f) {
-                    const SonicGameData *sd = sonic_extras_view(r->game_data);
+                    char fields[1024];
+                    size_t n = game_frame_fields(fields, sizeof fields,
+                                                 r->game_data, GAME_FRAME_RANGE);
+                    if (buf_size - (size_t)pos < n + 128) {
+                        buf_size += n + 1024;
+                        char *next = realloc(buf, buf_size);
+                        if (!next) { free(buf); return; }
+                        buf = next;
+                    }
                     pos += snprintf(buf + pos, buf_size - pos,
-                        "{\"frame\":%u,\"game_mode\":%u,\"yvel\":%d,"
-                        "\"routine\":%u,\"joy\":%u,\"scroll_x\":%u}",
-                        r->frame, sd->game_mode, (int)sd->sonic_yvel,
-                        sd->sonic_routine, sd->joy_held, sd->scroll_x);
+                        "{\"frame\":%u%s%s}", r->frame, n ? "," : "", fields);
                     found = true;
                 }
             }
@@ -1300,20 +1333,12 @@ static void json_psg(JBuf *j, const PsgSnap *p)
 
 static void json_game_data(JBuf *j, const uint8_t *gd)
 {
-    /* Sonic-decoded view + raw hex for general consumers. */
-    const SonicGameData *sd = sonic_extras_view(gd);
-    jb_printf(j,
-        "\"game_data\":{\"sonic\":{\"version\":%u,\"game_mode\":%u,\"vblank_flag\":%u,"
-        "\"joy_held\":%u,\"joy_press\":%u,\"scroll_x\":%u,"
-        "\"x\":%u,\"y\":%u,\"xvel\":%d,\"yvel\":%d,\"inertia\":%d,"
-        "\"routine\":%u,\"status\":%u,\"angle\":%u,\"obj_id\":%u,"
-        "\"internal_frame\":%u},"
-        "\"raw\":",
-        sd->version, sd->game_mode, sd->vblank_flag,
-        sd->joy_held, sd->joy_press, sd->scroll_x,
-        sd->sonic_x, sd->sonic_y, (int)sd->sonic_xvel, (int)sd->sonic_yvel, (int)sd->sonic_inertia,
-        sd->sonic_routine, sd->sonic_status, sd->sonic_angle, sd->sonic_obj_id,
-        sd->internal_frame_ctr);
+    char fields[2048];
+    size_t n = game_frame_fields(fields, sizeof fields, gd, GAME_FRAME_DETAIL);
+    jb_printf(j, "\"game_data\":{");
+    if (n && g_game_spec.frame_data_namespace)
+        jb_printf(j, "\"%s\":{%s},", g_game_spec.frame_data_namespace, fields);
+    jb_printf(j, "\"raw\":");
     jb_append_hex(j, gd, 64);
     jb_printf(j, "}");
 }
@@ -1388,17 +1413,11 @@ static void handle_frame_timeseries(int id, const char *json)
         if (f > from) jb_printf(&j, ",");
         const FrameRecord *r = frame_lookup((uint32_t)f);
         if (!r) { jb_printf(&j, "null"); continue; }
-        const SonicGameData *sd = sonic_extras_view(r->game_data);
+        int64_t game_value;
 
         /* Field aliases — extend as needed. */
-        if      (strcmp(field, "sonic.x")        == 0) jb_printf(&j, "%u",  sd->sonic_x);
-        else if (strcmp(field, "sonic.y")        == 0) jb_printf(&j, "%u",  sd->sonic_y);
-        else if (strcmp(field, "sonic.xvel")     == 0) jb_printf(&j, "%d",  sd->sonic_xvel);
-        else if (strcmp(field, "sonic.yvel")     == 0) jb_printf(&j, "%d",  sd->sonic_yvel);
-        else if (strcmp(field, "sonic.routine")  == 0) jb_printf(&j, "%u",  sd->sonic_routine);
-        else if (strcmp(field, "game_mode")      == 0) jb_printf(&j, "%u",  sd->game_mode);
-        else if (strcmp(field, "internal_frame") == 0) jb_printf(&j, "%u",  sd->internal_frame_ctr);
-        else if (strcmp(field, "scroll_x")       == 0) jb_printf(&j, "%u",  sd->scroll_x);
+        if (game_frame_query(r->game_data, field, &game_value))
+            jb_printf(&j, "%lld", (long long)game_value);
         else if (strcmp(field, "m68k.SR")        == 0) jb_printf(&j, "%u",  r->m68k.SR);
         else if (strcmp(field, "m68k.A7")        == 0) jb_printf(&j, "%u",  r->m68k.A[7]);
         else if (strcmp(field, "z80.PC")         == 0) jb_printf(&j, "%u",  r->z80.PC);

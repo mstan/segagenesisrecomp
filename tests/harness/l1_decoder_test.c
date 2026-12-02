@@ -1,5 +1,5 @@
 /*
- * l1_decoder_test.c — L1 decoder-test harness for the 68K recompiler.
+ * l1_decoder_test.c â€” L1 decoder-test harness for the 68K recompiler.
  *
  * Reads a fixture file produced by tests/tools/gen_l1_fixtures.py where
  * each row describes one instruction the disasm emits:
@@ -23,7 +23,7 @@
  * Non-zero exit on any failure.
  *
  * Flags:
- *   --fixture PATH   fixture file (default: tests/fixtures/sonic1/l1/instructions.txt)
+ *   --fixture PATH   fixture file (default: tests/fixtures/neutral/l1/instructions.txt)
  *   --rom PATH       ROM file (default: sonic.bin alongside exe)
  *   --log-dir DIR    (default: tests/last_run)
  *   --filter PAT     only rows whose mnem contains PAT
@@ -51,8 +51,8 @@
 #define MAX_LINE         512
 #define MAX_MNEM          32
 #define MAX_OPS          256
-#define DEFAULT_FIXTURE  "segagenesisrecomp/tests/fixtures/sonic1/l1/instructions.txt"
-#define DEFAULT_ROM      "sonic.bin"
+#define DEFAULT_FIXTURE  "segagenesisrecomp/tests/fixtures/neutral/l1/instructions.txt"
+#define DEFAULT_ROM      "fixture.bin"
 #define DEFAULT_LOG_DIR  "segagenesisrecomp/tests/last_run"
 
 /* ------------- Mnemonic mapping & classes ---------------------------- */

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build pinned stock disassemblies in private output trees and verify ROMs.
 
-Never edits a submodule or a supplied ROM. Sonic 1's upstream default is REV01;
-the engine uses REV00. That single build option is changed in the exported
-build tree. Listings are accepted only after byte-identical ROM validation.
+Never edits a submodule or a supplied ROM. A title supplies its source pins,
+build options and any edits needed in the exported build tree. Listings are
+accepted only after byte-identical ROM validation.
 """
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = {
-    "sonic1": ("sonicthehedgehog/s1disasm", "d343882f75b13646ba50ae06b1486f4bd05cb738", "build.lua", "s1built.bin", "sonic.lst", "sonicthehedgehog/sonic.bin"),
-}
-FOLDERS = {"sonic1": "sonicthehedgehog"}
+SOURCES: dict[str, tuple] = {}
+FOLDERS: dict[str, str] = {}
+SOURCE_OPTIONS: dict[str, dict] = {}
+SOURCE_EDITS: dict[str, list[tuple[str, str, str]]] = {}
 # Multi-ROM images (lock-on carts) built by concatenating SOURCES outputs.
 # Game repositories supply their own entries, e.g. through a wrapper script:
 #   name: {"parts": [(game, offset), ...], "reference": "<repo-relative ROM>",
@@ -107,6 +107,8 @@ def main() -> None:
     ap.add_argument("--install-discovery", action="store_true",
                     help="Regenerate and install jump tables from the byte-verified listing's complete code starts")
     args = ap.parse_args()
+    if not SOURCES:
+        ap.error("Run the owning title's disassembly command; source identities belong to titles")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     results = {}
@@ -124,11 +126,11 @@ def main() -> None:
             archive = subprocess.check_output(["git", "-C", str(source), "archive", "HEAD"])
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                 tar.extractall(work, filter="data")
-            if game == "sonic1":
-                path = work / "sonic.asm"
-                text, count = re.subn(r"(?m)^Revision = 1$", "Revision = 0", path.read_text(encoding="utf-8"))
+            for filename, pattern, replacement in SOURCE_EDITS.get(game, []):
+                path = work / filename
+                text, count = re.subn(pattern, replacement, path.read_text(encoding="utf-8"))
                 if count != 1:
-                    raise RuntimeError("Sonic 1 revision selector changed")
+                    raise RuntimeError(f"{game}: source option selector changed: {filename}")
                 path.write_text(text, encoding="utf-8", newline="\n")
             lua = work / "build_tools/Lua/lua.exe" if sys.platform == "win32" else Path("lua")
             subprocess.run([str(lua), script], cwd=work, check=True)
@@ -136,7 +138,7 @@ def main() -> None:
         if built != rom:
             raise RuntimeError(f"{game}: ROM mismatch: build {sha(built)}, expected {sha(rom)}")
         metadata = {"source": relative, "commit": revision, "rom_sha256": sha(rom), "build": script,
-                    "options": {"Revision": 0} if game == "sonic1" else {}}
+                    "options": SOURCE_OPTIONS.get(game, {})}
         names = symbols(work / listing, rom)
         if len(names) < 500:
             raise RuntimeError(f"{game}: unexpectedly few code labels ({len(names)})")

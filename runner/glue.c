@@ -2390,7 +2390,7 @@ static int log_dispatch_miss_body(uint32_t addr)
      * Always on; runs are counted in the exit path audit. */
     /* A missed interrupt handler body, dispatched by the delivery itself: no
      * return address was pushed, so run it handler-style to its depth-0 RTE
-     * (the same path GENESIS_FORCE_INTERP uses for every handler). */
+     * (the same path the named LLE build uses for every handler). */
     if (!s_in_floor && !floor_blacklisted(addr) &&
         (s_in_vblank_service || s_irq_in_progress) &&
         (g_cpu.A[7] & 0xFFFFFFu) == s_irq_entry_sp) {
