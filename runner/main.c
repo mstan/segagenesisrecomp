@@ -2659,7 +2659,7 @@ int main(int argc, char *argv[])
     int capture_mode = 0, capture_wav_started = 0, capture_failed = 0;
 
     /* --exec-coverage-out PATH â€” at exit, dump the clean-room interpreter's
-     * always-on executed-PC set as text. With GENESIS_FORCE_INTERP=1 this is
+     * always-on executed-PC set as text. In the named GENESIS_EXECUTION_PROFILE=lle build this is
      * whole-program coverage; otherwise it contains only any Tier-3 floor
      * capsules that ran during native execution. */
     const char *exec_cov_out = NULL;
@@ -4756,16 +4756,6 @@ session_begin:;
         }
     }
     rb_probe_summary();
-#ifdef GENESIS_Z80_RECOMP
-    if(benchmark_frames||runtime_measure_frames){
-        extern uint64_t z80_recomp_cycles(void);
-        extern uint64_t z80_recomp_fallback_steps(void);
-        extern uint32_t z80_recomp_fallback_unique_pcs(void);
-        fprintf(stderr,"[Z80-AOT] cycles=%llu fallback_steps=%llu fallback_unique_pcs=%u\n",
-            (unsigned long long)z80_recomp_cycles(),
-            (unsigned long long)z80_recomp_fallback_steps(),z80_recomp_fallback_unique_pcs());
-    }
-#endif
 #if GENESIS_HAS_RECOMP_NET
     if (s_netplay_match_over) {
         s_netplay_match_over = 0;

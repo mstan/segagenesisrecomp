@@ -34,7 +34,7 @@ elseif(NOT TARGET GenesisRecomp)
 endif()
 
 function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
-    set(one_value_args REVERSE_DEBUG ROM_PATH SOFTWARE_OVERLAY_ADDRESS SOFTWARE_OVERLAY_FILE)
+    set(one_value_args REVERSE_DEBUG ROM_PATH Z80_RECIPE SOFTWARE_OVERLAY_ADDRESS SOFTWARE_OVERLAY_FILE)
     cmake_parse_arguments(GRG "" "${one_value_args}" "" ${ARGN})
     # The shared build command passes the player's original file directly.
     if(GENESIS_BUILD_ROM_${PREFIX})
@@ -226,6 +226,15 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     # deliberately excluded from ${OUT_VAR}: it's #include-d by every part,
     # never compiled or listed as a target source itself.
     set_source_files_properties(${_outputs} PROPERTIES GENERATED TRUE)
+    set(_z80_recipe "${GRG_Z80_RECIPE}")
+    if(NOT _z80_recipe)
+        set(_z80_recipe "${_game}/z80.json")
+    endif()
+    set_source_files_properties(${_sources} PROPERTIES
+        GENESIS_PROGRAM_PREFIX "${PREFIX}"
+        GENESIS_Z80_RECIPE "${_z80_recipe}"
+        GENESIS_Z80_ROM "${_rom}"
+        GENESIS_Z80_SOFTWARE "${GRG_SOFTWARE_OVERLAY_FILE}")
     add_custom_target("genesisrecomp_generate_${PREFIX}" DEPENDS ${_outputs})
     set(${OUT_VAR} ${_sources} PARENT_SCOPE)
     set(${OUT_VAR}_HEADER "${_header}" PARENT_SCOPE)

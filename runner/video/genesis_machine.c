@@ -475,7 +475,10 @@ static uint32_t z80_run_span(GenesisMachine *m, uint32_t done, uint32_t target)
     m->z80.cyc = 0;            /* per-slice t-state counter (kept bounded) */
 #endif
 #if defined(GENESIS_Z80_RECOMP) && !defined(GENESIS_Z80_STEP_PUBLICATION_REFERENCE)
+    uint64_t steps_before = z80_recomp_native_steps() + z80_recomp_fallback_steps();
     done=z80_recomp_run_slice(done,target,&s_z80_off,MASTER_PER_Z80);
+    gunit_add(GUNIT_Z80_INSNS,
+              z80_recomp_native_steps() + z80_recomp_fallback_steps() - steps_before);
 #else
     while (done < target) {
         /* Stamp chip writes made by this instruction at its start cycle
@@ -483,6 +486,7 @@ static uint32_t z80_run_span(GenesisMachine *m, uint32_t done, uint32_t target)
         s_z80_off = done * MASTER_PER_Z80;
 #ifdef GENESIS_Z80_RECOMP
         done+=z80_recomp_step_one();
+        gunit_add(GUNIT_Z80_INSNS, 1);
 #else
         unsigned long c0 = m->z80.cyc;
         z80_step(&m->z80);     /* one instruction, then interrupt processing */

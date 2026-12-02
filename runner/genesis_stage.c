@@ -1,6 +1,9 @@
 /* genesis_stage.c -- always-on stage split, unit counters and the exit path
  * audit (see genesis_stage.h). Host-only: no value here reaches simulation. */
 #include "genesis_stage.h"
+#ifdef GENESIS_Z80_RECOMP
+#include "z80_recomp.h"
+#endif
 #include <string.h>
 #ifndef GENESIS_BUILD_PROFILE
 #define GENESIS_BUILD_PROFILE "unspecified"
@@ -195,5 +198,12 @@ void genesis_stage_report(FILE *out, uint32_t frames)
             s(p->video_mode), s(p->renderer), p->hd_scale,
             (unsigned long long)u[GUNIT_VDP_ROWS], (unsigned long long)u[GUNIT_PRODUCER_ROWS],
             (unsigned long long)u[GUNIT_VDP_EVAL_ROWS], (unsigned long long)u[GUNIT_PRESENTS]);
+#ifdef GENESIS_Z80_RECOMP
+    fprintf(out, "[Z80-AOT] cycles=%llu native_steps=%llu fallback_steps=%llu fallback_unique_pcs=%u\n",
+            (unsigned long long)z80_recomp_cycles(),
+            (unsigned long long)z80_recomp_native_steps(),
+            (unsigned long long)z80_recomp_fallback_steps(),
+            z80_recomp_fallback_unique_pcs());
+#endif
     fflush(out);
 }
