@@ -2,25 +2,86 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 
-def git(directory: Path, *args: str) -> str:
+def _git_bytes(directory: Path, *args: str) -> bytes:
     result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(directory), *args],
-                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+                            capture_output=True)
     if result.returncode:
-        raise ValueError(f'Git source check failed in {directory.name}: {result.stderr.strip()}')
-    return result.stdout.strip()
+        message = result.stderr.decode('utf-8', errors='replace').strip()
+        raise ValueError(f'Git source check failed in {directory.name}: {message}')
+    return result.stdout
 
 
-def assert_clean(directory: Path, expected: str) -> None:
+def git(directory: Path, *args: str) -> str:
+    return _git_bytes(directory, *args).decode('utf-8', errors='replace').strip()
+
+
+def _raw_blob_proof(directory: Path, filename: bytes) -> dict | None:
+    """Prove an unchanged file when an upstream text attribute disagrees with its blob."""
+    relative = filename.decode('utf-8', errors='surrogateescape')
+    parts = relative.split('/')
+    if (not relative or Path(relative).drive or Path(relative).is_absolute() or
+            any(part in ('', '.', '..') for part in parts) or '\\' in relative):
+        return None
+    path = directory
+    try:
+        # Reject links and Windows junctions/reparse points in every component.
+        # An exact content match must not conceal a changed file type or location.
+        for component in ('', *parts):
+            if component:
+                path = path / component
+            metadata = path.lstat()
+            if (stat.S_ISLNK(metadata.st_mode) or
+                    getattr(metadata, 'st_file_attributes', 0) &
+                    getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)):
+                return None
+        if not stat.S_ISREG(metadata.st_mode):
+            return None
+    except OSError:
+        return None
+    entry = _git_bytes(directory, '--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', relative)
+    if not entry.endswith(b'\0') or entry.count(b'\0') != 1:
+        return None
+    header, found = entry[:-1].split(b'\t', 1)
+    mode, kind, blob = header.split()
+    if found != filename or mode not in (b'100644', b'100755') or kind != b'blob':
+        return None
+    # Windows has no Git executable-bit representation in the working file's
+    # mode; the separate index check still requires the committed Git mode.
+    if os.name != 'nt' and bool(metadata.st_mode & stat.S_IXUSR) != (mode == b'100755'):
+        return None
+    actual = _git_bytes(directory, 'hash-object', '--no-filters', '--', relative).strip()
+    if actual != blob:
+        return None
+    return {'path': relative, 'blob': blob.decode('ascii')}
+
+
+def assert_clean(directory: Path, expected: str) -> list[dict]:
     if git(directory, 'rev-parse', 'HEAD') != expected:
         raise ValueError(f'Stale build identity: {directory.name}; reconfigure and rebuild')
-    changed = git(directory, 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=all')
-    if changed:
-        raise ValueError(f'Uncommitted release inputs in {directory.name}:\n{changed}')
+    indexed = _git_bytes(directory, 'diff', '--cached', '--raw', '-z',
+                         '--ignore-submodules=none', 'HEAD', '--')
+    if indexed:
+        raise ValueError(f'Uncommitted release index in {directory.name}: {indexed!r}')
+    changed = _git_bytes(directory, 'status', '--porcelain=v1', '-z',
+                         '--untracked-files=normal', '--ignore-submodules=all')
+    proofs = []
+    for entry in changed.split(b'\0'):
+        if not entry:
+            continue
+        # Only a tracked, unstaged, ordinary content modification can be an
+        # attribute mismatch. Renames, deletes, new files and index changes fail.
+        proof = _raw_blob_proof(directory, entry[3:]) if entry[:3] == b' M ' else None
+        if proof is None:
+            raise ValueError(f'Uncommitted release inputs in {directory.name}: {changed!r}')
+        proofs.append(proof)
+    return proofs
 
 
 def repository(directory: Path) -> str:
@@ -71,10 +132,13 @@ def verify_submodules(directory: Path, expected: str, seen: set[Path]) -> list[d
         child = directory / relative
         if not (child / '.git').exists():
             raise ValueError(f'Missing pinned source dependency {directory.name}/{relative}; clone recursively')
-        assert_clean(child, pinned)
-        result.append({'path': relative, 'commit': pinned})
+        proofs = assert_clean(child, pinned)
+        record = {'path': relative, 'commit': pinned}
+        if proofs:
+            record['raw_blob_proofs'] = proofs
+        result.append(record)
         for nested in verify_submodules(child, pinned, seen):
-            result.append({'path': relative + '/' + nested['path'], 'commit': nested['commit']})
+            result.append({**nested, 'path': relative + '/' + nested['path']})
     return result
 
 
@@ -89,8 +153,10 @@ def verify_sources(info: dict) -> dict:
         commit = info[key + '_commit']
         if not re.fullmatch(r'[0-9a-f]{40}', commit):
             raise ValueError('Missing configured source identity; reconfigure and rebuild')
-        assert_clean(directory, commit)
+        proofs = assert_clean(directory, commit)
         public[key] = default_lineage(directory, commit, title=key == 'source')
+        if proofs:
+            public[key]['raw_blob_proofs'] = proofs
         if key != 'source':
             relative = 'segagenesisrecomp' if key == 'engine' else 'recomp-ui'
             pinned = git(source, 'rev-parse', 'HEAD:' + relative)
