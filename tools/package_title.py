@@ -314,7 +314,7 @@ def common_notices(stage: Path, roots: dict) -> None:
         'superzazu-z80': 'runner/external/superzazu/LICENSE',
         'clowncommon': 'runner/external/clowncommon/LICENCE.txt',
         'minicoro': 'runner/external/minicoro/LICENSE',
-        'SDL2': 'runner/external/SDL2/SDL2-2.28.5/COPYING.txt',
+        'SDL2': 'external/SDL2/LICENSE.txt',
         'recomp-net': 'external/recomp-net/LICENSE',
         'rbengine': 'external/rbengine/LICENSE',
         'm68k-recomp-core': 'external/m68k-recomp-core/LICENSE',
