@@ -105,7 +105,7 @@ game. No comparative performance pairs were added.
 
 | Workload | Existing floor and route | Observed evidence / remaining gap |
 |---|---|---|
-| Sonic1 | This branch's `build/sonic-scalar-final/SonicTheHedgehogRecomp.exe`; `tests/regression/sonic1_benchmark_gameplay.input`, 6,000 frames | Reuse 100 exact framebuffer checkpoints and the noisy paired result above; no additional timing matrix. |
+| Sonic1 | This branch's `build/sonic-scalar-final/SonicTheHedgehogRecomp.exe`; historical 6,000-frame gameplay route (input fixture since retired) | Reuse 100 exact framebuffer checkpoints and the noisy paired result above; no additional timing matrix. |
 | Rocket Knight Adventures | Local title `RocketKnightAdventuresRecomp/build-release-v0.1.13/Release/RKARecomp.exe`; `tests/stage1-walk.input` | Distinct action route: ordinary menu inputs, cinematic, then right/attack; no memory writes. Release metadata records title `0606d763`, engine `790393ae`, trace/reverse-debug/dev-trace OFF. Bounded production capture below supports VDP/FM hypotheses. |
 | Sonic3K | `_wt_perf_sonic3k/build-perf-vdp/Sonic3KRecomp.exe`; historical gameplay evidence in `docs/PERFORMANCE.md` | Reuse historical 12,000-frame profile: 81,144 mapped executable samples, renderer 68.138%, YM2612 12.109%, Z80 execution/bus 5.733%, PSG 1.257%. Costs belong to that build/route, not current all-title estimates. |
 

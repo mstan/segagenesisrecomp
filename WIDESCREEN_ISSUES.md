@@ -1,3 +1,7 @@
+> Historical widescreen investigation. Paths, scripts and comparison results
+> below describe the implementation at that time, not the current build or
+> validation workflow. Current title builds use docs/BUILDING.md.
+
 # Widescreen (16:9) — Known Issues & Outstanding Work
 
 Status of the PSX-style **post-patch injection** refactor (recompile the ORIGINAL
@@ -58,7 +62,7 @@ non-gameplay screens). Mirrors snes/psxrecomp — the disasm/ROM is never edited
   path no longer hits this (armed from load). A per-strip arm-time sweep (ramp
   the margin 16px/frame while firing each zone's own scroll flags) is designed
   but needs per-zone flag knowledge — revisit only if the toggle case matters.
-- **Verified 4:3 unchanged:** boot_smoke (frames 60/300) + zone_smoke (63
+- **Verified 4:3 unchanged:** the retired snapshot helper (frames 60/300) + the retired framebuffer helper (63
   fbhashes, EHZ run) byte-identical vs a pre-change build at margin 0;
   dispatch_misses empty. (Checked-in smoke baselines are Windows-captured and
   do not match macOS runs even pre-change — compare against a same-machine
@@ -72,7 +76,7 @@ non-gameplay screens). Mirrors snes/psxrecomp — the disasm/ROM is never edited
 Three user reports from the first real play-through of the 2026-07-27 build;
 all reproduced on macOS via TCP probes and fixed data-side (game.toml) plus
 two small recompiler-core extensions. Margin-0 regression green after each
-(boot_smoke f60/f300 + 63 zone_smoke fbhashes vs same-machine baselines,
+(the retired snapshot helper f60/f300 + 63 the retired framebuffer helper fbhashes vs same-machine baselines,
 dispatch_misses empty).
 
 1. **Discontinuous ground / "Sonic floats" at level-start left margins.**
@@ -157,7 +161,7 @@ generated C is unaffected by the core changes until sites are added
   authentic (0/$29A0); run right → walk back left: camera re-clamps to exactly
   64 via the runtime path; player reaches the true wall (x=$10) and stands
   visible inside the revealed margin; margin-0 regression byte-identical
-  (boot_smoke f60/f300 + 63 zone_smoke fbhashes); dispatch_misses 0/0.
+  (the retired snapshot helper f60/f300 + 63 the retired framebuffer helper fbhashes); dispatch_misses 0/0.
 - Note: player-vs-camera dynamics near the left boundary differ from 4:3 by
   construction (the camera stands `margin` px further right). Everywhere else
   the camera trajectory is authentic.

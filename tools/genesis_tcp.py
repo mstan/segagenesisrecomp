@@ -61,3 +61,10 @@ def request_raw(port, command, **options):
 
 def request(port, command, **options):
     return json.loads(request_raw(port, command, **options))
+
+
+def command(sock, payload):
+    """Query a caller-owned socket without opening or closing it."""
+    connection = Connection(0)
+    connection.socket = sock
+    return connection.query({"id": 1, **payload})

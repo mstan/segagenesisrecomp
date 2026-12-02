@@ -45,14 +45,14 @@ generation at a widescreen or other modified listing.
 ## Ghidra
 
 Use the automatically managed headless MCP server for normal analysis. New
-projects can be prepared offline with `tools/ghidra/SonicAnnotationProject.java`,
+projects can be prepared offline with `tools/ghidra/GenesisAnnotationProject.java`,
 using the installed Ghidra Java classpath. This batch utility opens no GUI or
 server. It verifies ROM identity, creates one project per game, imports code
 labels, adds WRAM, and disassembles reset/interrupt entry points. It refuses
 existing projects to avoid overwriting human analysis.
 
 Compile with `javac -cp <Ghidra classpath> -d build/ghidra-tools` and run via
-`ghidra.Ghidra SonicAnnotationProject <persistent-project-directory> <game-id>
+`ghidra.Ghidra GenesisAnnotationProject <persistent-project-directory> <game-id>
 <rom> <annotations.json>`, with `ghidra.GhidraClassLoader` as the system class
 loader. Keep databases outside worktrees. Register new projects in the central
 registry and restart the MCP client before querying them; the registry is a

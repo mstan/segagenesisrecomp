@@ -86,8 +86,8 @@ large local audit directories under `scratch/decoder_*`.
   - Adds the 12,000-frame executed-PC evidence file referenced by `game.toml`.
 - `d3bec4f rka: add attract and parity diagnostic artifacts`
   - Adds input scripts, coverage/function-set trials, interior-label logs, and
-    `tools/rka_cosim.py`.
-  - The co-sim tool is explicitly marked experimental; its forced checkpoint
+    the former RKA co-simulation helper (since retired).
+  - The co-sim tool was explicitly marked experimental; its forced checkpoint
     is not valid acceptance evidence.
 
 Earlier precision-discovery commits on this branch are:
@@ -238,8 +238,8 @@ variables directly is not a valid way to establish an oracle parity checkpoint.
 
 ## Co-sim work and why its current result is invalid
 
-`tools/rka_cosim.py` can query the native and oracle frame rings and diff WRAM,
-VRAM, VDP, and Z80 records. It exposed several harness problems:
+The retired RKA co-simulation helper queried the native and oracle frame rings
+and compared WRAM, VRAM, VDP, and Z80 records. It exposed several harness problems:
 
 - Native and oracle wall-frame counts do not correspond to the same logical
   attract scene. At the same scripted wall frame, screenshots showed different
@@ -302,8 +302,8 @@ static screenshot is insufficient.
 - `rka/rka_post_attract_fuzz.input` and `rka/rka_post_title_fuzz.input` —
   earlier fuzz attempts; note that fixed wall-frame navigation is not a valid
   native/oracle alignment method.
-- `tools/rka_cosim.py` — experimental parity scaffolding with forced-checkpoint
-  warning.
+- The former RKA co-simulation helper was experimental parity scaffolding with
+  a forced-checkpoint warning; it has been retired.
 - `runner/glue.c` — RAM copied-handler support and interrupt scheduling.
 - `runner/video/genesis_bus.c` — YM timer/status model and bus behavior.
 - `recompiler/src/function_finder.c` — bounded long-table mechanism.
