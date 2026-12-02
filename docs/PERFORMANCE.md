@@ -597,10 +597,11 @@ timing was accepted:
 Both calibration runs preserved the expected benchmark fingerprints
 (`state_fnv1a64=B73909CF3B280638`,
 `audio_state_fnv1a64=5F095FF7D29387A5`), so they are evidence of host timing
-noise rather than state divergence. Raw logs and executable hashes are under
-`scratch/perf_reports/`. Because the calibration gate failed twice, no
-end-to-end speedup is accepted from the finite benchmark, and no original Xbox
-hardware validation has been performed locally.
+noise rather than state divergence. The historical machine-specific logs
+and executable inventories have been retired from the current engine tree;
+their source revision retains them. Because the calibration gate failed twice,
+no end-to-end speedup is accepted from the finite benchmark, and no original
+Xbox hardware validation has been performed locally.
 
 A duplicated native renderer fastpath was rejected from retention. The
 replacement structural renderer keeps one compositor path: it pre-fills pillar
@@ -615,10 +616,11 @@ stayed 4,558,848 bytes; `.text` virtual size moved from `0x3E333F` to
 grew by 32 bytes with raw size unchanged, and `.rdata` virtual shrank by 6
 bytes with raw size unchanged.
 
-Final Sonic 1 cross-state validation passed with
-`tests/runtime/run_sonic1_cross_state.py`; the retained summary is
-`build/runtime-validation/sonic1-cross-state-final2/summary.txt`. The matrix
-created baseline and candidate save states, loaded each save state in both
+Historical Sonic 1 cross-state validation passed at the recorded revision;
+its summary was `build/runtime-validation/sonic1-cross-state-final2/summary.txt`.
+The title-specific compatibility helper has since been retired. Save-state
+compatibility between builds is not required. That historical matrix created
+baseline and candidate save states, loaded each save state in both
 executables, and then repeated the candidate-on-baseline load with linear
 filtering and with `linear_filter = 0` plus `SDL_RENDER_SCALE_QUALITY=1`. All
 main runs ended `PASS` with matching final RAM (`149d63...e87a`) and screenshot

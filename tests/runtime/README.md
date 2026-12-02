@@ -40,31 +40,3 @@ Git bytes, compiles both baseline and candidate with `-DNDEBUG`, symbol-prefixes
 their public VDP symbols, links them into one executable under
 `build/runtime-validation`, and runs the comparison. Use `--baseline-source`
 when comparing against a specific saved source file.
-
-## Sonic 1 Cross-State Plan
-
-Run the reproducible matrix helper:
-
-```powershell
-python 'F:\Projects\segagenesisrecomp\segagenesisrecomp\tests\runtime\run_sonic1_cross_state.py'
-```
-
-The helper copies the baseline and candidate executables into isolated
-timestamped directories under `build/runtime-validation`, writes local
-`settings.ini` files, creates baseline and candidate save states, then verifies:
-
-- baseline loads baseline-made state
-- candidate loads baseline-made state
-- baseline loads candidate-made state
-- candidate loads candidate-made state
-
-It requires successful save/load log markers, post-load RAM dumps, screenshots,
-RAM movement after post-load input, and matching RAM/screenshot hashes for each
-baseline-vs-candidate load pair. It also runs one candidate load with
-`linear_filter = 1` unless `--skip-linear` is passed, and one candidate load
-with `linear_filter = 0` plus `SDL_RENDER_SCALE_QUALITY=1` unless
-`--skip-env-quality-override` is passed.
-
-Pass `--out-dir <fresh-path>` to choose an artifact directory. The helper
-refuses to reuse an existing directory so prior validation outputs are never
-deleted.

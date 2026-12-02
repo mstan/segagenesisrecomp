@@ -281,7 +281,7 @@ been removed; production runner code lives flat under `runner/`.)
 
 # 19. NEVER EDIT GENERATED C
 
-Files under `*/generated/` (e.g., `sonicthehedgehog/generated/sonic_full.c`,
+Files under `*/generated/` (e.g., `<title-build>/generated/<prefix>/<prefix>_part00.c`,
 `sonicthehedgehog2/generated/sonic2_dispatch.c`,
 `sonicthehedgehog2/generated/sonic2_layout.c`) are RECOMPILER OUTPUT.
 
@@ -370,35 +370,24 @@ where rings are too short to find a common anchor. It is not the default.
 
 ---
 
-# 23. BOOT SMOKE BASELINE PROTOCOL
+# 23. CHECK THE AFFECTED BEHAVIOR
 
-The `boot_smoke.py` tooling captures a deterministic snapshot of a known
-configuration. Baselines live alongside the script
-(`boot_smoke_baseline_sonic1.json`, `boot_smoke_baseline_sonic2.json`).
+Use the shared build entry documented in [docs/BUILDING.md](docs/BUILDING.md).
+Build when compiled inputs change. For a runtime change, inspect the affected
+program through its launcher; for packaging, inspect the declared resources
+and the produced archive. Preserve accepted results with their source and
+binary identities rather than creating another all-title comparison gate.
 
-A baseline change MUST be reviewed in the same commit as the code change
-that justifies it.
-
-NEVER:
-- Update the baseline alone (without a code change).
-- Update the baseline retroactively to mask a regression.
-- Treat a baseline-update commit as a rubber stamp.
-
-There is no GitHub Actions / cloud CI for this project (the build needs a
-ROM that can't be checked in upstream). Discipline here is local: run
-`boot_smoke.py` before committing, and if you must update the baseline,
-do it in the same commit as the code change that justifies it. The commit
-message must explain *which* code change drives the new baseline.
+The former snapshot/baseline protocol is retired. Its tools and per-game
+baseline files are not part of the current engine workflow.
 
 ---
 
-# 24. ONE RUNTIME INSTANCE AT A TIME
+# 24. KEEP RUNTIME OWNERSHIP EXPLICIT
 
-Use `taskkill //F //IM <exe>` before relaunching. Stale background
-processes silently bind TCP ports and produce stale ring data.
-
-Verify with `tasklist | grep -i sonic` (or equivalent) before each
-launch.
+Give each runtime a distinct debug port. Close or restart only the instance
+you own; never kill every process with a game executable's name to free a port.
+Preserve other sessions and a player's active game.
 
 ---
 

@@ -6,94 +6,50 @@ Genesis static recompiler. It assumes you've also read `PRINCIPLES.md` and
 
 ## What this repo is
 
-A static recompiler that translates Sega Genesis (Mega Drive) 68000 ROMs
-into native C, paired with a runner whose NATIVE (release) targets run the
-generated C on a clean-room backend (own VDP/bus/Z80 scheduling, ymfm FM,
-superzazu z80). There is ONE backend and it is ours: clownmdemu, the
-`_oracle` targets, the `OWN_BACKEND`/`HYBRID_RECOMPILED_CODE` conditionals
-and the hybrid dispatch layer were all removed on 2026-07-27. Do not
-reintroduce a second backend or a conditional to select one. The surviving
-cross-check is the cosim harness (recomp vs our own Tier-3 interpreter,
-`-DGENESIS_BUILD_COSIM=ON`) — see COSIM.md. Currently used by:
+The shared Genesis engine translates original cartridge instructions into
+native C and provides the common bus, VDP, sound, input, launcher and packaging
+interfaces. Native 68000 and guarded native Z80 execution are the defaults.
+Their counted interpreters remain linked: a missing or changed instruction
+runs through the fallback and is reported. LLE is a deliberate build profile,
+not a title-specific default or a second private runner.
 
-- **SonicTheHedgehogRecomp** — Sonic 1 release; Green Hill Zone fully
-  playable.
-- **SonicTheHedgehog2Recomp** — Sonic 2 release; playable bring-up (ships a
-  `v0.1.0-linux` AppImage).
-- **Sonic3AndKnucklesRecomp** — Sonic 3 alone, Sonic 3 & Knuckles and
-  Sonic & Knuckles alone; native release targets (ships a `v0.1.0-linux`
-  AppImage).
-- **SonicCDRecomp** — original Sonic CD US, released as 0.0.1 for Windows
-  and Linux x64. It builds against the `segacdrecomp` repository, which
-  carries its own copy of the CD machine. Original
-  Main/Sub 68000 and Z80 execution is strict native; missing code stops rather
-  than using the cartridge interpreter floor. Users provide a qualified BIOS
-  and disc. See [Sega CD setup](docs/SEGA_CD_SETUP.md).
+Quick/development builds include debug tooling. Player release builds use the
+engine's release profile and strip it. See [docs/BUILDING.md](docs/BUILDING.md).
 
-The cartridge architecture and `game.toml` integration described below are
-separate from the CD machine. Sega CD has its own buses, coordinator,
-guarded program catalogs, audio and backup RAM. On `master` it lives in
-`runner/cd/` and is built by `tests/segacd/CMakeLists.txt`; `segacdrecomp`
-holds a second copy that has diverged from it.
+## Repo topology
 
-## Repo topology (read this first)
+A title is a separate repository. Its thin CMake call and title.json declare
+programs, original input identities, source files, covers, optional shared
+components and distribution resources. Game hooks, memory layouts, mod bodies,
+format-specific converters and disassembly inputs stay with that title.
 
-Owner boundary (2026-09-22): game-specific implementation belongs in the GAME
-repository, not this engine repository. Sonic 2 has been migrated to its own
-`game/`, `tests/`, `tools/` and `docs/` directories and pinned disassembly.
-The Sonic 3 family followed (Sonic3AndKnucklesRecomp `game/common`,
-`game/sonic3`, `game/sonic3k`, `game/sandk`, `game/skdisasm`). Remaining
-Sonic 1/other engine game directories are legacy pending separate migrations;
-never use them as precedent for new game-specific engine code.
+```text
+<title>/
+    CMakeLists.txt
+    title.json
+    game/                 title data and game hooks
+    sound/                declared sound profiles and recipes
+    tools/                title-format converters and source metadata
+    segagenesisrecomp/     pinned shared engine
+    recomp-ui/            pinned shared front end
 
-Established cartridge layouts are shown below. Sonic CD uses a separate
-`external/segagenesisrecomp` engine pin and `external/z80-frontend` build-tool
-pin; see [the CD setup guide](docs/SEGA_CD_SETUP.md).
-
-```
-F:\Projects\segagenesisrecomp-release\
-├── SonicTheHedgehogRecomp\           (Sonic 1 release repo)
-│   ├── CMakeLists.txt                ← references segagenesisrecomp/runner/
-│   ├── segagenesisrecomp\            ← submodule; THIS REPO
-│   └── tools\                        ← Sonic-1-flavored probes
-│
-├── SonicTheHedgehog2Recomp\          (Sonic 2 release repo)
-│   ├── CMakeLists.txt                ← references segagenesisrecomp/runner/
-│   ├── game\                         ← owns adapter, ROM config and s2disasm
-│   ├── segagenesisrecomp\            ← pinned shared engine submodule
-│   └── tools\                        ← Sonic-2 probes (cleaner, fewer)
-│
-├── Sonic3AndKnucklesRecomp\          (Sonic 3 family release repo)
-│   ├── game\                         ← owns S3/S3K/S&K adapters, configs, skdisasm
-│   └── segagenesisrecomp\            ← pinned shared engine submodule
-│
-└── (this submodule, checked out as SonicTheHedgehogRecomp/segagenesisrecomp/)
-    ├── PRINCIPLES.md                 ← rules; READ FIRST
-    ├── CLAUDE.md                     ← (this file)
-    ├── DEBUG.md                      ← ring inventory + TCP commands
-    ├── recompiler\                   ← C++ tool; builds GenesisRecomp.exe
-    ├── runner\                       ← SHARED ENGINE; consumed by both releases
-    │   ├── glue.c, cmd_server.c, frame_snapshots.c, ...
-    │   ├── main.c, audio.c, audio/, crash_report.c, ...
-    │   ├── m68k_interp.c             ← clean-room Tier-3 interpreter floor
-    │   ├── external/SDL2/            ← bundled SDL2
-    │   └── include/genesis_runtime.h ← shared interface header
-    ├── tools\                        ← shared genesis-agnostic tooling
-    ├── sonicthehedgehog\             ← Sonic 1 game.toml + sonic1_spec.c
-    │                                   + sonic_extras.{c,h}
-    ├── tests\
-    │   └── tools\                    ← gen_disasm_*, recompiler-side
+<title-build>/generated/<prefix>/
+                          generated instructions, never source-controlled
 ```
 
-**Topology invariant**: shared runner is at `segagenesisrecomp/runner/`.
-Per-game handwritten code (`<game>_spec.c`, `<game>_extras.{c,h}`) belongs in
-the consuming game repository. Generated C lives only in each CMake build
-tree. Sonic 2 and the Sonic 3 family consume their own pinned engine
-submodule, or an explicit GENESIS_RECOMP_ROOT development override; neither
-depends on Sonic 1.
+The engine owns runner/, recompiler/, cmake/ and shared tools. Opt-in family
+packages such as components/sonic and runner/sound/smps serve several programs;
+per-game addresses and policy remain title data. The former engine-local game
+directories are gone. New titles come from the engine template, not copies of
+another title's launcher or build scripts.
 
-When in doubt about "which runner is built": grep the relevant
-`CMakeLists.txt` for `RUNNER_ROOT` — that's the source of truth.
+The shared CD media/program-area interfaces also serve separately maintained
+CD consumers. Cartridge title integration does not change those consumers'
+pins or their machine implementations.
+
+The selected engine is the title's pinned submodule or an explicit
+GENESIS_RECOMP_ROOT development override. Confirm it from configured source
+metadata rather than assuming another game's checkout supplies it.
 
 ## Per-game contract
 
@@ -103,7 +59,7 @@ Shared runner code reads two tables:
 
 Defined in `runner/game_spec.h`. Each game project provides exactly one
 TU defining `const GameSpec g_game_spec` (e.g.
-`sonicthehedgehog/sonic1_spec.c`, `SonicTheHedgehog2Recomp/game/sonic2_spec.c`).
+`SonicTheHedgehogRecomp/game/sonic1_spec.c`, `SonicTheHedgehog2Recomp/game/sonic2_spec.c`).
 Fields include identity (name, CRC32, ROM size), entry/IRQ/periodic
 callbacks, lifecycle hooks (`on_post_reset`, `on_frame_pre/post`), CLI
 handler, dispatch override, frame-record packer, per-game TCP commands,
@@ -161,41 +117,34 @@ PRINCIPLES.md #17.
 
 ## Build commands
 
-### Recompiler
+Use the engine's tracked title builder from a title checkout:
 
-```bash
-powershell.exe -NoProfile -Command "& 'F:/Projects/segagenesisrecomp-release/SonicTheHedgehogRecomp/segagenesisrecomp/recompiler/_build_recomp.bat'"
+```sh
+python segagenesisrecomp/tools/build_title.py --title . --rom /path/to/original.bin --build-dir ../build/title
 ```
 
-### Sonic 1 — native build (regeneration is automatic)
+The manifest selects program names, sources and generation inputs. Quick is
+the local development profile; player packages require the release profile.
+Windows uses MinGW and Ninja, not private Visual Studio batch wrappers. Reuse
+the existing build tree while iterating. The full commands, multiple-program
+selection and packaging interface are in [docs/BUILDING.md](docs/BUILDING.md).
 
-```bash
-cd /f/Projects/segagenesisrecomp-release/SonicTheHedgehogRecomp/segagenesisrecomp/sonicthehedgehog
-powershell.exe -NoProfile -Command "& 'F:/Projects/segagenesisrecomp-release/SonicTheHedgehogRecomp/_build_native.bat'"
-/c/Windows/System32/taskkill.exe //F //IM SonicTheHedgehogRecomp.exe 2>/dev/null
-cd /f/Projects/segagenesisrecomp-release/SonicTheHedgehogRecomp/build/Release
-cmd.exe //C "start /B SonicTheHedgehogRecomp.exe sonic.bin --port 4380 > native_run.log 2>&1"
+For recompiler-only work from this engine checkout:
+
+```sh
+cmake -S recompiler -B build/recompiler -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/recompiler --target GenesisRecomp --parallel 3
 ```
 
-### Sonic 2 — native (regeneration is automatic)
-
-```bash
-cd /f/Projects/segagenesisrecomp-release/SonicTheHedgehog2Recomp
-powershell.exe -NoProfile -Command "& 'F:/Projects/segagenesisrecomp-release/SonicTheHedgehog2Recomp/_build_native.bat'"
-/c/Windows/System32/taskkill.exe //F //IM SonicTheHedgehog2Recomp.exe 2>/dev/null
-cd /f/Projects/segagenesisrecomp-release/SonicTheHedgehog2Recomp/build/Release
-cmd.exe //C "start /B SonicTheHedgehog2Recomp.exe sonic2.bin --port 4380 > native_run.log 2>&1"
-```
-
-VS-bundled cmake is required. PATH-resolved cmake from devkitPro/msys2
-doesn't pick up the BuildTools generator. The `_build_*.bat` wrappers
-already use the right one.
+Original images stay unchanged. Generated code belongs in the build tree.
+Launch the selected program through its launcher with its image prefilled;
+use a distinct debug port when a development check needs one.
 
 ## Hard rules (PRINCIPLES.md cheat sheet)
 
 - Disasm is ground truth (#16). Function discovery via `gen_disasm_*`,
   not `dispatch_misses.toml` feedback.
-- Always-on rings, never arm-then-attach (#17). No pause/step.
+- Quick/development rings capture without arming (#17); player releases strip tooling.
 - No printf telemetry in hot paths (#18).
 - Never edit generated C (#19). It is ignored build output; fix the
   recompiler/config and let CMake regenerate it from the supplied ROM.
@@ -204,8 +153,8 @@ already use the right one.
 - Per-game data through `g_game_spec` / `g_game_layout`, never literal
   hex in shared runner (#21).
 - Free-running differ over pause/step (#22).
-- Boot-smoke baseline changes commit alongside their code change (#23).
-- One runtime instance at a time (#24); `taskkill` before relaunch.
+- Check the affected behavior and retain its source/binary identity (#23).
+- Keep runtime ownership explicit and preserve other active instances (#24).
 - User verifies end-to-end (#25). Don't claim "fixed" without their
   confirmation.
 - **Never commit without explicit user instruction.** The user runs

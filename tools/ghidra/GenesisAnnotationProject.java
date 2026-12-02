@@ -19,7 +19,7 @@ import ghidra.program.model.symbol.SourceType;
 import ghidra.program.util.DefaultLanguageService;
 import ghidra.util.task.TaskMonitor;
 
-public class SonicAnnotationProject implements GhidraLaunchable {
+public class GenesisAnnotationProject implements GhidraLaunchable {
     @Override
     public void launch(GhidraApplicationLayout layout, String[] args) throws Exception {
         if (args.length != 4)
@@ -40,7 +40,7 @@ public class SonicAnnotationProject implements GhidraLaunchable {
         GhidraProject project = GhidraProject.createProject(directory.getAbsolutePath(), args[1], false);
         try {
             Program program = project.importProgram(new File(args[2]), language, language.getDefaultCompilerSpec());
-            int transaction = program.startTransaction("Verified Sonic disassembly annotations");
+            int transaction = program.startTransaction("Verified Genesis disassembly annotations");
             boolean commit = false;
             try {
                 FlatProgramAPI api = new FlatProgramAPI(program, TaskMonitor.DUMMY);

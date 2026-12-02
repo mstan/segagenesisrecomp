@@ -222,9 +222,37 @@ function(_genesis_title_program program)
     endif()
     _genesis_title_get(state "${program}" "" state)
     if(state)
-        file(GLOB_RECURSE state_sources CONFIGURE_DEPENDS
-            "${_gt_title}/game/*.c" "${_gt_title}/game/*.h" "${_gt_title}/game/*.toml"
+        # Tracked title inputs exclude every nested source submodule without
+        # knowing game or dependency directory names. Declared/generated
+        # program inputs are appended below as before.
+        find_package(Git REQUIRED)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.quotepath=false -C "${_gt_title}"
+            ls-files -- game
+            OUTPUT_VARIABLE tracked_game_inputs OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE tracked_result)
+        if(NOT tracked_result EQUAL 0)
+            message(FATAL_ERROR "Cannot enumerate title-owned state inputs")
+        endif()
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_gt_title}"
+            rev-parse --git-path index
+            OUTPUT_VARIABLE title_index OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE index_result)
+        if(NOT index_result EQUAL 0)
+            message(FATAL_ERROR "Cannot locate title source index")
+        endif()
+        get_filename_component(title_index "${title_index}" ABSOLUTE BASE_DIR "${_gt_title}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${title_index}")
+        string(REPLACE "\r\n" "\n" tracked_game_inputs "${tracked_game_inputs}")
+        string(REPLACE "\n" ";" tracked_game_inputs "${tracked_game_inputs}")
+        set(state_sources "")
+        foreach(input IN LISTS tracked_game_inputs)
+            if(input MATCHES "\\.(c|h|toml)$")
+                list(APPEND state_sources "${_gt_title}/${input}")
+            endif()
+        endforeach()
+        file(GLOB_RECURSE runner_inputs CONFIGURE_DEPENDS
             "${RUNNER_ROOT}/*.c" "${RUNNER_ROOT}/*.cpp" "${RUNNER_ROOT}/*.h")
+        list(APPEND state_sources ${runner_inputs})
         foreach(component recomp-mod-core recomp-persistence-core recomp-audio-core recomp-input-core
                           recomp-diagnostics-core recomp-presentation-core sega-psg-core)
             file(GLOB_RECURSE shared_inputs CONFIGURE_DEPENDS
@@ -248,8 +276,7 @@ function(_genesis_title_program program)
         if(music_program)
             list(APPEND state_sources "${music_program}/clone-driver.bin")
         endif()
-        list(FILTER state_sources EXCLUDE REGEX "/(generated|s[123k]+disasm|external/SDL2)/")
-        list(FILTER state_sources EXCLUDE REGEX "/trilogy/background-source/")
+        list(FILTER state_sources EXCLUDE REGEX "/(generated|external/SDL2)/")
         set(identity "${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};${CMAKE_CXX_COMPILER_VERSION};${CMAKE_SIZEOF_VOID_P};${CMAKE_SYSTEM_NAME};${CMAKE_SYSTEM_PROCESSOR};${CMAKE_BUILD_TYPE};${CMAKE_C_FLAGS};${CMAKE_CXX_FLAGS};${GENESIS_BUILD_PROFILE};${GENESIS_EXECUTION_PROFILE};${GEN_ENABLE_TRACE};${GEN_DEV_TRACE};${SONIC_REVERSE_DEBUG}")
         if(CMAKE_CONFIGURATION_TYPES)
             set(configurations ${CMAKE_CONFIGURATION_TYPES})
