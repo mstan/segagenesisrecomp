@@ -130,7 +130,7 @@ Screenshot provenance and version boundaries are recorded in
 | Runtime hardware | Active | Own VDP, bus, scheduler, YM2612, SN76489, and Z80 integration |
 | Function discovery | Evidence-driven | Static analysis plus disassembly and runtime evidence declared by `game.toml` |
 | Validation | Local | Synthetic harnesses, boot/regression scripts, and recomp-vs-interpreter cosim |
-| Cartridge Z80 static recompilation | Experimental | Optional cartridge backend; see [docs/Z80_STATIC_RECOMP.md](docs/Z80_STATIC_RECOMP.md) |
+| Cartridge Z80 static recompilation | Default for HLE | Engine-generated guarded cartridge programs with counted interpreter fallback; see [docs/Z80_STATIC_RECOMP.md](docs/Z80_STATIC_RECOMP.md) |
 | Widescreen injection | Per game | Current status and remaining conversions are in [WIDESCREEN_ISSUES.md](WIDESCREEN_ISSUES.md) |
 | Local rewind | Active | rbengine snapshots of the complete machine, with a paused filmstrip and branch trimming |
 | Sega CD hardware/runtime | Separate engine | [segacdrecomp](https://github.com/mstan/segacdrecomp) owns Main/Sub coordination, Word RAM, CDD/CDC/DMA, stamp graphics, PCM/CDDA and backup RAM. |
@@ -224,13 +224,14 @@ Genesis CLI and `game.toml` workflow above describe cartridge integration.
 
 ## Platform Support
 
-The cartridge runner builds and runs natively on **Windows (MSVC)**, **macOS (Apple
+The cartridge runner builds and runs natively on **Windows (MinGW)**, **macOS (Apple
 Silicon & Intel)**, and **Linux**. The cooperative game-fiber scheduler is
-backed by Win32 Fibers on Windows and by `ucontext` on macOS/Linux via
+backed by the shared minicoro assembly context switch via
 `runner/fiber_compat.{h,c}`; SDL2 handles windowing, rendering, audio, and
 `SDL_GameController` gamepads on all platforms. See the
 [SonicTheHedgehogRecomp](https://github.com/mstan/SonicTheHedgehogRecomp)
-README for per-platform build steps.
+README for per-platform build steps. Android packaging and runtime support
+are shared by the engine; see [Android builds](docs/ANDROID.md).
 
 Sonic CD 0.0.1 is qualified on **Windows x64** and **Linux x86_64**. Its Linux
 AppImage requires glibc 2.39+ (Ubuntu 24.04 baseline) and Python 3. CD macOS
@@ -243,9 +244,9 @@ The recompiler is C11 and builds with CMake and a C toolchain.
 ```bash
 cd recompiler
 
-# Windows (MSVC)
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
+# Windows (MinGW GCC/G++ and Ninja on PATH)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 3
 
 # macOS / Linux (Ninja)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

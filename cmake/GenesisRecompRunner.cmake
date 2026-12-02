@@ -53,6 +53,7 @@ endif()
 
 set(GENESIS_RUNNER_CORE_SOURCES
     main.c
+    android_host.c
     genesis_stage.c
     host_wait.c
     sim_step.c
@@ -107,6 +108,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
 # and is listed by every consumer; a consumer lacking one of those is a
 # deliberate divergence the reconciler must not paper over.
 set(GENESIS_RUNNER_RECONCILED_SOURCES
+    android_host.c
     rb_capture.c
     genesis_stage.c
     host_wait.c
@@ -262,7 +264,7 @@ function(_genesisrecomp_reconcile_runner_targets)
     get_property(_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     foreach(_t IN LISTS _targets)
         get_target_property(_type ${_t} TYPE)
-        if(NOT _type STREQUAL "EXECUTABLE")
+        if(NOT _type STREQUAL "EXECUTABLE" AND NOT _type STREQUAL "SHARED_LIBRARY")
             continue()
         endif()
         get_target_property(_srcs ${_t} SOURCES)
@@ -306,3 +308,12 @@ if(NOT _genesis_runner_deferred)
     cmake_language(DEFER CALL _genesisrecomp_reconcile_runner_targets)
 endif()
 unset(_genesis_runner_deferred)
+
+# Android loads the same runner as an SDL library. Desktop uses an executable.
+function(genesisrecomp_add_program target)
+    if(ANDROID)
+        add_library(${target} SHARED ${ARGN})
+    else()
+        add_executable(${target} ${ARGN})
+    endif()
+endfunction()

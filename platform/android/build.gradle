@@ -1,0 +1,8 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+    id 'com.chaquo.python' version '17.2.0'
+}
+layout.buildDirectory = file(providers.gradleProperty('genesisBuildRoot').get())
+def title = file(providers.gradleProperty('genesisTitle').get())
+apply from: new File(title, 'android/game.gradle')
+apply from: new File(projectDir, 'app.gradle')

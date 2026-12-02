@@ -13,9 +13,9 @@ runner has a separate build and stops on missing generated instructions.
 
 ## 1. Set up one toolchain
 
-For the Windows x64 path, install Git for Windows and Visual Studio 2022
-with **Desktop development with C++** and its CMake tools. Open **Developer
-PowerShell for VS 2022**, and check `git --version` and `cmake --version`.
+For Windows x64, install Git for Windows and the MSYS2 MinGW64 GCC/G++,
+CMake, Ninja and SDL2 packages. Put the MinGW64 bin directory on PATH in
+PowerShell; check `git --version`, `cmake --version` and `gcc --version`.
 
 Keep the workspace, generated output and temporary files on your development
 drive. Replace the paths below with yours:
@@ -27,11 +27,11 @@ $env:TMP = $env:TEMP
 Set-Location D:\GenesisDev
 git clone --recurse-submodules https://github.com/mstan/segagenesisrecomp.git
 Set-Location segagenesisrecomp
-cmake -S recompiler -B build/recompiler -G 'Visual Studio 17 2022' -A x64
-cmake --build build/recompiler --config Release --parallel
+cmake -S recompiler -B build/recompiler -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/recompiler --parallel 3
 ```
 
-The compiler is `build\recompiler\Release\GenesisRecomp.exe`.
+The compiler is `build\recompiler\GenesisRecomp.exe`.
 
 ## 2. Start with a separate game project
 
@@ -74,7 +74,7 @@ From your game folder, run the compiler you built, pointing it at your ROM
 and configuration:
 
 ```powershell
-& D:\GenesisDev\segagenesisrecomp\build\recompiler\Release\GenesisRecomp.exe `
+& D:\GenesisDev\segagenesisrecomp\build\recompiler\GenesisRecomp.exe `
   'D:\ROMs\My Game.bin' --game game.toml --output-dir generated
 ```
 

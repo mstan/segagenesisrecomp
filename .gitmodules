@@ -34,3 +34,6 @@
 [submodule "external/shared-cores/sega-psg-core"]
 	path = external/shared-cores/sega-psg-core
 	url = https://github.com/mstan/sega-psg-core.git
+[submodule "external/SDL2"]
+	path = external/SDL2
+	url = https://github.com/libsdl-org/SDL.git

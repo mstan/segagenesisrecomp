@@ -13,6 +13,7 @@
 #   bash tools/build-macos.sh                  # prod .app + .dmg (default)
 #   bash tools/build-macos.sh --config debug   # debug build (TCP server + rings)
 #   bash tools/build-macos.sh --regen          # regen src/gen first
+#   bash tools/build-macos.sh --no-package # quick build only
 #   bash tools/build-macos.sh --no-dmg         # .app only
 #   bash tools/build-macos.sh --arch arm64|x86_64|universal   # default: host arch
 #
@@ -25,7 +26,7 @@ set -euo pipefail
 : "${APP_NAME:?game wrapper must set APP_NAME}"
 : "${CMAKE_TARGET:?game wrapper must set CMAKE_TARGET}"
 : "${BUNDLE_ID:?game wrapper must set BUNDLE_ID}"
-CONFIG="prod"; DO_REGEN=0; DO_DMG=1
+CONFIG="prod"; DO_REGEN=0; DO_DMG=1; DO_PACKAGE=1
 ARCH="$(uname -m)"   # arm64 on Apple Silicon, x86_64 on Intel
 OUT="$REPO/release-macos"
 
@@ -36,6 +37,7 @@ while [ $# -gt 0 ]; do
     --debug) CONFIG="debug"; shift;;
     --regen) DO_REGEN=1; shift;;
     --no-dmg) DO_DMG=0; shift;;
+    --no-package) DO_PACKAGE=0; shift;;
     --arch) ARCH="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
     -h|--help) sed -n '2,30p' "$0"; exit 0;;
@@ -44,6 +46,12 @@ while [ $# -gt 0 ]; do
 done
 case "$CONFIG" in prod) FLAGS=( "${PROD_CMAKE_FLAGS[@]}" );; debug) FLAGS=( "${DEBUG_CMAKE_FLAGS[@]}" );;
   *) echo "--config must be prod or debug" >&2; exit 2;; esac
+if [ "$DO_PACKAGE" = 1 ] && [ "$CONFIG" = debug ]; then
+  echo 'Debug builds cannot be packaged; use --no-package for local development.' >&2; exit 2
+fi
+PROFILE=quick
+[ "$DO_PACKAGE" = 0 ] || PROFILE=release
+FLAGS+=( -DGENESIS_BUILD_PROFILE="$PROFILE" -DGENESIS_EXECUTION_PROFILE=hle )
 [ "$(uname -s)" = "Darwin" ] || { echo "ERROR: run this on macOS." >&2; exit 1; }
 
 case "$ARCH" in
@@ -68,6 +76,9 @@ cmake -S "$REPO" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$OSX_ARCHS" -DGENESIS_RECOMP_ROOT="$ENGINE" "${FLAGS[@]}"
 echo "[2/4] build ($CMAKE_TARGET)"
 cmake --build "$BUILD" --target "$CMAKE_TARGET" -j"${GENESIS_BUILD_JOBS:-4}"
+
+[ "$DO_PACKAGE" = 1 ] || exit 0
+cmake -DGENESIS_RELEASE_BUILD_DIR="$BUILD" -P "$ENGINE/cmake/GenesisRequireRelease.cmake"
 
 BIN="$(find "$BUILD" -maxdepth 3 -type f -name "$CMAKE_TARGET" -perm +111 | head -1)"
 [ -n "$BIN" ] || { echo "ERROR: no binary named '$CMAKE_TARGET' under $BUILD" >&2; exit 1; }

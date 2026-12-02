@@ -34,10 +34,12 @@ elseif(NOT TARGET GenesisRecomp)
 endif()
 
 function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
-    set(one_value_args REVERSE_DEBUG ROM_PATH SOFTWARE_OVERLAY_ADDRESS SOFTWARE_OVERLAY_FILE)
-    cmake_parse_arguments(GRG "" "${one_value_args}" "" ${ARGN})
+    set(one_value_args REVERSE_DEBUG ROM_PATH Z80_RECIPE SOFTWARE_OVERLAY_ADDRESS SOFTWARE_OVERLAY_FILE)
+    cmake_parse_arguments(GRG "" "${one_value_args}" "SOFTWARE_OVERLAYS" ${ARGN})
     # The shared build command passes the player's original file directly.
-    if(GENESIS_BUILD_ROM AND GENESIS_BUILD_ROM_PREFIX STREQUAL PREFIX)
+    if(GENESIS_BUILD_ROM_${PREFIX})
+        set(GRG_ROM_PATH "${GENESIS_BUILD_ROM_${PREFIX}}")
+    elseif(GENESIS_BUILD_ROM AND GENESIS_BUILD_ROM_PREFIX STREQUAL PREFIX)
         set(GRG_ROM_PATH "${GENESIS_BUILD_ROM}")
     endif()
 
@@ -139,6 +141,18 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
         list(APPEND _recompiler_args --software-overlay
             "${GRG_SOFTWARE_OVERLAY_ADDRESS}" "${_overlay_input}")
     endif()
+    list(LENGTH GRG_SOFTWARE_OVERLAYS _overlay_count)
+    math(EXPR _overlay_odd "${_overlay_count} % 2")
+    if(_overlay_odd)
+        message(FATAL_ERROR "SOFTWARE_OVERLAYS requires address/file pairs in increasing address order")
+    endif()
+    set(_overlay_dependencies "")
+    while(GRG_SOFTWARE_OVERLAYS)
+        list(POP_FRONT GRG_SOFTWARE_OVERLAYS _address _file)
+        get_filename_component(_file "${_file}" ABSOLUTE)
+        list(APPEND _recompiler_args --software-overlay "${_address}" "${_file}")
+        list(APPEND _overlay_dependencies "${_file}")
+    endwhile()
     if(GRG_REVERSE_DEBUG)
         list(APPEND _recompiler_args --reverse-debug)
         set(_reverse_value 1)
@@ -153,8 +167,9 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     string(JOIN "\ninput=" _input_paths ${_config_inputs})
     set(_options_file
         "${CMAKE_CURRENT_BINARY_DIR}/${PREFIX}_generation_options.txt")
+    string(JOIN "\narg=" _argument_identity ${_recompiler_args})
     file(GENERATE OUTPUT "${_options_file}"
-         CONTENT "pipeline=2\nprefix=${PREFIX}\ngame=${_game}\nrom=${_rom}\nsoftware_overlay_address=${GRG_SOFTWARE_OVERLAY_ADDRESS}\nsoftware_overlay_file=${_overlay_input}\nreverse_debug=${_reverse_value}\nrom_present=${_rom_present}\ninput=${_input_paths}\n")
+         CONTENT "pipeline=3\narg=${_argument_identity}\nprefix=${PREFIX}\ngame=${_game}\nrom=${_rom}\nsoftware_overlay_address=${GRG_SOFTWARE_OVERLAY_ADDRESS}\nsoftware_overlay_file=${_overlay_input}\nreverse_debug=${_reverse_value}\nrom_present=${_rom_present}\ninput=${_input_paths}\n")
 
     add_custom_command(
         OUTPUT "${_stamp}"
@@ -182,7 +197,7 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
         DEPENDS
             ${_genesis_recomp_dep}
             ${_rom_input}
-            ${_overlay_input}
+            ${_overlay_input} ${_overlay_dependencies}
             "${_game}/game.toml"
             "${_options_file}"
             ${_config_inputs}
@@ -224,6 +239,15 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     # deliberately excluded from ${OUT_VAR}: it's #include-d by every part,
     # never compiled or listed as a target source itself.
     set_source_files_properties(${_outputs} PROPERTIES GENERATED TRUE)
+    set(_z80_recipe "${GRG_Z80_RECIPE}")
+    if(NOT _z80_recipe AND EXISTS "${_game}/z80.json")
+        set(_z80_recipe "${_game}/z80.json")
+    endif()
+    set_source_files_properties(${_sources} PROPERTIES
+        GENESIS_PROGRAM_PREFIX "${PREFIX}"
+        GENESIS_Z80_RECIPE "${_z80_recipe}"
+        GENESIS_Z80_ROM "${_rom}"
+        GENESIS_Z80_SOFTWARE "${GRG_SOFTWARE_OVERLAY_FILE}")
     add_custom_target("genesisrecomp_generate_${PREFIX}" DEPENDS ${_outputs})
     set(${OUT_VAR} ${_sources} PARENT_SCOPE)
     set(${OUT_VAR}_HEADER "${_header}" PARENT_SCOPE)
@@ -232,3 +256,18 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(${OUT_VAR}_ROM "${_rom}" PARENT_SCOPE)
     set(${OUT_VAR}_TARGET "genesisrecomp_generate_${PREFIX}" PARENT_SCOPE)
 endfunction()
+
+foreach(_tool M68kStepRecomp M68kSpanRecomp)
+    if(_tool STREQUAL M68kStepRecomp)
+        set(_path "${GENESIS_M68K_STEP_RECOMPILER_EXE}")
+    else()
+        set(_path "${GENESIS_M68K_SPAN_RECOMPILER_EXE}")
+    endif()
+    if(_path AND NOT TARGET ${_tool})
+        if(NOT EXISTS "${_path}")
+            message(FATAL_ERROR "Missing host ${_tool}: ${_path}")
+        endif()
+        add_executable(${_tool} IMPORTED GLOBAL)
+        set_target_properties(${_tool} PROPERTIES IMPORTED_LOCATION "${_path}")
+    endif()
+endforeach()

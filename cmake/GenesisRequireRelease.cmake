@@ -1,0 +1,32 @@
+# Shared packaging boundary. Invoke with -DGENESIS_RELEASE_BUILD_DIR=... -P.
+if(NOT GENESIS_RELEASE_BUILD_DIR)
+    message(FATAL_ERROR "Supply GENESIS_RELEASE_BUILD_DIR for release packaging")
+endif()
+get_filename_component(_build "${GENESIS_RELEASE_BUILD_DIR}" ABSOLUTE)
+while(NOT EXISTS "${_build}/CMakeCache.txt")
+    get_filename_component(_parent "${_build}" DIRECTORY)
+    if(_parent STREQUAL _build)
+        message(FATAL_ERROR "No CMakeCache.txt for ${GENESIS_RELEASE_BUILD_DIR}; build the release profile first")
+    endif()
+    set(_build "${_parent}")
+endwhile()
+file(STRINGS "${_build}/CMakeCache.txt" _cache)
+foreach(_setting
+    "GENESIS_BUILD_PROFILE:[^=]*=release"
+    "GENESIS_DEBUG_RINGS:[^=]*=OFF"
+    "GENESIS_EXECUTION_PROFILE:[^=]*=hle")
+    set(_matching "${_cache}")
+    list(FILTER _matching INCLUDE REGEX "^${_setting}$")
+    if(NOT _matching)
+        message(FATAL_ERROR
+            "Refusing to package ${_build}: requires ${_setting}. Quick, diagnostic and LLE trees cannot be released. Configure and build with GENESIS_BUILD_PROFILE=release and GENESIS_EXECUTION_PROFILE=hle.")
+    endif()
+endforeach()
+set(_single "${_cache}")
+list(FILTER _single INCLUDE REGEX "^CMAKE_BUILD_TYPE:[^=]*=Release$")
+set(_multi "${_cache}")
+list(FILTER _multi INCLUDE REGEX "^CMAKE_CONFIGURATION_TYPES:[^=]*=.+$")
+if(NOT _single AND NOT _multi)
+    message(FATAL_ERROR "Refusing to package ${_build}: CMAKE_BUILD_TYPE must be Release")
+endif()
+message(STATUS "Release packaging profile verified: ${_build}")

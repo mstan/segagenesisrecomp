@@ -79,7 +79,7 @@ if ($Launch) {
     $exe = Join-Path $GameDir "PuyoRecomp.exe"
     $rom = Join-Path $GameDir "puyo.bin"
     if ($ForceInterpreter) {
-        $env:GENESIS_FORCE_INTERP = "1"
+        throw 'Runtime interpreter override was removed. Use a named GENESIS_EXECUTION_PROFILE=lle build and omit -ForceInterpreter.'
     }
     Start-Process -FilePath $exe `
         -ArgumentList @($rom, "--no-launcher", "--exec-coverage-out", $CoverageOut) `

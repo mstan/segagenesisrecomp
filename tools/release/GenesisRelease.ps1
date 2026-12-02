@@ -1,25 +1,28 @@
 # Mechanical Windows release assembly. Title payload/provenance audits run first.
 . "$PSScriptRoot/RuntimeDllClosure.ps1"
 
+function Assert-GenesisReleaseBuild {
+  param([Parameter(Mandatory = $true)][string]$BuildDir)
+  $cmake = (Get-Command cmake -ErrorAction Stop).Source
+  & $cmake "-DGENESIS_RELEASE_BUILD_DIR=$BuildDir" -P "$PSScriptRoot/../../cmake/GenesisRequireRelease.cmake"
+  if ($LASTEXITCODE -ne 0) { throw 'Release packaging refused: build the release profile first.' }
+}
+
 function Get-GenesisRuntimeSearchDirs {
   param([string[]]$SearchDirs = @())
   $dirs = @($SearchDirs)
-  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-  if (Test-Path -LiteralPath $vswhere) {
-    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if ($vs) {
-      $dirs += @(Get-ChildItem -Path (Join-Path $vs 'VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT') -Directory |
-        Sort-Object FullName -Descending | ForEach-Object FullName)
-    }
-  }
+  $compiler = Get-Command g++ -ErrorAction SilentlyContinue
+  if ($compiler) { $dirs += Split-Path -Parent $compiler.Source }
   return @($dirs | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique)
 }
 
 function Write-GenesisReleaseArchive {
   param(
+    [Parameter(Mandatory = $true)][string]$BuildDir,
     [Parameter(Mandatory = $true)][string]$StageDir,
     [Parameter(Mandatory = $true)][string]$Archive
   )
+  Assert-GenesisReleaseBuild -BuildDir $BuildDir
   $stage = [IO.Path]::GetFullPath($StageDir).TrimEnd('\', '/')
   $files = @(Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName)
   if (-not $files.Count) { throw 'Release stage is empty' }
@@ -69,6 +72,7 @@ function Write-GenesisReleaseArchive {
 
 function Complete-GenesisReleaseStage {
   param(
+    [Parameter(Mandatory = $true)][string]$BuildDir,
     [Parameter(Mandatory = $true)][string]$StageDir,
     [Parameter(Mandatory = $true)][string]$Archive,
     [string[]]$SearchDirs = @()
@@ -77,5 +81,5 @@ function Complete-GenesisReleaseStage {
   $added = @(Copy-RuntimeDllClosure -StageDir $StageDir -SearchDirs $dirs)
   Assert-RuntimeDllClosure -StageDir $StageDir | Out-Null
   Write-Host "Staged dependency closure: $($added -join ', ')"
-  Write-GenesisReleaseArchive -StageDir $StageDir -Archive $Archive
+  Write-GenesisReleaseArchive -BuildDir $BuildDir -StageDir $StageDir -Archive $Archive
 }

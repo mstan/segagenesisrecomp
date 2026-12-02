@@ -1,59 +1,38 @@
 # Statically recompiled Genesis sound Z80
 
-The native Genesis backend can optionally execute a cartridge's uploaded sound
-driver through statically generated Z80 C instead of decoding every opcode in
-SuperZazu at runtime. The Genesis scheduler remains authoritative for Z80
-reset, BUSREQ, interrupt delivery, per-scanline cycle slices, save states, and
-the YM2612/PSG bus.
+Cartridge HLE builds use native Z80 by default. The engine owns this policy;
+there is no per-title enable switch. The named `lle` execution profile uses
+the interpreter. The Genesis scheduler still owns reset, BUSREQ, interrupts,
+cycle slices, state snapshots and the YM2612/PSG bus.
 
-The generator lives in [`smsggrecomp`](https://github.com/mstan/smsggrecomp)
-and reuses its Z80 decoder and emitter. The packed state, generated host ABI,
-and verified instruction semantics live in the pinned
-[`z80-recomp-core`](https://github.com/mstan/z80-recomp-core) submodule shared
-by SMS/GG and Genesis. `SmsRecomp --flat-step` emits a single `<prefix>_step()`
-entry point that executes one instruction and returns to the Genesis scheduler.
+## Build inputs
 
-## Local generation workflow
+`tools/z80` builds `GenesisZ80Recomp` from the pinned `z80-recomp-core`
+decoder and emitter. `tools/z80/prepare.py` reads the original, unmodified
+cartridge plus the title's `z80.json` extraction recipe. Recipes specify
+accepted SHA-256 identities and raw, Kosinski or Saxman upload ranges. The
+engine also accepts separately assembled software and its running-copy
+variant when the title provides that input.
 
-1. Build the game normally with `GEN_DEV_TRACE=ON`.
-2. Run far enough for the cartridge to upload and initialize its sound driver,
-   then use `--snd-dump-frame N` to produce `z80_ram.bin`.
-3. Point a minimal SMS/GG `game.toml` at that 8 KiB image, set a unique
-   `output_prefix`, and run:
+`genesisrecomp_add_generated_sources(Z80_RECIPE ...)` passes the recipe to
+the shared runner. Without an explicit recipe path it uses `game-dir/z80.json`.
+All RAM images and generated C stay in `build/generated-z80/<prefix>`;
+none belongs in Git or a player package. A clean recursive clone plus the
+original ROM is sufficient; no emulator capture or separate SMS checkout is
+needed. Cross builds first build the same host tool and pass
+`GENESIS_Z80_RECOMPILER_EXE`, as `tools/build_title.py --platform android` does.
 
-   ```sh
-   SmsRecomp --game path/to/game.toml --flat-step
-   ```
+The output covers the 8 KiB RAM and its mirror with guarded instruction
+bodies. Common mutable operands are read live. An unknown or modified
+instruction uses the linked interpreter for that instruction, then returns
+to native dispatch. Valid image and RAM writes remain supported. Startup
+and exit path reports identify the selected backend; exit also reports
+`native_steps`, `fallback_steps` and `fallback_unique_pcs`.
 
-   Games that replace or patch their driver later can supply additional RAM
-   captures with repeated `--flat-step-variant path/to/z80_ram.bin` arguments.
-
-4. Configure the supported game build with:
-
-   ```sh
-   cmake -S <game> -B <build> \
-     -DGENESIS_Z80_RECOMP=ON \
-     -DGENESIS_Z80_AOT_SOURCE=<absolute-path>/<prefix>_step.c
-   ```
-
-   `cmake/GenesisRecompZ80.cmake` supplies the adapter, generated source,
-   pinned `external/z80-recomp-core` headers and compile definitions. The
-   shared runner reconciler applies this to consumers listing runner sources
-   manually, as well as targets using `genesisrecomp_runner_target()`.
-   Initialize the pinned core submodule before enabling the option.
-
-   The entry defaults to the source basename, e.g. `proof_step.c` means
-   `proof_step()`. Set `GENESIS_Z80_AOT_ENTRY` for a different C identifier.
-   An explicit `GameSpec.z80_step` still takes precedence. Legacy consumer
-   specs conditionally include a generated header and name their own entry:
-   use `rkaz80` for RKA and `s1z80` for Sonic1. Consumers with a NULL hook use
-   the configured entry directly. Do not substitute one title's captured
-   image for another. The helper suppresses the SMS function-form
-   `call_by_address` declaration so it cannot conflict with the68000 ABI.
-
-The ROM-derived RAM image and generated C are local build artifacts and must
-not be committed. Ordinary builds leave `GENESIS_Z80_RECOMP` off and retain the
-existing interpreter path.
+SDK consumers which already own a build-generated catalog may supply
+`GENESIS_Z80_AOT_SOURCE` and `GENESIS_Z80_AOT_ENTRY`. They must adapt their
+source/data integration when adopting this runner revision; CPU/VDP-only
+consumers and existing pinned engines are unchanged.
 
 ## Correctness and fallback
 
@@ -67,7 +46,8 @@ SuperZazu. Once the live driver matches, execution resumes in generated code
 automatically. This avoids running a final captured image prematurely during
 boot while keeping runtime opcode decode out of the matching path.
 
-The experiment was regression-tested in turbo mode against the interpreter:
+The earlier SMS-produced experiment had the following historical checks.
+These are retained evidence, not qualification of the current ROM-recipe producer:
 
 - Sonic the Hedgehog: 1,800 frames, byte-identical WAV output.
 - Sonic the Hedgehog 2: 300 frames with byte-identical WAV output, followed by

@@ -25,10 +25,11 @@ uint64_t z80_recomp_cycles(void);
 int z80_recomp_irq_pending(void);
 int z80_recomp_iff1(void);
 uint64_t z80_recomp_fallback_steps(void);
+uint64_t z80_recomp_native_steps(void);
 uint32_t z80_recomp_fallback_unique_pcs(void);
 
 /* Keep the legacy SuperZazu-shaped state synchronized for existing debug,
- * frame-record, and co-sim consumers while the AOT experiment is opt-in. */
+ * frame-record, and save-state consumers on the default native path. */
 struct z80;
 void z80_recomp_mirror_to_interpreter(struct z80 *out);
 void z80_recomp_restore_from_interpreter(const struct z80 *in);

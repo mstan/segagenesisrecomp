@@ -5,7 +5,8 @@ if(NOT MINGW)
     return()
 endif()
 get_filename_component(_genesis_compiler_dir "${CMAKE_C_COMPILER}" DIRECTORY)
-get_filename_component(GENESIS_MINGW_ROOT "${_genesis_compiler_dir}/.." REALPATH)
+get_filename_component(_genesis_mingw_default "${_genesis_compiler_dir}/.." REALPATH)
+set(GENESIS_MINGW_ROOT "${_genesis_mingw_default}" CACHE PATH "MinGW SDL/runtime prefix (also used by cross builds)")
 foreach(_component SDL2 SDL2main)
     if(TARGET SDL2::${_component})
         find_library(GENESIS_MINGW_${_component}_LIBRARY NAMES ${_component}
@@ -37,12 +38,11 @@ function(genesisrecomp_windows_runtime target)
                 VERBATIM)
         endif()
     endforeach()
-    find_program(GENESIS_POWERSHELL NAMES powershell.exe
-        HINTS "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0" REQUIRED)
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND "${GENESIS_POWERSHELL}" -NoProfile -NonInteractive -File
-            "${GENESIS_RUNNER_ENGINE_ROOT}/tools/release/StageRuntime.ps1"
-            -StageDir "$<TARGET_FILE_DIR:${target}>"
-            -RuntimeBin "${GENESIS_MINGW_ROOT}/bin"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DGENESIS_RUNTIME_EXE=$<TARGET_FILE:${target}>"
+            "-DGENESIS_RUNTIME_BIN=${GENESIS_MINGW_ROOT}/bin"
+            "-DGENESIS_RUNTIME_OBJDUMP=${CMAKE_OBJDUMP}"
+            -P "${GENESIS_RUNNER_ENGINE_ROOT}/cmake/GenesisStageRuntime.cmake"
         VERBATIM)
 endfunction()

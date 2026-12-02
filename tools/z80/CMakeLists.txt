@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+project(GenesisZ80Tools LANGUAGES C)
+get_filename_component(_genesis_engine "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+include("${_genesis_engine}/cmake/GenesisBuildProfile.cmake")
+if(NOT TARGET z80_recomp_frontend)
+    add_subdirectory("${_genesis_engine}/external/z80-recomp-core"
+        "${CMAKE_CURRENT_BINARY_DIR}/z80-core" EXCLUDE_FROM_ALL)
+endif()
+add_executable(GenesisZ80Recomp z80_recompile.c)
+target_link_libraries(GenesisZ80Recomp PRIVATE z80-recomp-core::frontend)
+target_compile_features(GenesisZ80Recomp PRIVATE c_std_11)

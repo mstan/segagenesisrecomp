@@ -7,10 +7,11 @@ at each checkpoint, and HALTS at the first divergence — naming which subsystem
 sub-hash split first (the decision procedure; see
 recomp-template/DIFFERENTIAL-COSIMULATION.md).
 
-Backends (env-selected in the same exe):
+Backends:
   recomp : the recompiled 68K drives the game (default)
-  interp : GENESIS_FORCE_INTERP=1 — m68k_interp drives the whole program
-           (pairing #1 B-side; requires the FORCE_INTERP build step)
+  interp : unsupported by this legacy coordinator; rejected before launching.
+           The interpreter is selected with GENESIS_EXECUTION_PROFILE=lle
+           in a separate build, never with an environment variable.
 
 Validation gates:
   --a recomp --b recomp        Gate 1  (determinism: must be 0 divergence)
@@ -83,6 +84,8 @@ class Inst:
     def __init__(self, name, exe, port, backend, stride, clock, extra_env=None,
                  waitvbl_pc="", visible=False):
         self.name = name
+        if backend == 'interp':
+            raise ValueError('Interpreter comparisons need a separate GENESIS_EXECUTION_PROFILE=lle build; this legacy coordinator cannot select it')
         exe_dir = os.path.dirname(exe)
         rom = os.path.join(exe_dir, GAMES[GAME]["rom"])   # per-game read-only ROM
         # ISOLATED per-instance cwd: settings.ini / saves / logs must not be
@@ -100,8 +103,6 @@ class Inst:
         # chips advancing (main thread) but drops the real-rate consumer. Video
         # stays real — SDL's dummy video has no renderer and the runner needs one.
         env["SDL_AUDIODRIVER"] = "dummy"
-        if backend == "interp":
-            env["GENESIS_FORCE_INTERP"] = "1"
         # WaitForVBla entry PC: the interp yields there like the recomp stub, and
         # the oracle's cosim_cycles hook samples work cycles at that PC. Harmless
         # for the own recomp backend (it captures at glue_yield_for_vblank).
@@ -308,6 +309,8 @@ def main():
                          "the first-divergence checkpoint + how many checkpoints matched vs "
                          "diverged. Answers 'across all systems, how divergent is this demo'.")
     args = ap.parse_args()
+    if 'interp' in (args.a, args.b):
+        ap.error('Interpreter comparisons require a separate GENESIS_EXECUTION_PROFILE=lle build; this legacy coordinator cannot select it. Refusing to compare native against native.')
     try:
         select_game(args.game, args.game_config)
     except (OSError, ValueError) as error:
