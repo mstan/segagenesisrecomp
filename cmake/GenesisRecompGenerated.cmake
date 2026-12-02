@@ -37,7 +37,9 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(one_value_args REVERSE_DEBUG ROM_PATH SOFTWARE_OVERLAY_ADDRESS SOFTWARE_OVERLAY_FILE)
     cmake_parse_arguments(GRG "" "${one_value_args}" "" ${ARGN})
     # The shared build command passes the player's original file directly.
-    if(GENESIS_BUILD_ROM AND GENESIS_BUILD_ROM_PREFIX STREQUAL PREFIX)
+    if(GENESIS_BUILD_ROM_${PREFIX})
+        set(GRG_ROM_PATH "${GENESIS_BUILD_ROM_${PREFIX}}")
+    elseif(GENESIS_BUILD_ROM AND GENESIS_BUILD_ROM_PREFIX STREQUAL PREFIX)
         set(GRG_ROM_PATH "${GENESIS_BUILD_ROM}")
     endif()
 

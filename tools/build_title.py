@@ -23,9 +23,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--title', required=True)
     ap.add_argument('--checkout-dir', type=Path)
-    ap.add_argument('--rom', required=True, type=Path)
-    ap.add_argument('--prefix', required=True)
-    ap.add_argument('--target', required=True)
+    ap.add_argument('--rom', required=True, type=Path, action='append',
+                    help='Original ROM; repeat with matching --prefix for multi-program titles')
+    ap.add_argument('--prefix', required=True, action='append')
+    ap.add_argument('--target', required=True, action='append')
+    ap.add_argument('--cmake-arg', action='append', default=[], help='Additional title data, as --cmake-arg=-DNAME=value')
     ap.add_argument('--build-dir', required=True, type=Path)
     ap.add_argument('--profile', choices=('quick', 'release'), default='quick')
     ap.add_argument('--execution', choices=('hle', 'lle', 'qa-stop'), default='hle')
@@ -33,10 +35,13 @@ def main():
     ap.add_argument('--cache-dir', type=Path, help='Shared engine/compiler cache (default: sibling engine-cache)')
     ap.add_argument('--engine', type=Path, help='Development engine checkout override')
     args = ap.parse_args()
-    rom = args.rom.resolve(strict=True)
+    roms = [p.resolve(strict=True) for p in args.rom]
     build = args.build_dir.resolve()
-    if not rom.is_file() or args.jobs < 1:
+    if (not all(p.is_file() for p in roms) or args.jobs < 1
+            or len(roms) != len(args.prefix) or len(set(args.prefix)) != len(args.prefix)):
         ap.error('Supply an original ROM file and a positive job count')
+    if any(not p.replace('_', '').isalnum() for p in args.prefix):
+        ap.error('ROM prefixes must contain only letters, digits and underscores')
     if os.name == 'nt' and build.drive.upper() == 'C:':
         ap.error('Choose a build directory on a non-system drive')
     build.mkdir(parents=True, exist_ok=True)
@@ -66,11 +71,22 @@ def main():
         run([git, 'clone', '--recursive', '--filter=blob:none', args.title, title])
     else:
         title = Path(args.title).resolve(strict=True)
+    roots = [str(title)]
+    if args.engine:
+        roots.append(str(args.engine.resolve(strict=True)))
+    try:
+        os.environ['CCACHE_BASEDIR'] = os.path.commonpath(roots)
+    except ValueError:  # separate drives cannot have a common relative root
+        os.environ['CCACHE_BASEDIR'] = str(title)
     configure = [cmake, '-S', title, '-B', build, '-G', 'Ninja',
         '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
         '-DGENESIS_BUILD_PROFILE=' + args.profile,
-        '-DGENESIS_EXECUTION_PROFILE=' + args.execution,
-        '-DGENESIS_BUILD_ROM=' + str(rom), '-DGENESIS_BUILD_ROM_PREFIX=' + args.prefix]
+        '-DGENESIS_EXECUTION_PROFILE=' + args.execution]
+    configure += ['-DGENESIS_BUILD_ROM_' + prefix + '=' + str(rom)
+                  for prefix, rom in zip(args.prefix, roms)]
+    if len(roms) == 1:
+        configure += ['-DGENESIS_BUILD_ROM=' + str(roms[0]),
+                      '-DGENESIS_BUILD_ROM_PREFIX=' + args.prefix[0]]
     if os.name == 'nt':
         cc, cxx = shutil.which('gcc'), shutil.which('g++')
         if not cc or not cxx:
@@ -78,8 +94,9 @@ def main():
         configure += ['-DCMAKE_C_COMPILER=' + cc, '-DCMAKE_CXX_COMPILER=' + cxx]
     if args.engine:
         configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
+    configure += args.cmake_arg
     run(configure)
-    run([cmake, '--build', build, '--target', args.target, '--parallel', str(args.jobs)])
+    run([cmake, '--build', build, '--target', *args.target, '--parallel', str(args.jobs)])
 
 
 if __name__ == '__main__':

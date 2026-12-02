@@ -1,8 +1,10 @@
 > **2026-07-27 — pairing #2 is gone.** It compared the own backend against the
 > clownmdemu oracle, and that oracle has been deleted along with the emulator
 > core (see LICENSING.md). What survives is **pairing #1**: recompiled code vs
-> our own clean-room Tier-3 interpreter, selected with `GENESIS_FORCE_INTERP`.
-> It links no third-party emulator and remains the bit-exact gold standard.
+> our own clean-room Tier-3 interpreter, selected at build time with `GENESIS_EXECUTION_PROFILE=lle`.
+> The runtime override was removed: use a separate named LLE build. The legacy
+> coordinator now rejects interpreter pairings before launch until it supports
+> separate build inputs; it must never compare native against itself silently.
 > References to `_oracle_cosim`, `cosim_visible`'s cross-backend role, and
 > "cross-backend" rulers below are historical. `cosim_visible.c` itself is
 > still built: its visible-surface hashes and the `memchunks` localizer are

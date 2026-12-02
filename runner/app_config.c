@@ -441,7 +441,7 @@ static int video_mod_feature(void *ctx,int i,RecompLauncherCModFeature *out)
     MOD_COPY(out->author,"GenesisRecomp contributors");
     MOD_COPY(out->description,"Use the custom scene renderer. Adaptive follows the entire window without a 32:9 cap. Disabled restores native rendering.");
     out->enabled=g_app_config.custom_widescreen;out->option_count=1;
-    MOD_COPY(out->status,out->enabled?"Enabled (experimental)":"Disabled (native renderer)");return 1;
+    MOD_COPY(out->status,out->enabled?"Enabled":"Disabled (native renderer)");return 1;
 }
 static int video_mod_option(void *ctx,const char *package,const char *feature,int i,RecompLauncherCModOption *out)
 {

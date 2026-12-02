@@ -3682,7 +3682,7 @@ session_begin:;
         {
             /* Simulation-affecting developer knobs, sealed verbatim. */
             static const char *const knob_env[] = {
-                "GENESIS_FORCE_INTERP", "GENESIS_INTERLEAVE_IRQ",
+                "GENESIS_INTERLEAVE_IRQ",
                 "GENESIS_MIXER_NO_SPREAD", "GENESIS_MIXER_NO_PAIRGUARD",
                 "GENESIS_MIXER_NO_LEFTOVER", "GENESIS_MIXER_NO_CLAMP",
                 "GENESIS_COSIM_WAITVBL_PC" };
@@ -4871,7 +4871,7 @@ session_begin:;
      * Sourced from the clean-room Tier-3 interpreter's always-on coverage
      * bitmap. This used to require the clown68000 oracle build, which was
      * deleted with the emulator core; m68k_interp now provides it with no
-     * third-party code. Run with GENESIS_FORCE_INTERP=1 for a COMPLETE
+     * third-party code. Build GENESIS_EXECUTION_PROFILE=lle for a COMPLETE
      * executed-PC set (the interpreter drives the whole program); without it
      * the dump covers only what the Tier-3 floor executed. */
     if (exec_cov_out) {
@@ -4884,14 +4884,14 @@ session_begin:;
         } else {
             fprintf(cf, "# executed-PC coverage from the Tier-3 interpreter "
                         "(m68k_interp). One word-aligned address per line.\n");
-            fprintf(cf, "# force_interp=%d â€” with GENESIS_FORCE_INTERP=1 this is the\n"
+            fprintf(cf, "# lle_build=%d â€” in the named LLE build this is the\n"
                         "# complete set for the run; otherwise it is floor capsules only.\n",
                     _cov_forced);
             long n = m68k_interp_cov_dump(cf);
             fclose(cf);
             if (n < 0)
                 fprintf(stderr, "[EXECCOV] nothing was interpreted this run; "
-                                "'%s' has no addresses. Set GENESIS_FORCE_INTERP=1 "
+                                "'%s' has no addresses. Select GENESIS_EXECUTION_PROFILE=lle "
                                 "to interpret the whole program.\n", exec_cov_out);
             else
                 fprintf(stderr, "[EXECCOV] wrote %ld executed PCs to %s\n",

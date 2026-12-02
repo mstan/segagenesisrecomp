@@ -224,7 +224,7 @@ Genesis CLI and `game.toml` workflow above describe cartridge integration.
 
 ## Platform Support
 
-The cartridge runner builds and runs natively on **Windows (MSVC)**, **macOS (Apple
+The cartridge runner builds and runs natively on **Windows (MinGW)**, **macOS (Apple
 Silicon & Intel)**, and **Linux**. The cooperative game-fiber scheduler is
 backed by Win32 Fibers on Windows and by `ucontext` on macOS/Linux via
 `runner/fiber_compat.{h,c}`; SDL2 handles windowing, rendering, audio, and
@@ -243,9 +243,9 @@ The recompiler is C11 and builds with CMake and a C toolchain.
 ```bash
 cd recompiler
 
-# Windows (MSVC)
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
+# Windows (MinGW GCC/G++ and Ninja on PATH)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 3
 
 # macOS / Linux (Ninja)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
