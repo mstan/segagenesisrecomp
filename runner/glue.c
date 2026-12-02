@@ -528,17 +528,14 @@ static void check_cycle_budget(void);   /* fwd: defined below, drains the chunk 
 static int  s_own_vint_latched;         /* fwd: V-int latched while IRQs were masked */
 static int  latched_vint_unmasked(void); /* fwd: that V-int may now be taken */
 
-/* GENESIS_FORCE_INTERP (env): make the game fiber interpret the WHOLE program
- * via m68k_interp. In a co-sim build this is pairing #1 B-side; in a normal
- * native build it provides clean-room whole-program execution and coverage. */
+/* Whole-program interpretation is one deliberate build, never a player
+ * setting or environment override. The interpreter remains linked for misses
+ * in the default native build. */
+#ifndef GENESIS_LLE_BUILD
+#define GENESIS_LLE_BUILD 0
+#endif
 int genesis_force_interp(void) {
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("GENESIS_FORCE_INTERP");
-        v = (e && *e && *e != '0') ? 1 : 0;
-        if (v) fprintf(stderr, "[FORCE_INTERP] enabled — m68k_interp drives the game\n");
-    }
-    return v;
+    return GENESIS_LLE_BUILD;
 }
 
 /* WaitForVBla entry PC (env GENESIS_COSIM_WAITVBL_PC, hex). The recompiler

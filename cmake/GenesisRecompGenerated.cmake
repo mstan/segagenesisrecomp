@@ -36,6 +36,10 @@ endif()
 function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(one_value_args REVERSE_DEBUG ROM_PATH SOFTWARE_OVERLAY_ADDRESS SOFTWARE_OVERLAY_FILE)
     cmake_parse_arguments(GRG "" "${one_value_args}" "" ${ARGN})
+    # The shared build command passes the player's original file directly.
+    if(GENESIS_BUILD_ROM AND GENESIS_BUILD_ROM_PREFIX STREQUAL PREFIX)
+        set(GRG_ROM_PATH "${GENESIS_BUILD_ROM}")
+    endif()
 
     # New consumers own their game sources/configuration and pass an absolute
     # directory. Preserve engine-relative paths for unmigrated consumers.
@@ -225,5 +229,6 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(${OUT_VAR}_HEADER "${_header}" PARENT_SCOPE)
     set(${OUT_VAR}_CYCLES "${_cycles}" PARENT_SCOPE)
     set(${OUT_VAR}_DIR "${_gen}" PARENT_SCOPE)
+    set(${OUT_VAR}_ROM "${_rom}" PARENT_SCOPE)
     set(${OUT_VAR}_TARGET "genesisrecomp_generate_${PREFIX}" PARENT_SCOPE)
 endfunction()

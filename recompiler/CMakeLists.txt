@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(GenesisRecomp VERSION 0.1.3 LANGUAGES C)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/GenesisBuildProfile.cmake")
 
 set(CMAKE_C_STANDARD 11)
 

@@ -2,6 +2,12 @@
  * audit (see genesis_stage.h). Host-only: no value here reaches simulation. */
 #include "genesis_stage.h"
 #include <string.h>
+#ifndef GENESIS_BUILD_PROFILE
+#define GENESIS_BUILD_PROFILE "unspecified"
+#endif
+#ifndef GENESIS_EXECUTION_PROFILE
+#define GENESIS_EXECUTION_PROFILE "hle"
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -47,6 +53,8 @@ uint64_t genesis_stage_clock_portable_hz(void)
 
 void genesis_stage_begin(void)
 {
+    fprintf(stderr, "[PATH-AUDIT] startup profile=%s execution=%s; interpreter fallback linked\n",
+            GENESIS_BUILD_PROFILE, GENESIS_EXECUTION_PROFILE);
     /* Boot work before the loop is not part of any frame. */
     memset(g_gstage_ticks, 0, sizeof g_gstage_ticks);
     memset(g_gstage_fine_ticks, 0, sizeof g_gstage_fine_ticks);
@@ -159,8 +167,9 @@ void genesis_stage_report(FILE *out, uint32_t frames)
     const GenesisPathAudit *p = &g_gpath;
     uint64_t u[GUNIT_COUNT];
     for (int i = 0; i < GUNIT_COUNT; ++i) u[i] = g_gunit[0][i] + g_gunit[1][i];
-    fprintf(out, "[PATH-AUDIT] build config=%s ipo=%s pgo=%s trace_server=%d dev_trace=%d netplay_built=%d "
+    fprintf(out, "[PATH-AUDIT] build profile=%s execution=%s config=%s ipo=%s pgo=%s trace_server=%d dev_trace=%d netplay_built=%d "
                  "vdp=%s z80=%s rb_digest=%s\n",
+            GENESIS_BUILD_PROFILE, GENESIS_EXECUTION_PROFILE,
 #ifdef NDEBUG
             "release",
 #else
