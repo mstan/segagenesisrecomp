@@ -9,6 +9,10 @@ set(GENESIS_GME_SOURCE_DIR "" CACHE PATH
 # lands. A feature-branch commit must never become a consumer dependency.
 function(_genesis_custom_music_library)
     set(_GENESIS_GME_REVISION "")
+    if(GENESIS_GME_SOURCE_DIR AND NOT GENESIS_BUILD_PROFILE STREQUAL "quick")
+        message(FATAL_ERROR
+            "GENESIS_GME_SOURCE_DIR is quick-profile qualification only; releases require the committed default-branch source pin")
+    endif()
     if(TARGET gme::gme)
         get_property(_owned GLOBAL PROPERTY GENESIS_CUSTOM_MUSIC_LIBRARY)
         if(NOT _owned)
@@ -52,6 +56,24 @@ function(_genesis_custom_music_library)
             GIT_TAG "${_GENESIS_GME_REVISION}"
             GIT_SHALLOW FALSE)
         FetchContent_MakeAvailable(genesis_gme)
+        # FetchContent source overrides/caches must still be the exact
+        # committed source, not an edited or exported qualification tree.
+        # These are local checks; no extra fetch occurs during configure.
+        find_package(Git REQUIRED)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.fsmonitor=false
+            -C "${genesis_gme_SOURCE_DIR}" rev-parse HEAD
+            OUTPUT_VARIABLE _source_head OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _head_result ERROR_QUIET)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.fsmonitor=false
+            -C "${genesis_gme_SOURCE_DIR}" status --porcelain --untracked-files=all --ignored
+            OUTPUT_VARIABLE _source_status OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _status_result ERROR_QUIET)
+        if(NOT _head_result EQUAL 0 OR NOT _status_result EQUAL 0 OR
+           NOT _source_head STREQUAL _GENESIS_GME_REVISION OR
+           NOT _source_status STREQUAL "")
+            message(FATAL_ERROR
+                "Game_Music_Emu fetched source must have the pinned Git HEAD and a clean tree (including ignored/untracked files)")
+        endif()
     endif()
     if(NOT TARGET gme_shared OR NOT TARGET gme::gme)
         message(FATAL_ERROR "Pinned Game_Music_Emu must provide the shared gme::gme library")

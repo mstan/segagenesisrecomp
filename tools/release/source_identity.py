@@ -100,6 +100,28 @@ def verify_sources(info: dict) -> dict:
     return public
 
 
+
+_RELEASE_QUALITY = (
+    b'GENESIS_BUILD_QUALITY_V1|profile=release|execution=hle'
+    b'|trace=0|dev_trace=0|reverse=0|cosim=0|qa_stop=0|lle=0|optimized=1|ndebug=1|END\0'
+)
+_QUALITY_RECORD = re.compile(rb'GENESIS_BUILD_QUALITY_V1\|[^\0\r\n]{1,256}?\|END\0')
+
+
+def verify_binary_quality(executable: Path) -> None:
+    """Reject stale/quick executables even when their cache was reconfigured.
+
+    The runner retains this constant through its ordinary build-info path. Its
+    tooling and optimization fields come from the actual C compiler macros.
+    """
+    image = executable.read_bytes()
+    records = set(_QUALITY_RECORD.findall(image))
+    if records != {_RELEASE_QUALITY}:
+        raise ValueError(
+            f'{executable.name}: requires a compiled optimized release/HLE binary '
+            'with developer tooling disabled; rebuild before packaging')
+
+
 def verify_binary_stamps(executable: Path, info: dict) -> None:
     # These are the existing genesis_build_info.h/runtime_evidence.c identities,
     # refreshed before the runner builds. No second build-stamp scheme.

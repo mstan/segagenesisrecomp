@@ -23,8 +23,9 @@ def main():
     parser.add_argument('--cover', required=True, type=Path)
     parser.add_argument('--version', default='0.1.0')
     args = parser.parse_args()
-    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', args.project + '_' + args.prefix):
-        parser.error('Project and prefix use letters, numbers and underscores')
+    if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', args.project)
+            or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', args.prefix)):
+        parser.error('Project and prefix must each start with a letter and use letters, numbers and underscores')
     if args.directory.exists():
         parser.error('Destination must not already exist')
     image = args.rom.read_bytes()
@@ -55,6 +56,7 @@ def main():
         code.append(f'static void title_{name}(void) {{ recomp_call_addr(0x{address:06X}u); }}')
     code += ['', 'const GameSpec g_game_spec = {',
              f'    .display_name = {json.dumps(args.name)},', f'    .short_name = {json.dumps(args.prefix.upper())},',
+             f'    .boxart = {json.dumps(cover)},',
              f'    .expected_rom_crc32 = 0x{crc:08X}u,', f'    .expected_rom_size = {len(image)}u,']
     for name in vectors:
         code.append(f'    .call_{"entry_point" if name == "entry" else name} = title_{name},')

@@ -24,7 +24,7 @@ import zipfile
 from title_resources import digest, safe_name, is_link, resources, resource_path
 from freeze_title_tools import selected_tools
 from check_embedded_data import ReleaseImageCheck
-from release.source_identity import read_build_info, verify_binary_stamps, verify_sources
+from release.source_identity import read_build_info, verify_binary_quality, verify_binary_stamps, verify_sources
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -318,6 +318,9 @@ def main() -> int:
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
     roots['build'] = build
     suffix = '.exe' if args.platform == 'windows' else ''
+    built = {p['target']: p for p in info['programs']}
+    for program in programs:
+        verify_binary_quality(Path(built[program['target']]['executable']))
     frozen_artifacts = []
     if selected_tools(title, selected):
         command = [args.tools_python or sys.executable, '-B', str(ENGINE / 'tools/freeze_title_tools.py'),
@@ -326,7 +329,6 @@ def main() -> int:
             command += ['--program', program]
         subprocess.run(command, check=True)
         frozen_artifacts = json.loads((build / 'frozen-title-tools.json').read_text(encoding='utf-8'))
-    built = {p['target']: p for p in info['programs']}
     images = []
     executable_paths = []
     payload = {}

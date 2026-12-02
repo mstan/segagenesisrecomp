@@ -25,6 +25,8 @@ import subprocess
 import sys
 import zipfile
 
+from release.source_identity import verify_binary_quality
+
 # Forbidden in a release zip. NOTE: ".md" is intentionally NOT here — README.md
 # is markdown. Genesis ROMs in this project are *.bin, covered below.
 FORBIDDEN = [
@@ -75,6 +77,11 @@ def main():
         '-P', str(gate)])
     if result.returncode:
         fail('Refusing to package: build the release profile first')
+    if args.kind == 'game':
+        try:
+            verify_binary_quality(Path(args.exe))
+        except (ValueError, OSError) as error:
+            fail(str(error))
 
     allow = [args.exe, args.license, args.notices, args.readme] + list(args.extra)
     permission_path = os.path.join(os.path.dirname(os.path.abspath(args.license)), "PERMISSIONS.md")
