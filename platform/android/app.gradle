@@ -42,7 +42,10 @@ tasks.register('stagePublicAssets', Sync) {
     into payload
     from(new File(ui,'assets/common/fonts')) { into 'payload/assets/fonts' }
     from(new File(ui,'assets/common/img')) { into 'payload/assets/img' }
-    from(new File(ui,'assets/consoles/genesis/img')) { into 'payload/assets/img' }
+    from(new File(ui,'assets/consoles/genesis/img')) {
+        into 'payload/assets/img'
+        exclude 'boxart_sonic1.tga' // The declared game cover is staged below.
+    }
     from(new File(g.gameRoot,g.boxart)) { into 'payload/assets/img' }
     from(new File(engine,'LICENSE.md')) { into 'payload/notices'; rename { 'GENESIS-LICENSE.md' } }
     from(new File(engine,'THIRD-PARTY-LICENSES.md')) { into 'payload/notices' }
