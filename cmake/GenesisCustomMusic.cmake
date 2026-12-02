@@ -5,10 +5,10 @@ include_guard(GLOBAL)
 set(GENESIS_GME_SOURCE_DIR "" CACHE PATH
     "Explicit qualification override for the pinned Game_Music_Emu source")
 
-# Set to the owned fork's actual default-branch commit after its source fix
-# lands. A feature-branch commit must never become a consumer dependency.
+# Keep the source pin on the owned fork's default-branch lineage.
+# A feature-branch commit must never become a consumer dependency.
 function(_genesis_custom_music_library)
-    set(_GENESIS_GME_REVISION "")
+    set(_GENESIS_GME_REVISION "8179691b79757bf48cfad99c31b7d8ce9d3a4071")
     if(GENESIS_GME_SOURCE_DIR AND NOT GENESIS_BUILD_PROFILE STREQUAL "quick")
         message(FATAL_ERROR
             "GENESIS_GME_SOURCE_DIR is quick-profile qualification only; releases require the committed default-branch source pin")
