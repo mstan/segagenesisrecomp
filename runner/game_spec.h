@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "game_video.h"
+#include "game_frame_data.h"
 struct RecompLauncherCModProvider;
 
 /*
@@ -260,6 +261,13 @@ typedef struct GameSpec {
      * when the per-game struct shape changes so consumers can detect
      * stale captures. */
     uint16_t    frame_record_version;
+
+    /* Optional title-owned schema for decoded frame-history views. Names and
+     * scalar offsets describe fill_frame_record's native layout. Raw bytes
+     * remain available for titles without a schema. */
+    const char *frame_data_namespace;
+    const GameFrameField *frame_data_fields;
+    size_t num_frame_data_fields;
 
     /* ---- Debug-server commands ---- */
     /* Per-game TCP commands. The runner first checks built-in

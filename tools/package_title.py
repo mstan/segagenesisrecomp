@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""Package a release-profile title from title.json and its pinned source build.
+
+Windows ZIPs and Linux tarballs/AppImages use the same explicit title resource
+list, launcher assets and dependency closure. This command never publishes a
+release. Run substantial packaging through the build host's normal job queue.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import uuid
+import zipfile
+
+from title_resources import digest, safe_name, is_link, resources, resource_path
+from freeze_title_tools import selected_tools
+from check_embedded_data import ReleaseImageCheck
+from release.source_identity import (assert_clean, default_lineage, git, read_build_info,
+                                     verify_binary_quality, verify_binary_stamps, verify_sources)
+
+ENGINE = Path(__file__).resolve().parents[1]
+
+
+
+
+
+
+
+
+
+
+
+
+def cmake_cache(build: Path) -> dict[str, str]:
+    values = {}
+    for line in (build / 'CMakeCache.txt').read_text(encoding='utf-8', errors='replace').splitlines():
+        found = re.match(r'([^/#][^:]*):[^=]*=(.*)', line)
+        if found:
+            values[found[1]] = found[2]
+    return values
+
+
+def pe_machine(path: Path) -> int:
+    with path.open('rb') as stream:
+        header = stream.read(64)
+        if header[:2] != b'MZ' or len(header) < 64:
+            raise ValueError(f'Invalid PE runtime image: {path.name}')
+        offset = struct.unpack_from('<I', header, 0x3C)[0]
+        stream.seek(offset)
+        pe = stream.read(6)
+    if pe[:4] != b'PE\0\0':
+        raise ValueError(f'Invalid PE runtime image: {path.name}')
+    return struct.unpack_from('<H', pe, 4)[0]
+
+
+def windows_closure(stage: Path, cache: dict, runtime_dirs: list[Path]) -> None:
+    objdump = cache.get('CMAKE_OBJDUMP')
+    if not objdump or objdump.endswith('-NOTFOUND'):
+        objdump = shutil.which('x86_64-w64-mingw32-objdump') or shutil.which('objdump')
+    if not objdump:
+        raise ValueError('The Windows runtime closure requires MinGW objdump')
+    compiler = cache.get('CMAKE_C_COMPILER')
+    if compiler:
+        runtime_dirs.append(Path(compiler).parent)
+    queue = sorted(p for p in stage.rglob('*') if p.suffix.lower() in ('.exe', '.dll'))
+    expected = pe_machine(next(p for p in queue if p.suffix.lower() == '.exe'))
+    if expected not in (0x8664, 0xAA64):
+        raise ValueError('Windows release target must be a supported 64-bit native image')
+    visited = set()
+    while queue:
+        path = queue.pop(0)
+        if path in visited:
+            continue
+        visited.add(path)
+        if pe_machine(path) != expected:
+            raise ValueError(f'Runtime architecture mismatch: {path.name}')
+        command = ['cmake', '-DGENESIS_RUNTIME_EXE=' + str(path),
+                   '-DGENESIS_RUNTIME_OBJDUMP=' + objdump,
+                   '-DGENESIS_RUNTIME_SEARCH_DIRS=' + ';'.join(str(p) for p in runtime_dirs)]
+        if path.suffix.lower() == '.dll':
+            command.append('-DGENESIS_RUNTIME_LIBRARY=' + str(path))
+        command += ['-P', str(ENGINE / 'cmake/GenesisStageRuntime.cmake')]
+        subprocess.run(command, check=True)
+        queue += [p for p in stage.rglob('*.dll') if p not in visited and p not in queue]
+    for path in stage.rglob('*'):
+        if path.suffix.lower() in ('.exe', '.dll') and pe_machine(path) != expected:
+            raise ValueError(f'Runtime architecture mismatch: {path.name}')
+
+
+def linux_closure(stage: Path, runtime_dirs: list[Path], owned_libraries: dict[str, str]) -> list[Path]:
+    if sys.platform != 'linux':
+        raise ValueError('Package Linux releases on the Linux build host')
+    system = re.compile(r'^(?:linux-vdso|ld-linux|lib(?:c|m|dl|pthread|rt|resolv|util)\.so)')
+    added = {}
+    env = os.environ.copy()
+    env['LD_LIBRARY_PATH'] = ':'.join(str(p) for p in [stage, stage / 'lib', *runtime_dirs])
+    seeds = []
+    for path in stage.rglob('*'):
+        if path.is_file():
+            with path.open('rb') as stream:
+                if stream.read(4) == b'\x7fELF':
+                    seeds.append(path)
+    for seed in seeds:
+        output = subprocess.run(['ldd', str(seed)], capture_output=True, text=True, env=env)
+        if output.returncode:
+            if 'not a dynamic executable' in output.stderr + output.stdout:
+                continue
+            raise ValueError(f'Cannot resolve Linux runtime dependencies of {seed.name}')
+        for line in output.stdout.splitlines():
+            if 'not found' in line:
+                raise ValueError(f'Unresolved Linux dependency: {line.strip()}')
+            found = re.match(r'\s*(\S+)\s+=>\s+(/\S+)\s+\(', line)
+            if not found or system.match(found[1]):
+                continue
+            source = Path(found[2]).resolve()
+            if found[1] in owned_libraries and digest(source) != owned_libraries[found[1]]:
+                raise ValueError(f'Linked library differs from the verified source build: {found[1]}')
+            target = stage / 'lib' / found[1]
+            target.parent.mkdir(exist_ok=True)
+            if target.exists() and digest(target) != digest(source):
+                raise ValueError(f'Conflicting Linux dependency: {found[1]}')
+            if source != target.resolve():
+                shutil.copy2(source, target)
+            added.setdefault(found[1], source)
+    stage_linux_notices(stage, [source for name, source in added.items() if name not in owned_libraries])
+    return list(added.values())
+
+
+def custom_music_resources(programs: list[dict], built: dict, roots: dict,
+                           cache: dict, platform: str) -> tuple[list[tuple[Path, str]], dict]:
+    """Use only the pinned source and matching generated GME build products."""
+    selected = [p for p in programs if p.get('custom_music')]
+    if not selected:
+        return [], {}
+    config = (roots['engine'] / 'cmake/GenesisCustomMusic.cmake').read_text(encoding='utf-8')
+    pin = re.search(r'set\(_GENESIS_GME_REVISION\s+"([0-9a-f]{40})"\)', config)
+    if not pin or cache.get('GENESIS_GME_SOURCE_DIR'):
+        raise ValueError('Custom music releases require the committed default-branch GME source pin')
+    if not cache.get('libgme_SOURCE_DIR') or not cache.get('libgme_BINARY_DIR'):
+        raise ValueError('Missing configured GME source/build identity; reconfigure and rebuild')
+    source = Path(cache['libgme_SOURCE_DIR']).resolve(strict=True)
+    binary = Path(cache['libgme_BINARY_DIR']).resolve(strict=True)
+    if not binary.is_relative_to(roots['build']):
+        raise ValueError('GME binary directory is outside this title build')
+    assert_clean(source, pin[1])
+    if git(source, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
+        raise ValueError('GME release source contains uncommitted or ignored build inputs')
+    identity = default_lineage(source, pin[1])
+    if identity['repository'] != 'mstan/game-music-emu':
+        raise ValueError('GME release source must use the engine-owned dependency origin')
+    declarations = [('gme', 'gme'), ('cmake', 'cmake')]
+    declarations += [(name, name) for name in (
+        'CMakeLists.txt', 'license.txt', 'license.gpl2.txt', 'readme.txt', 'gme.txt')]
+    expected = [(path, name) for relative, destination in declarations
+                for path, name in resources(source / relative, destination)]
+    name = 'libgme.dll' if platform == 'windows' else 'libgme.so.0'
+    original = (binary / 'gme' / name).resolve(strict=True)
+    if not original.is_relative_to(binary):
+        raise ValueError('GME library is outside its configured build directory')
+    library_sha = digest(original)
+    payload = []
+    for program in selected:
+        directory = Path(built[program['target']]['executable']).parent
+        library = directory / name
+        if not directory.resolve().is_relative_to(roots['build']) or is_link(library):
+            raise ValueError('GME release library must be a regular file in this title build')
+        if digest(library) != library_sha:
+            raise ValueError('Staged GME library differs from its configured source build; rebuild')
+        payload.append((library, name))
+        generated = directory / 'docs/libgme-source'
+        for path, relative in expected:
+            copy = generated / relative
+            if is_link(copy) or digest(copy) != digest(path):
+                raise ValueError('Generated GME source does not match its pinned commit; rebuild')
+            payload.append((copy, 'docs/libgme-source/' + relative))
+    identity['library'] = name
+    identity['sha256'] = library_sha
+    return payload, identity
+
+
+def stage_linux_notices(stage: Path, libraries: list[Path]) -> None:
+    if not libraries:
+        return
+    dest = stage / 'licenses/linux'
+    dest.mkdir(parents=True)
+    packages = set()
+    if shutil.which('dpkg-query'):
+        for library in libraries:
+            lines = subprocess.check_output(['dpkg-query', '-S', '*/' + library.name], text=True).splitlines()
+            packages.add(lines[0].rsplit(': ', 1)[0])
+        versions = []
+        for package in sorted(packages):
+            name = package.split(':')[0]
+            shutil.copy2(Path('/usr/share/doc') / name / 'copyright', dest / (name + '.copyright'))
+            versions.append(subprocess.check_output(['dpkg-query', '-W',
+                '-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n', package], text=True).strip())
+        shutil.copytree('/usr/share/common-licenses', dest / 'common-licenses')
+        (dest / 'packages.tsv').write_text('binary\tversion\tsource\tsource_version\n' + '\n'.join(versions) + '\n')
+        (dest / 'README.txt').write_text('Unmodified distribution libraries. Obtain corresponding sources with '
+            'apt-get source SOURCE=SOURCE_VERSION using packages.tsv and the build distribution source repositories.\n')
+    elif shutil.which('pacman'):
+        for library in libraries:
+            packages.add(subprocess.check_output(['pacman', '-Qqo', str(library)], text=True).strip())
+        for package in sorted(packages):
+            notice = Path('/usr/share/licenses') / package
+            if notice.is_dir():
+                shutil.copytree(notice, dest / package)
+            info = subprocess.check_output(['pacman', '-Qi', package], text=True)
+            (dest / (package + '.txt')).write_text(info)
+        shutil.copytree('/usr/share/licenses/common', dest / 'common-licenses')
+    else:
+        raise ValueError('Cannot attribute bundled Linux libraries; use a supported distribution build host')
+
+
+def write_archive(stage: Path, output: Path, kind: str) -> None:
+    files = sorted(p for p in stage.rglob('*') if p.is_file())
+    if any(is_link(p) for p in stage.rglob('*')):
+        raise ValueError('Package stage contains a link or reparse point')
+    expected = {safe_name(p.relative_to(stage).as_posix()): digest(p) for p in files}
+    if kind == 'zip':
+        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            for path in files:
+                archive.write(path, path.relative_to(stage).as_posix())
+        with zipfile.ZipFile(output) as archive:
+            actual = {entry.filename: hashlib.sha256(archive.read(entry)).hexdigest() for entry in archive.infolist()}
+    else:
+        with tarfile.open(output, 'w:gz', compresslevel=9) as archive:
+            for path in files:
+                info = archive.gettarinfo(str(path), path.relative_to(stage).as_posix())
+                info.uid = info.gid = 0
+                info.uname = info.gname = ''
+                with path.open('rb') as stream:
+                    archive.addfile(info, stream)
+        with tarfile.open(output, 'r:gz') as archive:
+            actual = {entry.name: hashlib.sha256(archive.extractfile(entry).read()).hexdigest() for entry in archive if entry.isfile()}
+    if actual != expected:
+        raise ValueError('Archive content does not match the checked release stage')
+
+
+def appimage(stage: Path, work: Path, output: Path, program: dict, roots: dict) -> None:
+    appdir = work / 'AppDir'
+    bindir = appdir / 'usr/bin'
+    bindir.mkdir(parents=True)
+    for path in stage.iterdir():
+        dest = appdir / 'usr/lib' if path.name == 'lib' else bindir / path.name
+        if path.is_dir():
+            shutil.copytree(path, dest)
+        else:
+            shutil.copy2(path, dest)
+    target = program['target']
+    slug = re.sub(r'[^a-z0-9-]', '-', target.lower())
+    icon = resource_path(program.get('icon', program['cover']), roots, '')
+    from PIL import Image
+    with Image.open(icon) as source:
+        source.convert('RGBA').save(appdir / (slug + '.png'))
+    (appdir / (slug + '.desktop')).write_text('[Desktop Entry]\nType=Application\nName=' + program['name'] +
+        '\nExec=AppRun\nIcon=' + slug + '\nCategories=Game;\nTerminal=false\n', encoding='utf-8')
+    (appdir / 'AppRun').write_text('#!/bin/sh\nset -eu\nHERE="$(dirname "$(readlink -f "$0")")"\n'
+        'export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+        'export SDL_JOYSTICK_HIDAPI_STEAM=1\nexport SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1\n'
+        'cd "$(dirname "${APPIMAGE:-$0}")"\nexec "$HERE/usr/bin/' + target + '" "$@"\n', encoding='utf-8')
+    (appdir / 'AppRun').chmod(0o755)
+    subprocess.run(['bash', '-c', 'set -eu; source "$1"; genesis_appimagetool "$2"; genesis_package_appimage "$3" "$4"',
+        '--', str(ENGINE / 'tools/release/appimage.sh'), str(roots['build']), str(appdir), str(output)], check=True)
+    output.chmod(0o755)
+    verify = work / 'appimage-verify'
+    verify.mkdir()
+    subprocess.run([str(output.resolve()), '--appimage-extract'], cwd=verify,
+                   stdout=subprocess.DEVNULL, check=True)
+    for original in bindir.rglob('*'):
+        if original.is_file():
+            restored = verify / 'squashfs-root' / original.relative_to(appdir)
+            if not restored.is_file() or digest(restored) != digest(original):
+                raise ValueError(f'AppImage content mismatch: {original.name}')
+
+
+def cleanup_owned(work: Path) -> None:
+    # Delete known, freshly created leaves and then empty directories; no
+    # recursive deletion, reparse traversal, attribute clearing or shell fallback.
+    if not re.fullmatch(r'[0-9a-f]{32}', work.name) or work.parent.name != 'package-work':
+        raise ValueError('Refusing cleanup outside the owned package work directory')
+    for directory, folders, files in os.walk(work, followlinks=False):
+        for name in folders + files:
+            path = Path(directory) / name
+            if name == '.git' or (os.name == 'nt' and is_link(path)):
+                raise ValueError('Unexpected repository or reparse point in owned package work; retained ' + str(work))
+    for directory, folders, files in os.walk(work, topdown=False, followlinks=False):
+        for name in files:
+            (Path(directory) / name).unlink()
+        for name in folders:
+            path = Path(directory) / name
+            if path.is_symlink():
+                path.unlink()
+            else:
+                path.rmdir()
+    work.rmdir()
+
+
+def common_notices(stage: Path, roots: dict) -> None:
+    dest = stage / 'licenses'
+    dest.mkdir(exist_ok=True)
+    engine = roots['engine']
+    for name, relative in {
+        'ymfm': 'runner/external/ymfm/LICENSE',
+        'superzazu-z80': 'runner/external/superzazu/LICENSE',
+        'clowncommon': 'runner/external/clowncommon/LICENCE.txt',
+        'minicoro': 'runner/external/minicoro/LICENSE',
+        'SDL2': 'runner/external/SDL2/SDL2-2.28.5/COPYING.txt',
+        'recomp-net': 'external/recomp-net/LICENSE',
+        'rbengine': 'external/rbengine/LICENSE',
+        'm68k-recomp-core': 'external/m68k-recomp-core/LICENSE',
+        'z80-recomp-core': 'external/z80-recomp-core/LICENSE',
+        'zlib': 'external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE',
+        'SIL-Open-Font-License-1.1': 'tools/release/licenses/OFL-1.1.txt',
+        'CC-BY-SA-4.0': 'tools/release/licenses/CC-BY-SA-4.0.txt',
+    }.items():
+        shutil.copy2(engine / relative, dest / (name + '.txt'))
+    ui = roots['ui']
+    for name in ('stb_image', 'stb_image_write', 'stb_truetype'):
+        text = (ui / f'src/third_party/{name}.h').read_text(encoding='utf-8')
+        start = text.rindex('/*', 0, text.rindex('ALTERNATIVE A - MIT License'))
+        (dest / (name + '.txt')).write_text(text[start:], encoding='utf-8')
+    text = (ui / 'src/third_party/tinyfiledialogs.c').read_text(encoding='utf-8')
+    (dest / 'tinyfiledialogs.txt').write_text(text[:text.index('*/') + 2], encoding='utf-8')
+    text = (engine / 'runner/external/minicoro/minicoro.h').read_text(encoding='utf-8')
+    start = text.index('Copyright (C) 2004-2016 Mike Pall')
+    (dest / 'LuaCoco.txt').write_text(text[start:text.index('*/', start)], encoding='utf-8')
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--title', type=Path, required=True)
+    parser.add_argument('--build-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--platform', choices=('windows', 'linux'), required=True)
+    parser.add_argument('--format', choices=('zip', 'tar', 'appimage'))
+    parser.add_argument('--program', action='append', default=[])
+    parser.add_argument('--runtime-dir', action='append', type=Path, default=[])
+    parser.add_argument('--configuration', default='Release')
+    parser.add_argument('--tools-python', help='Build-host Python containing the engine release requirements')
+    parser.add_argument('--replace', action='store_true')
+    args = parser.parse_args()
+    build, output, manifest = args.build_dir.resolve(), args.output.resolve(), args.title.resolve()
+    if output.exists() and not args.replace:
+        raise ValueError('Output already exists; use --replace to replace it after successful verification')
+    subprocess.run(['cmake', '-DGENESIS_RELEASE_BUILD_DIR=' + str(build), '-P',
+                    str(ENGINE / 'cmake/GenesisRequireRelease.cmake')], check=True)
+    info = read_build_info(build, args.configuration)
+    if Path(info['title_manifest']).resolve() != manifest:
+        raise ValueError('The build belongs to a different title manifest')
+    if info['system'] != ('Windows' if args.platform == 'windows' else 'Linux'):
+        raise ValueError('Package platform does not match the configured build')
+    if info['configuration'] != 'Release' or info['profile'] != 'release':
+        raise ValueError('Only an optimized Release configuration may be packaged')
+    title = json.loads(manifest.read_text(encoding='utf-8'))
+    if title.get('format') != 1:
+        raise ValueError('Unsupported title manifest format')
+    available = {p['target']: p for p in title['programs']}
+    selected = args.program or list(available)
+    if len(set(selected)) != len(selected) or any(p not in available for p in selected):
+        raise ValueError('Unknown or repeated program selection')
+    programs = [available[p] for p in selected]
+    kind = args.format or ('zip' if args.platform == 'windows' else 'appimage')
+    if args.platform == 'windows' and kind != 'zip' or kind == 'appimage' and len(programs) != 1:
+        raise ValueError('Windows uses ZIP; an AppImage contains exactly one selected program')
+    public = verify_sources(info)
+    roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
+    roots['build'] = build
+    cache = cmake_cache(build)
+    suffix = '.exe' if args.platform == 'windows' else ''
+    built = {p['target']: p for p in info['programs']}
+    for program in programs:
+        verify_binary_quality(Path(built[program['target']]['executable']))
+    frozen_artifacts = []
+    if selected_tools(title, selected):
+        command = [args.tools_python or sys.executable, '-B', str(ENGINE / 'tools/freeze_title_tools.py'),
+                   '--title', str(manifest), '--build-dir', str(build), '--engine-root', str(roots['engine'])]
+        for program in selected:
+            command += ['--program', program]
+        subprocess.run(command, check=True)
+        frozen_artifacts = json.loads((build / 'frozen-title-tools.json').read_text(encoding='utf-8'))
+    images = []
+    executable_paths = []
+    payload = {}
+    version_templates = set()
+
+    def add(source: Path, destination: str, extensions=None, *, substitute_version=False, exclude=()):
+        if substitute_version and not source.is_file():
+            raise ValueError('Version substitution requires a declared text file')
+        for path, name in resources(source, destination, tracked=not source.resolve().is_relative_to(build), extensions=extensions):
+            if path.name.casefold() in exclude:
+                continue
+            old = next((n for n in payload if n.casefold() == name.casefold()), None)
+            if old is not None and (digest(payload[old]) != digest(path)
+                                    or (old in version_templates) != substitute_version):
+                raise ValueError(f'Conflicting release resource: {name}')
+            payload[name] = path
+            if substitute_version:
+                version_templates.add(name)
+
+    for program in programs:
+        record = built[program['target']]
+        executable = Path(record['executable'])
+        verify_binary_stamps(executable, info)
+        add(executable, executable.name)
+        executable_paths.append(executable)
+        images.append((Path(record['rom']), Path(record['code_map'])))
+        cover = resource_path(program['cover'], roots, suffix)
+        add(cover, 'assets/img/' + program.get('cover_name', cover.name))
+    for artifact in frozen_artifacts:
+        executable = Path(artifact['executable'])
+        if digest(executable) != artifact['sha256']:
+            raise ValueError('Frozen converter changed after its source build')
+        add(executable, executable.name)
+        for notice in artifact['licenses']:
+            add(Path(notice['source']), notice['destination'])
+    # Common source assets are an engine-owned explicit list, independent of any
+    # leftovers in a reused build/bin. Title resources extend this list.
+    # Each program's declared cover was added above. The shared UI's sample
+    # cover is not a title resource; a title may supply its own with that name.
+    excluded_covers = ('boxart_sonic1.tga',)
+    for relative, destination in [('assets/common/fonts', 'assets/fonts'), ('assets/common/img', 'assets/img'),
+        ('assets/consoles/genesis/img', 'assets/img'),
+        ('LICENSE', 'licenses/recomp-ui.txt'), ('src/third_party/imgui/LICENSE.txt', 'licenses/Dear-ImGui.txt')]:
+        add(roots['ui'] / relative, destination, exclude=excluded_covers)
+    for relative in ('docs/PLAYER_FEEDBACK.md', 'tools/replay_diagnostic.py'):
+        add(roots['engine'] / relative, relative)
+    license = roots['source'] / 'LICENSE.md'
+    if not license.is_file():
+        license = roots['engine'] / 'LICENSE.md'
+    license_text = license.read_text(encoding='utf-8').upper()
+    if 'POLYFORM NONCOMMERCIAL' not in license_text or 'AFFERO GENERAL PUBLIC LICENSE' in license_text:
+        raise ValueError('Game package license must be the native release license')
+    add(license, 'LICENSE')
+    add(roots['engine'] / 'THIRD-PARTY-LICENSES.md', 'THIRD-PARTY-LICENSES.md')
+    permissions = roots['source'] / 'PERMISSIONS.md'
+    if not permissions.is_file():
+        permissions = roots['engine'] / 'PERMISSIONS.md'
+    if permissions.is_file():
+        add(permissions, 'PERMISSIONS.md')
+    distribution = title.get('distribution', {})
+    specs = list(distribution.get('resources', []))
+    specs += distribution.get(args.platform, {}).get('resources', [])
+    for program in programs:
+        specs += program.get('resources', [])
+    for spec in specs:
+        if spec.get('programs') and not set(spec['programs']).intersection(selected):
+            continue
+        source = resource_path(spec['source'], roots, suffix)
+        add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'),
+            substitute_version=spec.get('substitute_version', False))
+    music_payload, music_identity = custom_music_resources(programs, built, roots, cache, args.platform)
+    for source, destination in music_payload:
+        add(source, destination)
+    if music_identity:
+        public['custom_music'] = music_identity
+    if any(name.casefold() == 'source.json' for name in payload):
+        raise ValueError('SOURCE.json is generated from the checked build, not a title resource')
+    work = build / 'package-work' / uuid.uuid4().hex
+    stage = work / 'stage'
+    stage.mkdir(parents=True)
+    pending = None
+    try:
+        for name, source in payload.items():
+            destination = stage / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if name in version_templates:
+                text = source.read_text(encoding='utf-8').replace('@VERSION@', info['version'])
+                destination.write_text(text, encoding='utf-8')
+            else:
+                shutil.copy2(source, destination)
+        common_notices(stage, roots)
+        if 'README.txt' not in payload:
+            names = ', '.join(p['name'] for p in programs)
+            launch = executable_paths[0].name if args.platform == 'windows' else (
+                output.name if kind == 'appimage' else './run.sh')
+            readme = names + '\n\nOpen ' + launch
+            readme += ' and select your original game image. Use the launcher Mods page for optional features.\n'
+            (stage / 'README.txt').write_text(readme, encoding='utf-8')
+        runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
+        if args.platform == 'windows':
+            windows_closure(stage, cache, runtime_dirs)
+        else:
+            owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
+            linux_closure(stage, runtime_dirs, owned_libraries)
+            if kind != 'appimage':
+                for index, program in enumerate(programs):
+                    name = 'run.sh' if index == 0 else 'run-' + program['target'] + '.sh'
+                    wrapper = stage / name
+                    wrapper.write_text('#!/bin/sh\nset -eu\nHERE="$(dirname "$(readlink -f "$0")")"\n'
+                        'export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                        'exec "$HERE/' + program['target'] + '" "$@"\n', encoding='utf-8')
+                    wrapper.chmod(0o755)
+        private_paths = [build, build.parent, roots['source'], roots['engine'], roots['ui'], Path.home()]
+        private_paths += [image.resolve() for image, _ in images]
+        private_paths += [image.parent for image, _ in images]
+        check = ReleaseImageCheck(images, private_paths)
+        report = []
+        for path in sorted(p for p in stage.rglob('*') if p.is_file()):
+            safe_name(path.relative_to(stage).as_posix())
+            report.append(check.scan(path, compiled=path.parent == stage and path.name in {p.name for p in executable_paths}))
+        reports = build / 'package-reports'
+        reports.mkdir(exist_ok=True)
+        (reports / (output.name + '.audit.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        if not all(row['passed'] for row in report):
+            failed = ', '.join(row['file'] for row in report if not row['passed'])
+            raise ValueError('Release contains cartridge assets/data or private build paths: ' + failed)
+        public['format'] = 1
+        public['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
+        public['version'] = info['version']
+        public['profile'] = 'release'
+        public['inputs'] = [{'sha256': digest(image)} for image, _ in images]
+        public['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
+        (stage / 'SOURCE.json').write_text(json.dumps(public, indent=2) + '\n', encoding='utf-8')
+        output.parent.mkdir(parents=True, exist_ok=True)
+        pending = output.with_name(output.name + '.pending-' + uuid.uuid4().hex)
+        if kind == 'appimage':
+            appimage(stage, work, pending, programs[0], roots)
+        else:
+            write_archive(stage, pending, kind)
+        archive_sha = digest(pending)
+        os.replace(pending, output)
+        (reports / (output.name + '.sha256')).write_text(archive_sha + '  ' + output.name + '\n', encoding='ascii')
+        print('Built ' + str(output) + '\nSHA256 ' + archive_sha)
+    finally:
+        if pending and pending.exists():
+            pending.unlink()
+        try:
+            cleanup_owned(work)
+        except (OSError, ValueError) as error:
+            print('Package scratch retained: ' + str(work) + ': ' + str(error), file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        print('ERROR: ' + str(error), file=sys.stderr)
+        sys.exit(1)

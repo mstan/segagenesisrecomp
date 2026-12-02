@@ -215,9 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # Harvest per-game function names from the spec files we know about.
-    spec_paths = [
-        submodule_root / "sonicthehedgehog"  / "sonic1_spec.c",
-    ]
+    spec_paths = []  # Title adapters are owned by their respective repositories.
     per_game_funcs = harvest_func_names(spec_paths)
 
     # Walk the shared runner directory.

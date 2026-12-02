@@ -101,12 +101,36 @@ def assemble_legacy(source, assembler, p2bin, out, profile, wrapper, lock):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(path.read_bytes())
     for table in profile['asset_tables']:
-        labels = [table['prefix'] + f"{index:02X}"
-                  for index in range(table['first'], table['first'] + table['count'])]
+        labels = table.get('labels')
+        if labels is None:
+            labels = [table['prefix'] + f"{index:02X}"
+                      for index in range(table['first'], table['first'] + table['count'])]
         text = table['label'] + ':\n' + ''.join(f'{label}: dc.l 0\n' for label in labels)
         if table.get('end'):
             text += table['end'] + ':\n'
         write(inputs / table['file'], text)
+    for edit in profile.get('source_edits', []):
+        target = inputs / edit['file']
+        if not target.resolve().is_relative_to(inputs.resolve()):
+            raise ValueError('Software transformation escapes its isolated inputs')
+        text = target.read_text(encoding='utf-8')
+        for key, value in edit.get('assignments', {}).items():
+            text, count = re.subn(r'(?m)^(' + re.escape(key) + r'\s*=\s*)\$?[0-9A-Fa-f]+',
+                                 lambda match: match[1] + str(value), text)
+            if count != 1:
+                raise ValueError('Pinned software setting does not match: ' + key)
+        for replacement in edit.get('replacements', []):
+            old, new = replacement['old'], replacement['new']
+            if text.count(old) != replacement.get('count', 1):
+                raise ValueError('Pinned software transformation does not match: ' + edit['file'])
+            text = text.replace(old, new)
+        text += edit.get('append', '')
+        write(target, text)
+    for relative, text in profile.get('software_tables', {}).items():
+        target = inputs / relative
+        if not target.resolve().is_relative_to(inputs.resolve()):
+            raise ValueError('Software table escapes its isolated inputs')
+        write(target, text)
     load = profile['load_address']
     raw = assemble_image(assembler, p2bin, out, inputs, wrapper, 'driver-image.bin')
     payload = raw[load:]

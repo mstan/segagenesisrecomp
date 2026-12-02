@@ -268,15 +268,17 @@ constant static-screen hash. Fresh controls built from the candidate's exact
 parent revision matched the candidate, so those obsolete baselines were not
 used as evidence of a renderer regression.
 
-Puyo Puyo is excluded: neither the authenticated repository inventory nor
-public-remote search found a title repository. Its engine-local bring-up is
-not a reproducible public regression target.
+Puyo Puyo was excluded from this historical measurement set because it
+had no title repository at that time. Its source and supported inputs now
+belong to [PuyoPuyoRecomp](https://github.com/mstan/PuyoPuyoRecomp); the results
+above do not qualify the current Puyo title.
 
-For the pattern-cache gate, `zone_smoke.py --benchmark --max-frames N` ran
-these routes through the finite uncapped path. Version 2 of the smoke snapshot
-also records and compares interpreter call/miss totals and any strict JSR-stack
-mismatch lines. All seven native/widescreen comparisons matched diagnostics
-and reported no stack mismatches.
+The historical pattern-cache measurements used finite uncapped workloads.
+Snapshot format version 2 included interpreter call/miss totals and strict
+JSR-stack mismatch lines. The seven native/widescreen comparisons matched
+diagnostics and reported no stack mismatches. The former per-zone comparison
+helper has been retired. Current build commands are in
+[BUILDING.md](BUILDING.md).
 
 ### Benchmark end-state fingerprints
 

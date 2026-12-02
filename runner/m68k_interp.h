@@ -84,7 +84,7 @@ M68kiStatus m68k_interp_run_handler(uint32_t entry_pc);
 /* --- Executed-PC coverage -------------------------------------------------
  * Always-on: every instruction the interpreter retires is recorded, from
  * process start. Replaces the coverage the deleted clown68000 oracle gave.
- * With GENESIS_FORCE_INTERP=1 the interpreter drives the whole program, so the
+ * In the named LLE build the interpreter drives the whole program, so the
  * dump is a complete executed-PC set for the run; otherwise it covers the
  * Tier-3 floor capsules. Probes QUERY this — there is nothing to arm. */
 #include <stdio.h>

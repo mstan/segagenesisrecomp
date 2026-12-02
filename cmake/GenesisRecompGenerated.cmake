@@ -93,6 +93,7 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(_dispatch "${_gen}/${PREFIX}_dispatch.c")
     set(_layout   "${_gen}/${PREFIX}_layout.c")
     set(_cycles   "${_gen}/${PREFIX}_cycles.c")
+    set(_code_map "${_gen}/${PREFIX}_code.txt")
     set(_sources  ${_parts} "${_dispatch}" "${_layout}")
     set(_outputs  ${_sources} "${_header}" "${_cycles}")
     set(_audit    "${_gen}/${PREFIX}_dispatch_audit.log")
@@ -107,6 +108,7 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(_stage_dispatch   "${_stage}/${PREFIX}_dispatch.c")
     set(_stage_layout     "${_stage}/${PREFIX}_layout.c")
     set(_stage_cycles     "${_stage}/${PREFIX}_cycles.c")
+    set(_stage_code_map   "${_stage}/${PREFIX}_code.txt")
     set(_stage_audit      "${_stage}/${PREFIX}_dispatch_audit.log")
     set(_stage_unresolved "${_stage}/${PREFIX}.unresolved_jumptables.log")
     set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${PREFIX}_generation.stamp")
@@ -177,11 +179,11 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
             "${_stage_header}" ${_stage_parts}
             "${_stage_dispatch}" "${_stage_layout}"
             "${_stage_cycles}" "${_stage_audit}" "${_stage_unresolved}"
-            "${_audit}" "${_unresolved}"
+            "${_stage_code_map}" "${_code_map}" "${_audit}" "${_unresolved}"
         # Invalidate the old stamp and compiled outputs before doing any work.
         # A failed or interrupted generator therefore cannot authorize stale C.
         COMMAND "${CMAKE_COMMAND}" -E remove -f
-            "${_stamp}" ${_outputs} "${_audit}" "${_unresolved}"
+            "${_stamp}" ${_outputs} "${_code_map}" "${_audit}" "${_unresolved}"
         COMMAND "${CMAKE_COMMAND}" -E remove_directory "${_stage}"
         COMMAND "${CMAKE_COMMAND}"
             "-DREQUIRED_FILE=${_rom}"
@@ -193,6 +195,7 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
         # explicit rules below so Visual Studio orders them before compilation.
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_stage_audit}" "${_audit}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_stage_unresolved}" "${_unresolved}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_stage_code_map}" "${_code_map}"
         COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
         DEPENDS
             ${_genesis_recomp_dep}
@@ -252,6 +255,7 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     set(${OUT_VAR} ${_sources} PARENT_SCOPE)
     set(${OUT_VAR}_HEADER "${_header}" PARENT_SCOPE)
     set(${OUT_VAR}_CYCLES "${_cycles}" PARENT_SCOPE)
+    set(${OUT_VAR}_CODE_MAP "${_code_map}" PARENT_SCOPE)
     set(${OUT_VAR}_DIR "${_gen}" PARENT_SCOPE)
     set(${OUT_VAR}_ROM "${_rom}" PARENT_SCOPE)
     set(${OUT_VAR}_TARGET "genesisrecomp_generate_${PREFIX}" PARENT_SCOPE)
