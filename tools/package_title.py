@@ -391,13 +391,21 @@ def main() -> int:
     images = []
     executable_paths = []
     payload = {}
+    version_templates = set()
 
-    def add(source: Path, destination: str, extensions=None):
+    def add(source: Path, destination: str, extensions=None, *, substitute_version=False, exclude=()):
+        if substitute_version and not source.is_file():
+            raise ValueError('Version substitution requires a declared text file')
         for path, name in resources(source, destination, tracked=not source.resolve().is_relative_to(build), extensions=extensions):
+            if path.name.casefold() in exclude:
+                continue
             old = next((n for n in payload if n.casefold() == name.casefold()), None)
-            if old is not None and digest(payload[old]) != digest(path):
+            if old is not None and (digest(payload[old]) != digest(path)
+                                    or (old in version_templates) != substitute_version):
                 raise ValueError(f'Conflicting release resource: {name}')
             payload[name] = path
+            if substitute_version:
+                version_templates.add(name)
 
     for program in programs:
         record = built[program['target']]
@@ -417,9 +425,15 @@ def main() -> int:
             add(Path(notice['source']), notice['destination'])
     # Common source assets are an engine-owned explicit list, independent of any
     # leftovers in a reused build/bin. Title resources extend this list.
+    # Each program's declared cover was added above. The shared UI's sample
+    # cover is not a title resource; a title may supply its own with that name.
+    excluded_covers = ('boxart_sonic1.tga',)
     for relative, destination in [('assets/common/fonts', 'assets/fonts'), ('assets/common/img', 'assets/img'),
+        ('assets/consoles/genesis/img', 'assets/img'),
         ('LICENSE', 'licenses/recomp-ui.txt'), ('src/third_party/imgui/LICENSE.txt', 'licenses/Dear-ImGui.txt')]:
-        add(roots['ui'] / relative, destination)
+        add(roots['ui'] / relative, destination, exclude=excluded_covers)
+    for relative in ('docs/PLAYER_FEEDBACK.md', 'tools/replay_diagnostic.py'):
+        add(roots['engine'] / relative, relative)
     license = roots['source'] / 'LICENSE.md'
     if not license.is_file():
         license = roots['engine'] / 'LICENSE.md'
@@ -439,8 +453,11 @@ def main() -> int:
     for program in programs:
         specs += program.get('resources', [])
     for spec in specs:
+        if spec.get('programs') and not set(spec['programs']).intersection(selected):
+            continue
         source = resource_path(spec['source'], roots, suffix)
-        add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'))
+        add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'),
+            substitute_version=spec.get('substitute_version', False))
     music_payload, music_identity = custom_music_resources(programs, built, roots, cache, args.platform)
     for source, destination in music_payload:
         add(source, destination)
@@ -456,7 +473,11 @@ def main() -> int:
         for name, source in payload.items():
             destination = stage / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
+            if name in version_templates:
+                text = source.read_text(encoding='utf-8').replace('@VERSION@', info['version'])
+                destination.write_text(text, encoding='utf-8')
+            else:
+                shutil.copy2(source, destination)
         common_notices(stage, roots)
         if 'README.txt' not in payload:
             names = ', '.join(p['name'] for p in programs)

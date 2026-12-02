@@ -2,7 +2,9 @@
 
 > **Historical snapshot (July 2026).** This handoff preserves the investigation
 > state at that time; it is not the authoritative framework build or test guide.
-> Use the repository [README](../../README.md) and current `puyo/game.toml`.
+> Current source and supported inputs belong to
+> [PuyoPuyoRecomp](https://github.com/mstan/PuyoPuyoRecomp).
+> Paths and commands below describe the historical checkout.
 
 **Branch:** `feat/puyo-puyo-bringup`
 **Updated:** 2026-07-28

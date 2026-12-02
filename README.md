@@ -166,16 +166,16 @@ Defaults are 60 slots every 6 frames, about six seconds at 60 Hz.
 | `external/m68k-recomp-core/` | Shared 68000 decoder, validator, discovery, and code-emission profiles |
 | `external/z80-recomp-core/` | [Shared Z80 generated-code ABI and verified instruction semantics](https://github.com/mstan/z80-recomp-core) — pinned submodule shared with SMS/GG Recomp |
 | `runner/` | Clean-room runtime, debugger, audio, video, input, and netplay integration |
-| `tests/` | ROM-independent synthetic harnesses plus optional ROM-backed decoder fixtures |
-| `sonicthehedgehog/`, `puyo/`, `rka/` | Legacy game implementations awaiting separate ownership migrations; not a pattern for new work |
+| `tests/` | Synthetic framework fixtures and optional decoder tools with explicit inputs |
+| `components/sonic/` | Opt-in Sonic-family diagnostic frame format shared by title adapters |
 | `<game build>/generated/<prefix>/` | Ignored output regenerated from the ROM, config, and current recompiler |
 
 Game-specific adapters, ROM addresses/layouts, mods, campaign formats, assets,
 disassembly pins and game tests belong in the consuming game repository.
-Sonic 2 now owns these under `SonicTheHedgehog2Recomp/game/`, `tests/`, `tools/`
-and `docs/`; the Sonic 3 family owns them under `Sonic3AndKnucklesRecomp/game/`
-(`common/`, `sonic3/`, `sonic3k/`, `sandk/`, pinned `skdisasm/`), `tests/`,
-`tools/`, `ghidra/` and `docs/`. The shared engine provides reusable opt-in interfaces only.
+These live in the Sonic 1, Sonic 2, Sonic 3 family, Rocket Knight Adventures
+and Puyo Puyo title repositories. Each title declares its source files and
+resources in `title.json` and calls the engine's `genesisrecomp_add_title`
+function. The shared engine provides reusable opt-in interfaces.
 `genesisrecomp_add_generated_sources` accepts an absolute caller-owned game
 directory; legacy engine-relative paths remain supported for other consumers.
 
@@ -263,18 +263,21 @@ cmake --build build/tests --config Release
 ctest --test-dir build/tests -C Release --output-on-failure
 ```
 
-`l1_decoder_test` is built but not registered with CTest because it requires a
-user-supplied Sonic ROM. Its `--help` output documents the fixture and ROM
-arguments.
+`l1_decoder_test` is built but not registered with CTest. It accepts explicit
+instruction-fixture and image inputs; its default fixture is the handwritten
+three-instruction example under `tests/fixtures/neutral/`. Its `--help` output
+documents the arguments.
 
 ## Regenerating Output
 
+From the engine checkout root:
+
 ```bash
-cd sonicthehedgehog
-../recompiler/build/Release/GenesisRecomp.exe sonic.bin --game game.toml --output-dir generated
+recompiler/build/GenesisRecomp /path/to/original/game.bin --game /path/to/title/game/game.toml --output-dir build/generated
 ```
 
-The manual command writes ignored files under `generated/`. Normal game CMake
+On Windows the compiler has the `.exe` suffix. The manual command writes
+ignored files under `build/generated/`. Normal game CMake
 builds isolate them under that build tree's `generated/<prefix>/` directory
 and rebuild whenever the ROM, game config, discovery inputs, annotations,
 recompiler, or generation options change. Generated C is deliberately not
@@ -380,7 +383,8 @@ Game.exe rom.bin --input-script in.txt --capture-out frames --capture-size 1920x
 | `runner/include/genesis_runtime.h` | Shared interface: `M68KState`, `g_rte_pending`, `g_early_return`, bus access |
 | `<game build>/generated/<prefix>/*_partNN.c` | Ignored build output containing generated functions |
 | `<game build>/generated/<prefix>/*_dispatch.c` | Ignored build output containing the dispatch table |
-| `sonicthehedgehog/game.toml` | Sonic 1 configuration, evidence inputs, and optional transforms |
+| `<title>/game/game.toml` | Title-owned configuration, discovery inputs and optional transforms |
+| `<title>/title.json` | Programs, source files, opt-in components and distribution resources |
 
 ## License
 

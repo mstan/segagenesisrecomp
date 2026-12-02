@@ -1,8 +1,9 @@
 # Rocket Knight Adventures support handoff
 
 > **Historical snapshot (July 2026).** This handoff preserves an unfinished
-> investigation state. Use the repository [README](../../README.md), current
-> `rka/game.toml`, and open Beads issues for authoritative work status.
+> investigation state. Current source, configuration and usage belong to
+> [RocketKnightAdventuresRecomp](https://github.com/mstan/RocketKnightAdventuresRecomp).
+> Paths and commands below describe the historical checkout.
 
 ## Objective and acceptance gate
 

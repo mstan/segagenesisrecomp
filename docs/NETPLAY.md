@@ -109,8 +109,7 @@ Harnesses: `tools/rb_loopback.sh` (2-4 processes, exact ledger by pair and
 epoch, coordinated SIGUSR1 drain, dispatch-miss check), `tools/rb_sweep.sh`
 (14 cells + pre-flight), `tools/rb_lobby.sh` (N players, spectators, rounds,
 forced refusals, offline-after-room vs a fresh process),
-`tools/rb_probe.sh`, `tools/netplay_regression.py` (the netplay-off gate;
-Linux and Windows).
+`tools/rb_probe.sh`.
 
 ## Capability matrix
 
@@ -182,8 +181,9 @@ an `--overflow-huge` case with a negative control. Green on gcc 16 / clang 22.
 **C.** Sonic 2 master did not build on gcc (`0xCE0E+be16` lexes as one
 pp-number). Split; audit found no other instance.
 
-**D.** `tools/netplay_regression.py` runs on Linux (Ninja, symlinks, exe
-paths) and reports unavailable repos instead of failing or dropping them.
+**D.** The historical multi-title comparison driver reported unavailable
+repositories on Linux. That driver has been retired; current title builds
+use the shared manifest pipeline described in [BUILDING.md](BUILDING.md).
 
 **Carriers the probe found** (each MISSING from the snapshot, none WRONG):
 `g_split_sp_popped` -- a mutable generated global, refuting "the only
@@ -389,35 +389,17 @@ ROM) and were **not** gated. The text below is the investigation as it stood.
 - Widen `s2_options_netplay_allowed`.
 - Enable netplay in release builds.
 
-## Regression harness
+## Build and launch checks
 
-`tools/netplay_regression.py` builds all 7 targets against an engine checkout,
-runs headless workloads, and compares fingerprints:
-- `GENESISRECOMP_BENCHMARK` state and audio FNV
-- FBHASH on every frame, and MODEHASH
-- pre-resample mixer sha256
-- `dispatch_misses`
+Build an affected title through the engine's tracked command in
+[BUILDING.md](BUILDING.md), using its declared original image and committed
+dependencies. Start the resulting program through its launcher's Play button
+and review the changed behavior.
 
-```
-python tools/netplay_regression.py all --engine <baseline engine> --out <dir> --json base.json
-python tools/netplay_regression.py all --engine <candidate engine> --out <dir2> --json cand.json
-python tools/netplay_regression.py compare base.json cand.json
-```
-
-- **Environment:** the game repos sit side by side under `GENESIS_WORKSPACE`
-  (default `F:/Projects/segagenesisrecomp`). `GENESIS_CMAKE` and
-  `GENESIS_CMAKE_GENERATOR` override the VS2022 BuildTools default. Runs are
-  hermetic: `GENESIS_*` and `RNET_*` are stripped, and every run gets a fresh
-  run directory.
-- **Baseline:** deterministic run to run for all 7 targets across the three
-  scenarios (attract 18000 frames, save/load, scripted gameplay). A negative
-  control (`GENESIS_INTERLEAVE_IRQ=1`) is detected.
-- **Puyo:** its CMake has no engine-root override and omits `cosim_state.c`. The
-  harness configures it from a scratch copy with an `engine-local` link and adds
-  that file from the build configuration, identically for baseline and
-  candidate.
-- **ROMs:** they are not in any repo. Place them where each game's CMake expects
-  them. Sonic 2 expects `game/sonic2.bin`.
+The former seven-target comparison driver and its engine-local game-path
+tables have been retired. It also maintained a separate MSVC build pipeline
+and a Puyo-specific source adjustment. Title build and dependency changes now
+belong to the shared manifest pipeline.
 
 ## Risks and unknowns
 

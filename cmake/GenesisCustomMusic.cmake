@@ -58,7 +58,8 @@ function(_genesis_custom_music_library)
         FetchContent_MakeAvailable(genesis_gme)
         # FetchContent source overrides/caches must still be the exact
         # committed source, not an edited or exported qualification tree.
-        # These are local checks; no extra fetch occurs during configure.
+        # These identity checks are local. FetchContent above may fetch the
+        # pinned repository during configure.
         find_package(Git REQUIRED)
         execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.fsmonitor=false
             -C "${genesis_gme_SOURCE_DIR}" rev-parse HEAD

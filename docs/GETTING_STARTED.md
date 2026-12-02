@@ -37,12 +37,12 @@ The compiler is `build\recompiler\GenesisRecomp.exe`.
 
 Use your own unmodified cartridge dump. Check whether a port already exists
 before creating another. Keep game-specific configuration, source and assets
-in that game's repository, with the framework pinned as a submodule. The
-legacy game directories inside this framework are migration history rather
-than the layout to copy for new projects.
+in that game's repository, with the framework pinned as a submodule.
 
-Use a current small game project as a build-layout reference. Your new
-`game.toml` must describe your game's ROM identity, discovered routines,
+Declare the programs, sources and resources in `title.json`, then call the
+engine's `genesisrecomp_add_title` function from the title's CMake file. The
+[shared build guide](BUILDING.md) describes the tracked build command.
+Your new `game.toml` must describe your game's ROM identity, discovered routines,
 dispatch and bank/data behavior. A Sonic configuration does not automatically
 describe another 68000 game. The
 [disassembly guide](DISASSEMBLIES.md) explains how verified labels and

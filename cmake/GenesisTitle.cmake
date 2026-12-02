@@ -312,16 +312,27 @@ function(_genesis_title_program program)
     genesisrecomp_title_metadata(${target} ROM "${generated_ROM}"
         CODE_MAP "${generated_CODE_MAP}" MANIFEST "${_GT_MANIFEST}")
     recomp_target_launcher_ui(${target} CONSOLE genesis BOXART "${cover}" BOXART_NAME "${cover_name}")
+    # A title supplies its own cover; the shared console's sample cover is
+    # not a runtime resource unless it is the title's declared destination.
+    if(NOT cover_name STREQUAL "boxart_sonic1.tga")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E rm -f
+                "$<TARGET_FILE_DIR:${target}>/assets/img/boxart_sonic1.tga"
+            VERBATIM)
+    endif()
     if(MINGW)
         genesisrecomp_windows_runtime(${target})
     endif()
     _genesis_title_get(netplay "${program}" OFF netplay)
-    if(netplay)
+    _genesis_title_get(netplay_android "${program}" OFF netplay_android)
+    if(netplay AND (NOT ANDROID OR netplay_android))
         if(NOT DEFINED CACHE{GENESISRECOMP_NETPLAY})
             set(GENESISRECOMP_NETPLAY ON CACHE BOOL "Build supported title netplay")
         endif()
         include("${RECOMP_ROOT}/cmake/GenesisRecompNetplay.cmake")
         genesisrecomp_enable_netplay(${target} GAME_VERSION "${_gt_version}" ICE PEER_VIEW)
+    elseif(ANDROID AND netplay)
+        message(STATUS "Genesis netplay: OFF for ${target} (title has not opted in on Android)")
     endif()
     _genesis_title_list(resources "${program}" resources)
     foreach(resource IN LISTS resources)

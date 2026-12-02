@@ -73,6 +73,11 @@ qualification. Distribution builds use the title's committed engine and UI
 pins on their default branches, with all source dependencies initialized and
 clean.
 
+A program's `netplay: true` enables desktop netplay. Android also requires
+`netplay_android: true` in that program's manifest; it defaults to off.
+Setting `GENESISRECOMP_NETPLAY=ON` alone cannot enable an Android program
+without that declared capability.
+
 Custom VGM playback uses Game_Music_Emu as a replaceable dynamic library. The
 owned fork's committed revision must include the source correction that routes
 PCM/DAC writes through Nuked YM2612 channel 6, so its enable, stereo and mute
@@ -118,6 +123,11 @@ compiled game instruction bytes from embedded cartridge data; asset files and
 converter binaries receive no instruction-code exemption. Known build/input
 paths, ROMs, BIOS images, saves, recordings and build junk cannot be release
 resources.
+
+Entries in `distribution.resources` declare `source` and `destination` paths.
+For curated text such as a release README, `substitute_version: true` replaces
+`@VERSION@` with the manifest version. An optional `programs` list limits a
+resource to the named program targets.
 
 Archive contents are read back and checked before replacing an existing output
 when `--replace` is requested. Private audit results and checksums stay under

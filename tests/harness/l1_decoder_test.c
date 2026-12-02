@@ -1,5 +1,5 @@
 /*
- * l1_decoder_test.c â€” L1 decoder-test harness for the 68K recompiler.
+ * l1_decoder_test.c - L1 decoder-test harness for the 68K recompiler.
  *
  * Reads a fixture file produced by tests/tools/gen_l1_fixtures.py where
  * each row describes one instruction the disasm emits:
