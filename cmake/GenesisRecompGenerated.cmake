@@ -240,7 +240,7 @@ function(genesisrecomp_add_generated_sources OUT_VAR PREFIX GAME_DIR ROM_NAME)
     # never compiled or listed as a target source itself.
     set_source_files_properties(${_outputs} PROPERTIES GENERATED TRUE)
     set(_z80_recipe "${GRG_Z80_RECIPE}")
-    if(NOT _z80_recipe)
+    if(NOT _z80_recipe AND EXISTS "${_game}/z80.json")
         set(_z80_recipe "${_game}/z80.json")
     endif()
     set_source_files_properties(${_sources} PROPERTIES
