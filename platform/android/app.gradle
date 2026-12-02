@@ -1,0 +1,180 @@
+def g = project.ext.genesisGame
+def engine = file(g.engineRoot)
+def ui = file(g.uiRoot)
+def sdl = new File(engine, 'external/SDL2')
+def host = file(providers.gradleProperty('genesisHostTools').get())
+def posix = { File f -> f.absolutePath.replace('\\','/') }
+def suffix = System.getProperty('os.name').toLowerCase().contains('windows') ? '.exe' : ''
+def abis = providers.gradleProperty('genesisAbis').orElse('arm64-v8a,armeabi-v7a').get().split(',').toList()
+if (!abis.every { it in ['arm64-v8a','armeabi-v7a','x86_64'] }) throw new GradleException('Unsupported genesisAbis')
+def qa = providers.gradleProperty('genesisQa').orElse('true').get().toBoolean()
+def nativeRoot = file(providers.gradleProperty('genesisNativeBuildRoot').get())
+def signingPath = providers.gradleProperty('genesisSigningProperties')
+    .orElse(providers.environmentVariable('GENESIS_SIGNING_PROPERTIES'))
+def signing = null
+def signingStore = null
+if (signingPath.isPresent()) {
+    if (qa) throw new GradleException('Production signing requires genesisQa=false')
+    def propertiesFile = file(signingPath.get())
+    if (!propertiesFile.isFile()) throw new GradleException('Signing properties file is missing')
+    signing = new Properties()
+    propertiesFile.withInputStream { signing.load(it) }
+    if (!['storeFile','storePassword','keyAlias','keyPassword'].every { signing.getProperty(it) }) {
+        throw new GradleException('Signing properties require storeFile, storePassword, keyAlias and keyPassword')
+    }
+    signingStore = new File(signing.getProperty('storeFile'))
+    if (!signingStore.isAbsolute()) signingStore = new File(propertiesFile.parentFile, signing.getProperty('storeFile'))
+    if (!signingStore.isFile()) throw new GradleException('Signing keystore is missing')
+}
+def payload = layout.buildDirectory.dir('generated/publicAssets')
+tasks.register('stagePublicAssets', Sync) {
+    into payload
+    from(new File(ui,'assets/common/fonts')) { into 'payload/assets/fonts' }
+    from(new File(ui,'assets/common/img')) { into 'payload/assets/img' }
+    from(new File(ui,'assets/consoles/genesis/img')) { into 'payload/assets/img' }
+    from(new File(g.gameRoot,g.boxart)) { into 'payload/assets/img' }
+    from(new File(engine,'LICENSE.md')) { into 'payload/notices'; rename { 'GENESIS-LICENSE.md' } }
+    from(new File(engine,'THIRD-PARTY-LICENSES.md')) { into 'payload/notices' }
+    from(new File(g.gameRoot,'LICENSE.md')) { into 'payload/notices'; rename { 'GAME-LICENSE.md' } }
+    from(new File(engine,'platform/android/SOURCES.md')) { into 'payload/notices' }
+    from(new File(engine,'platform/android/licenses')) { into 'payload/notices/fonts' }
+    from(new File(engine,'external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE')) {
+        into 'payload/notices'; rename { 'ZLIB-LICENSE.txt' }
+    }
+    from(new File(sdl,'LICENSE.txt')) { into 'payload/notices'; rename { 'SDL2-LICENSE.txt' } }
+    [
+        'runner/external/ymfm/LICENSE', 'runner/external/superzazu/LICENSE',
+        'runner/external/clowncommon/LICENCE.txt', 'runner/external/minicoro/LICENSE',
+        'runner/external/minicoro/minicoro.h', // includes the LuaCoco assembly notice
+        'external/recomp-net/LICENSE', 'external/rbengine/LICENSE',
+        'external/m68k-recomp-core/LICENSE', 'external/z80-recomp-core/LICENSE'
+    ].each { name -> from(new File(engine,name)) { into 'payload/notices/'+name.substring(0,name.lastIndexOf('/')) } }
+    from(new File(ui,'LICENSE')) { into 'payload/notices/recomp-ui' }
+    from(new File(ui,'src/third_party/imgui/LICENSE.txt')) { into 'payload/notices/imgui' }
+    // These single-header distributions carry their full license in the source.
+    from(new File(ui,'src/third_party')) {
+        include 'stb_image.h','stb_image_write.h','stb_truetype.h','tinyfiledialogs.h'
+        into 'payload/notices/ui-components'
+    }
+    from(new File(g.gameRoot,'docs/CLONE_DRIVER_NOTICES.txt')) { into 'payload/notices' }
+}
+android {
+    namespace 'org.genesisrecompiled'
+    compileSdk 35
+    ndkVersion '27.1.12297006'
+    defaultConfig {
+        applicationId g.applicationId + (qa ? '.qa' : '')
+        minSdk 24
+        targetSdk 35
+        ndk { abiFilters(*abis) }
+        versionCode g.versionCode
+        versionName g.version
+        manifestPlaceholders = [gameTitle:g.title, gameIcon:g.icon ?: '@android:drawable/sym_def_app_icon']
+        buildConfigField 'String','GAME_TITLE','"'+g.title+'"'
+        buildConfigField 'String','ROM_CRC','"'+g.romCrc+'"'
+        buildConfigField 'int','ROM_SIZE',g.romSize.toString()
+        buildConfigField 'String','ROM_CONFIG','"'+g.romConfig+'"'
+        buildConfigField 'String','NATIVE_LIBRARY','"'+g.target+'"'
+        buildConfigField 'String','IMPORT_MODULE','"'+g.importModule+'"'
+        externalNativeBuild.cmake {
+            arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                "-DSDL2_SOURCE_DIR=${posix(sdl)}",
+                "-DGENESIS_RECOMP_ROOT=${posix(engine)}", "-DRECOMP_UI_ROOT=${posix(ui)}",
+                "-DGENESIS_RECOMPILER_EXE=${posix(new File(host,'GenesisRecomp'+suffix))}",
+                "-DGENESIS_M68K_STEP_RECOMPILER_EXE=${posix(new File(host,'M68kStepRecomp'+suffix))}",
+                "-DGENESIS_M68K_SPAN_RECOMPILER_EXE=${posix(new File(host,'M68kSpanRecomp'+suffix))}",
+                "-DGENESIS_Z80_RECOMPILER_EXE=${posix(new File(host,'GenesisZ80Recomp'+suffix))}",
+                "-DGENESIS_BUILD_ROM_${g.prefix}=${posix(file(providers.gradleProperty('genesisRom').get()))}",
+                "-DGENESIS_BUILD_ROM=${posix(file(providers.gradleProperty('genesisRom').get()))}",
+                "-DGENESIS_BUILD_ROM_PREFIX=${g.prefix}",
+                "-DGENESIS_ANDROID_TARGET=${g.target}",
+                '-DBUILD_TESTING=OFF',
+                '-DGENESIS_EXECUTION_PROFILE='+providers.gradleProperty('genesisExecution').orElse('hle').get(),
+                '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-Wno-dev'
+            abiFilters(*abis)
+            targets g.target
+            arguments '-DCMAKE_JOB_POOLS=genesis_compile=3;genesis_link=1',
+                '-DCMAKE_JOB_POOL_COMPILE=genesis_compile', '-DCMAKE_JOB_POOL_LINK=genesis_link'
+            if (providers.gradleProperty('genesisPython').isPresent()) {
+                arguments "-DPython3_EXECUTABLE=${posix(file(providers.gradleProperty('genesisPython').get()))}"
+            }
+        }
+    }
+    buildFeatures.buildConfig true
+    packagingOptions.jniLibs.useLegacyPackaging = true
+    signingConfigs {
+        if (signing != null) {
+            production {
+                storeFile signingStore
+                storePassword signing.getProperty('storePassword')
+                keyAlias signing.getProperty('keyAlias')
+                keyPassword signing.getProperty('keyPassword')
+            }
+        }
+    }
+    buildTypes.debug {
+        externalNativeBuild.cmake.arguments '-DGENESIS_BUILD_PROFILE=quick'
+    }
+    buildTypes.release {
+        externalNativeBuild.cmake.arguments '-DGENESIS_BUILD_PROFILE=release'
+
+        minifyEnabled false
+        if (signing != null) signingConfig signingConfigs.production
+    }
+    externalNativeBuild.cmake {
+        path new File(g.gameRoot,'CMakeLists.txt')
+        version providers.gradleProperty('genesisCmakeVersion').get()
+        if (providers.gradleProperty('genesisNativeBuildRoot').isPresent()) {
+            buildStagingDirectory file(providers.gradleProperty('genesisNativeBuildRoot').get())
+        }
+    }
+    sourceSets.main {
+        manifest.srcFile new File(engine,'platform/android/AndroidManifest.xml')
+        java.srcDirs = [new File(engine,'platform/android/java'),new File(sdl,'android-project/app/src/main/java')]
+        assets.srcDirs = [payload]
+        res.srcDirs = [layout.buildDirectory.dir('generated/titleIconResources')] + (g.resourceRoot ? [g.resourceRoot] : [])
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'stagePublicAssets' }
+
+chaquopy {
+    defaultConfig {
+        version = '3.11'
+        // Converters are source assets, with no pip or static Java proxies.
+        // No matching build-host Python installation is needed.
+        pyc { src = false; pip = false; stdlib = false }
+    }
+}
+def iconResources = layout.buildDirectory.dir('generated/titleIconResources')
+tasks.register('stageTitleIcon', Sync) {
+    onlyIf { g.icon == '@drawable/campaign_app_icon' }
+    into iconResources
+    from(new File(g.gameRoot, g.boxart.replace('.tga', '.png'))) {
+        into 'drawable-nodpi'; rename { 'campaign_app_icon.png' }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'stageTitleIcon' }
+tasks.named('stagePublicAssets').configure {
+    from(new File(g.gameRoot, 'tools')) {
+        g.importFiles.each { include it }
+        into 'content-converter/tools'
+    }
+    from(new File(engine, 'tools/segacd')) {
+        include 'disc_image.py', 'owned_media.py', 'sgcd_owned_extract.py'
+        into 'content-converter/tools/segacd'
+    }
+}
+// A release APK must never consume native libraries from a quick tree.
+tasks.configureEach { task ->
+    if (task.name.matches('package.*Release')) {
+        task.doFirst {
+            def caches = fileTree(nativeRoot) { include 'Release/*/*/CMakeCache.txt' }.files
+            if (caches.empty) throw new GradleException('Release native cache is missing')
+            def cmake = file(providers.gradleProperty('genesisCmake').get())
+            caches.each { cache ->
+                exec { commandLine cmake, '-DGENESIS_RELEASE_BUILD_DIR='+cache.parent,
+                    '-P', new File(engine, 'cmake/GenesisRequireRelease.cmake') }
+            }
+        }
+    }
+}

@@ -29,6 +29,10 @@ def main():
     ap.add_argument('--target', required=True, action='append')
     ap.add_argument('--cmake-arg', action='append', default=[], help='Additional title data, as --cmake-arg=-DNAME=value')
     ap.add_argument('--build-dir', required=True, type=Path)
+    ap.add_argument('--platform', choices=('desktop','android'), default='desktop')
+    ap.add_argument('--android-sdk', type=Path)
+    ap.add_argument('--android-mode', default='sonic3k')
+    ap.add_argument('--android-abi', choices=('arm64-v8a','armeabi-v7a','x86_64'), default='arm64-v8a')
     ap.add_argument('--profile', choices=('quick', 'release'), default='quick')
     ap.add_argument('--execution', choices=('hle', 'lle', 'qa-stop'), default='hle')
     ap.add_argument('--jobs', type=int, default=3)
@@ -78,6 +82,10 @@ def main():
         os.environ['CCACHE_BASEDIR'] = os.path.commonpath(roots)
     except ValueError:  # separate drives cannot have a common relative root
         os.environ['CCACHE_BASEDIR'] = str(title)
+    if args.platform == 'android':
+        from build_android import build_android
+        build_android(args, title, build, cache, roms)
+        return
     configure = [cmake, '-S', title, '-B', build, '-G', 'Ninja',
         '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
         '-DGENESIS_BUILD_PROFILE=' + args.profile,

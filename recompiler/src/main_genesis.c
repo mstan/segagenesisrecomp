@@ -145,8 +145,8 @@ int main(int argc, char *argv[]) {
     const char *rom_path  = argv[1];
     const char *game_path = NULL;
     const char *output_dir = "generated";
-    const char *overlay_address = NULL;
-    const char *overlay_file = NULL;
+    const char *overlay_addresses[16], *overlay_files[16];
+    unsigned overlay_count = 0;
     bool reverse_debug = false;
     bool fail_on_unsupported = false;
 
@@ -155,12 +155,12 @@ int main(int argc, char *argv[]) {
         else if (strcmp(argv[i], "--output-dir") == 0 && i+1 < argc)
             output_dir = argv[++i];
         else if (strcmp(argv[i], "--software-overlay") == 0) {
-            if (overlay_file || i + 2 >= argc) {
-                fprintf(stderr, "[GenesisRecomp] Supply one software overlay address and file\n");
+            if (overlay_count == 16 || i + 2 >= argc) {
+                fprintf(stderr, "[GenesisRecomp] Supply an address and file for each software overlay (maximum 16)\n");
                 return 1;
             }
-            overlay_address = argv[++i];
-            overlay_file = argv[++i];
+            overlay_addresses[overlay_count] = argv[++i];
+            overlay_files[overlay_count++] = argv[++i];
         }
         else if (strcmp(argv[i], "--reverse-debug") == 0) reverse_debug = true;
         else if (strcmp(argv[i], "--fail-on-unsupported") == 0) fail_on_unsupported = true;
@@ -188,9 +188,11 @@ int main(int argc, char *argv[]) {
     printf("[GenesisRecomp] Checksum: $%04X (header), $%04X (computed)\n",
            rom.header_checksum, rom.computed_checksum);
 
-    if (overlay_file && !load_software_overlay(&rom, overlay_address, overlay_file)) {
-        rom_free(&rom);
-        return 1;
+    for (unsigned i = 0; i < overlay_count; ++i) {
+        if (!load_software_overlay(&rom, overlay_addresses[i], overlay_files[i])) {
+            rom_free(&rom);
+            return 1;
+        }
     }
 
     /* Load game config */
