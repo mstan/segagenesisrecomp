@@ -108,7 +108,7 @@ int g_diff_active;
 
 void sms_dispatch_miss(uint16_t addr)
 {
-#if defined(GENESIS_STRICT_NATIVE) && GENESIS_STRICT_NATIVE
+#if GENESIS_QA_STOP
     fprintf(stderr,"[native Z80] unsupported code at %04X: %02X %02X %02X %02X\n",addr,
         sms_read8(addr),sms_read8((uint16_t)(addr+1)),sms_read8((uint16_t)(addr+2)),sms_read8((uint16_t)(addr+3)));
     const char* dump=getenv("GENESIS_Z80_MISS_DUMP");

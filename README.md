@@ -17,6 +17,9 @@ native C and supplies a shared VDP, audio, bus, scheduler and Z80 runtime,
 with an interpreter fallback for unresolved cartridge targets. Each game
 owns its input identity and integration.
 
+See [building a cartridge title](docs/BUILDING.md) for the shared build command,
+MinGW setup, quick/release profiles and named execution builds.
+
 **Sega CD / Mega-CD support lives in [segacdrecomp](https://github.com/mstan/segacdrecomp).**
 That separate engine pins this repository for shared Genesis hardware and host
 code. Start there for Sega CD engine builds and game integration.

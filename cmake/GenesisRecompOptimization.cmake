@@ -19,6 +19,10 @@ endif()
 function(genesisrecomp_native_optimization target)
     string(TOUPPER "${GENESIS_NATIVE_IPO}" _genesis_ipo_mode)
     string(TOUPPER "${GENESIS_NATIVE_PGO}" _genesis_pgo_mode)
+    if(GENESIS_BUILD_PROFILE STREQUAL "quick")
+        set(_genesis_ipo_mode OFF)
+        set(_genesis_pgo_mode OFF)
+    endif()
     get_target_property(_type ${target} TYPE)
     # A consumer's measured per-target qualification can require ordinary
     # compilation even when sibling targets use project-wide IPO/PGO.

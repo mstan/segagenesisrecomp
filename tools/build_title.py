@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Build a recursive title checkout with the player's original ROM.
+
+build_title.py --title https://github.com/OWNER/TITLE --checkout-dir checkout \
+    --rom original.bin --prefix game --target GameRecomp --build-dir build
+
+--title also accepts an existing recursive checkout. Builds are incremental;
+quick is the default. Distribution builds must explicitly select release.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+
+def run(args):
+    print(subprocess.list2cmdline([str(a) for a in args]), flush=True)
+    subprocess.run([str(a) for a in args], check=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--title', required=True)
+    ap.add_argument('--checkout-dir', type=Path)
+    ap.add_argument('--rom', required=True, type=Path)
+    ap.add_argument('--prefix', required=True)
+    ap.add_argument('--target', required=True)
+    ap.add_argument('--build-dir', required=True, type=Path)
+    ap.add_argument('--profile', choices=('quick', 'release'), default='quick')
+    ap.add_argument('--execution', choices=('hle', 'lle', 'qa-stop'), default='hle')
+    ap.add_argument('--jobs', type=int, default=3)
+    ap.add_argument('--cache-dir', type=Path, help='Shared engine/compiler cache (default: sibling engine-cache)')
+    ap.add_argument('--engine', type=Path, help='Development engine checkout override')
+    args = ap.parse_args()
+    rom = args.rom.resolve(strict=True)
+    build = args.build_dir.resolve()
+    if not rom.is_file() or args.jobs < 1:
+        ap.error('Supply an original ROM file and a positive job count')
+    if os.name == 'nt' and build.drive.upper() == 'C:':
+        ap.error('Choose a build directory on a non-system drive')
+    build.mkdir(parents=True, exist_ok=True)
+    cache = (args.cache_dir or (build.parent / 'engine-cache')).resolve()
+    if os.name == 'nt' and cache.drive.upper() == 'C:':
+        ap.error('Choose a cache directory on a non-system drive')
+    cache.mkdir(parents=True, exist_ok=True)
+    scratch = build / 'tmp'
+    scratch.mkdir(exist_ok=True)
+    for key in ('TEMP', 'TMP', 'TMPDIR'):
+        os.environ[key] = str(scratch)
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    os.environ['XDG_CACHE_HOME'] = str(cache)
+    os.environ['CCACHE_DIR'] = str(cache / 'ccache')
+    git = shutil.which('git')
+    cmake = shutil.which('cmake')
+    if not git or not cmake:
+        ap.error('Git and CMake must be installed')
+    if args.title.startswith(('https://', 'git@')):
+        if not args.checkout_dir:
+            ap.error('--checkout-dir is required when cloning a title')
+        title = args.checkout_dir.resolve()
+        if os.name == 'nt' and title.drive.upper() == 'C:':
+            ap.error('Choose a checkout directory on a non-system drive')
+        if title.exists():
+            ap.error('The clone destination must not already exist; use --title PATH to reuse it')
+        run([git, 'clone', '--recursive', '--filter=blob:none', args.title, title])
+    else:
+        title = Path(args.title).resolve(strict=True)
+    configure = [cmake, '-S', title, '-B', build, '-G', 'Ninja',
+        '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
+        '-DGENESIS_BUILD_PROFILE=' + args.profile,
+        '-DGENESIS_EXECUTION_PROFILE=' + args.execution,
+        '-DGENESIS_BUILD_ROM=' + str(rom), '-DGENESIS_BUILD_ROM_PREFIX=' + args.prefix]
+    if os.name == 'nt':
+        cc, cxx = shutil.which('gcc'), shutil.which('g++')
+        if not cc or not cxx:
+            ap.error('MinGW GCC and G++ must be installed and on PATH')
+        configure += ['-DCMAKE_C_COMPILER=' + cc, '-DCMAKE_CXX_COMPILER=' + cxx]
+    if args.engine:
+        configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
+    run(configure)
+    run([cmake, '--build', build, '--target', args.target, '--parallel', str(args.jobs)])
+
+
+if __name__ == '__main__':
+    main()

@@ -26,6 +26,8 @@
 # game repository can migrate.
 
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/GenesisBuildProfile.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/GenesisRecompWindows.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SharedCoreIntegration.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/GenesisRecompZ80.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/GenesisRecompOptimization.cmake")
@@ -129,9 +131,7 @@ list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES video/genesis_raster_jobs.c video/
 
 function(genesisrecomp_runner_sources out_var)
     cmake_parse_arguments(GRS "" "TRACE;REVERSE_DEBUG" "" ${ARGN})
-    if(NOT DEFINED GRS_TRACE)
-        set(GRS_TRACE ON)
-    endif()
+    set(GRS_TRACE "${GENESIS_DEBUG_RINGS}")
     set(_root "${GENESIS_RUNNER_ENGINE_ROOT}/runner")
     set(_list "")
     foreach(_s IN LISTS GENESIS_RUNNER_CORE_SOURCES)
@@ -155,6 +155,10 @@ endfunction()
 function(genesisrecomp_runner_target target)
     genesisrecomp_z80_target(${target})
     target_compile_definitions(${target} PRIVATE
+        GENESIS_BUILD_PROFILE="${GENESIS_BUILD_PROFILE}"
+        GENESIS_EXECUTION_PROFILE="${GENESIS_EXECUTION_PROFILE}"
+        GENESIS_LLE_BUILD=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},lle>
+        GENESIS_QA_STOP=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},qa-stop>
         GENESIS_HD_JOBS=1
         GENESIS_FM_BLOCK_SAMPLES=$<BOOL:${GENESIS_FM_BLOCK_SAMPLES}>
         GENESIS_FAST_RB_DIGEST=$<BOOL:${GENESIS_FAST_RB_DIGEST}>
@@ -165,6 +169,7 @@ function(genesisrecomp_runner_target target)
         return()
     endif()
     set_property(TARGET ${target} PROPERTY GENESIS_RUNNER_REQUIREMENTS ON)
+    set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     target_link_libraries(${target} PRIVATE retcomm_rbengine recomp-audio::core recomp-persistence-core::core recomp-input::core sega-psg::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32)
@@ -283,6 +288,9 @@ function(_genesisrecomp_reconcile_runner_targets)
         endforeach()
         genesisrecomp_runner_target(${_t})
         genesisrecomp_native_optimization(${_t})
+        if(MINGW)
+            genesisrecomp_windows_runtime(${_t})
+        endif()
         if(_added)
             string(REPLACE ";" ", " _added_s "${_added}")
             message(STATUS "genesis runner: ${_t} did not list ${_added_s}; added "
