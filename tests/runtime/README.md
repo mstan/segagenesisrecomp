@@ -5,21 +5,17 @@ coverage outside the normal ROM-independent CTest set.
 
 ## SDL Texture Rectangle Upload
 
-Build and run with the bundled Windows SDL2 package:
+Run from the engine checkout with MinGW-w64, SDL2 development files and
+pkg-config on PATH:
 
 ```powershell
-New-Item -ItemType Directory -Force -Path 'F:\Projects\segagenesisrecomp\segagenesisrecomp\build\runtime-validation' | Out-Null
-& 'C:\msys64\mingw64\bin\gcc.exe' -std=c11 -O2 -Wall -Wextra -Werror `
-  -I 'F:\Projects\segagenesisrecomp\segagenesisrecomp\runner\external\SDL2\SDL2-2.28.5\include' `
-  'F:\Projects\segagenesisrecomp\segagenesisrecomp\tests\runtime\sdl_texture_rect_test.c' `
-  -L 'F:\Projects\segagenesisrecomp\segagenesisrecomp\runner\external\SDL2\SDL2-2.28.5\lib\x64' `
-  -lSDL2 `
-  -o 'F:\Projects\segagenesisrecomp\segagenesisrecomp\build\runtime-validation\sdl_texture_rect_test.exe'
-
-$oldPath = $env:Path
-$env:Path = 'F:\Projects\segagenesisrecomp\segagenesisrecomp\runner\external\SDL2\SDL2-2.28.5\lib\x64;' + $oldPath
-& 'F:\Projects\segagenesisrecomp\segagenesisrecomp\build\runtime-validation\sdl_texture_rect_test.exe'
-$env:Path = $oldPath
+New-Item -ItemType Directory -Path 'build/runtime-validation' -ErrorAction SilentlyContinue | Out-Null
+$compiler = (Get-Command gcc).Source
+$sdlFlags = ((pkg-config --cflags --libs sdl2) -split '\s+')
+& $compiler -std=c11 -O2 -Wall -Wextra -Werror `
+  'tests/runtime/sdl_texture_rect_test.c' @sdlFlags `
+  -o 'build/runtime-validation/sdl_texture_rect_test.exe'
+& './build/runtime-validation/sdl_texture_rect_test.exe'
 ```
 
 Set `SDL_RECT_TEST_RAW_LINEAR_RECT=1` to reproduce the Direct3D linear-filter
@@ -31,7 +27,7 @@ edge-texel failure for raw active-rectangle uploads. Set
 Build and run with the helper script:
 
 ```powershell
-python 'F:\Projects\segagenesisrecomp\segagenesisrecomp\tests\runtime\run_vdp_render_diff.py' `
+python 'tests/runtime/run_vdp_render_diff.py' `
   --baseline-ref 997bd1f1c754f38dd598318661b2a52553d33cc0
 ```
 

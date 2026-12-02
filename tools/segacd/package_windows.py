@@ -24,7 +24,7 @@ SOURCE_NOTICES = {
     "LICENSE": "LICENSE.md",
     "PERMISSIONS.md": "PERMISSIONS.md",
     "THIRD-PARTY-LICENSES.md": "THIRD-PARTY-LICENSES.md",
-    "licenses/SDL2.txt": "runner/external/SDL2/SDL2-2.28.5/COPYING.txt",
+    "licenses/SDL2.txt": "external/SDL2/LICENSE.txt",
     "licenses/ymfm.txt": "runner/external/ymfm/LICENSE",
     "licenses/ares.txt": "runner/cd/ARES-LICENSE.txt",
     "licenses/m68k-recomp-core.txt": "external/m68k-recomp-core/LICENSE",
