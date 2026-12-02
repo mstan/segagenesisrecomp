@@ -24,7 +24,8 @@ import zipfile
 from title_resources import digest, safe_name, is_link, resources, resource_path
 from freeze_title_tools import selected_tools
 from check_embedded_data import ReleaseImageCheck
-from release.source_identity import read_build_info, verify_binary_quality, verify_binary_stamps, verify_sources
+from release.source_identity import (assert_clean, default_lineage, git, read_build_info,
+                                     verify_binary_quality, verify_binary_stamps, verify_sources)
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -95,11 +96,13 @@ def windows_closure(stage: Path, cache: dict, runtime_dirs: list[Path]) -> None:
             raise ValueError(f'Runtime architecture mismatch: {path.name}')
 
 
-def linux_closure(stage: Path) -> list[Path]:
+def linux_closure(stage: Path, runtime_dirs: list[Path], owned_libraries: dict[str, str]) -> list[Path]:
     if sys.platform != 'linux':
         raise ValueError('Package Linux releases on the Linux build host')
     system = re.compile(r'^(?:linux-vdso|ld-linux|lib(?:c|m|dl|pthread|rt|resolv|util)\.so)')
     added = {}
+    env = os.environ.copy()
+    env['LD_LIBRARY_PATH'] = ':'.join(str(p) for p in [stage, stage / 'lib', *runtime_dirs])
     seeds = []
     for path in stage.rglob('*'):
         if path.is_file():
@@ -107,7 +110,7 @@ def linux_closure(stage: Path) -> list[Path]:
                 if stream.read(4) == b'\x7fELF':
                     seeds.append(path)
     for seed in seeds:
-        output = subprocess.run(['ldd', str(seed)], capture_output=True, text=True)
+        output = subprocess.run(['ldd', str(seed)], capture_output=True, text=True, env=env)
         if output.returncode:
             if 'not a dynamic executable' in output.stderr + output.stdout:
                 continue
@@ -119,14 +122,69 @@ def linux_closure(stage: Path) -> list[Path]:
             if not found or system.match(found[1]):
                 continue
             source = Path(found[2]).resolve()
+            if found[1] in owned_libraries and digest(source) != owned_libraries[found[1]]:
+                raise ValueError(f'Linked library differs from the verified source build: {found[1]}')
             target = stage / 'lib' / found[1]
             target.parent.mkdir(exist_ok=True)
             if target.exists() and digest(target) != digest(source):
                 raise ValueError(f'Conflicting Linux dependency: {found[1]}')
-            shutil.copy2(source, target)
-            added[found[1]] = source
-    stage_linux_notices(stage, list(added.values()))
+            if source != target.resolve():
+                shutil.copy2(source, target)
+            added.setdefault(found[1], source)
+    stage_linux_notices(stage, [source for name, source in added.items() if name not in owned_libraries])
     return list(added.values())
+
+
+def custom_music_resources(programs: list[dict], built: dict, roots: dict,
+                           cache: dict, platform: str) -> tuple[list[tuple[Path, str]], dict]:
+    """Use only the pinned source and matching generated GME build products."""
+    selected = [p for p in programs if p.get('custom_music')]
+    if not selected:
+        return [], {}
+    config = (roots['engine'] / 'cmake/GenesisCustomMusic.cmake').read_text(encoding='utf-8')
+    pin = re.search(r'set\(_GENESIS_GME_REVISION\s+"([0-9a-f]{40})"\)', config)
+    if not pin or cache.get('GENESIS_GME_SOURCE_DIR'):
+        raise ValueError('Custom music releases require the committed default-branch GME source pin')
+    if not cache.get('libgme_SOURCE_DIR') or not cache.get('libgme_BINARY_DIR'):
+        raise ValueError('Missing configured GME source/build identity; reconfigure and rebuild')
+    source = Path(cache['libgme_SOURCE_DIR']).resolve(strict=True)
+    binary = Path(cache['libgme_BINARY_DIR']).resolve(strict=True)
+    if not binary.is_relative_to(roots['build']):
+        raise ValueError('GME binary directory is outside this title build')
+    assert_clean(source, pin[1])
+    if git(source, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
+        raise ValueError('GME release source contains uncommitted or ignored build inputs')
+    identity = default_lineage(source, pin[1])
+    if identity['repository'] != 'mstan/game-music-emu':
+        raise ValueError('GME release source must use the engine-owned dependency origin')
+    declarations = [('gme', 'gme'), ('cmake', 'cmake')]
+    declarations += [(name, name) for name in (
+        'CMakeLists.txt', 'license.txt', 'license.gpl2.txt', 'readme.txt', 'gme.txt')]
+    expected = [(path, name) for relative, destination in declarations
+                for path, name in resources(source / relative, destination)]
+    name = 'libgme.dll' if platform == 'windows' else 'libgme.so.0'
+    original = (binary / 'gme' / name).resolve(strict=True)
+    if not original.is_relative_to(binary):
+        raise ValueError('GME library is outside its configured build directory')
+    library_sha = digest(original)
+    payload = []
+    for program in selected:
+        directory = Path(built[program['target']]['executable']).parent
+        library = directory / name
+        if not directory.resolve().is_relative_to(roots['build']) or is_link(library):
+            raise ValueError('GME release library must be a regular file in this title build')
+        if digest(library) != library_sha:
+            raise ValueError('Staged GME library differs from its configured source build; rebuild')
+        payload.append((library, name))
+        generated = directory / 'docs/libgme-source'
+        for path, relative in expected:
+            copy = generated / relative
+            if is_link(copy) or digest(copy) != digest(path):
+                raise ValueError('Generated GME source does not match its pinned commit; rebuild')
+            payload.append((copy, 'docs/libgme-source/' + relative))
+    identity['library'] = name
+    identity['sha256'] = library_sha
+    return payload, identity
 
 
 def stage_linux_notices(stage: Path, libraries: list[Path]) -> None:
@@ -317,6 +375,7 @@ def main() -> int:
     public = verify_sources(info)
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
     roots['build'] = build
+    cache = cmake_cache(build)
     suffix = '.exe' if args.platform == 'windows' else ''
     built = {p['target']: p for p in info['programs']}
     for program in programs:
@@ -382,6 +441,11 @@ def main() -> int:
     for spec in specs:
         source = resource_path(spec['source'], roots, suffix)
         add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'))
+    music_payload, music_identity = custom_music_resources(programs, built, roots, cache, args.platform)
+    for source, destination in music_payload:
+        add(source, destination)
+    if music_identity:
+        public['custom_music'] = music_identity
     if any(name.casefold() == 'source.json' for name in payload):
         raise ValueError('SOURCE.json is generated from the checked build, not a title resource')
     work = build / 'package-work' / uuid.uuid4().hex
@@ -403,9 +467,10 @@ def main() -> int:
             (stage / 'README.txt').write_text(readme, encoding='utf-8')
         runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
         if args.platform == 'windows':
-            windows_closure(stage, cmake_cache(build), runtime_dirs)
+            windows_closure(stage, cache, runtime_dirs)
         else:
-            linux_closure(stage)
+            owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
+            linux_closure(stage, runtime_dirs, owned_libraries)
             if kind != 'appimage':
                 for index, program in enumerate(programs):
                     name = 'run.sh' if index == 0 else 'run-' + program['target'] + '.sh'
