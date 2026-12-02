@@ -6,10 +6,12 @@ get_filename_component(_stage "${GENESIS_RUNTIME_EXE}" DIRECTORY)
 # Windows components are supplied by the target OS, not by the build host.
 # Match case-insensitively: CMake canonicalizes imported DLL names to lower case.
 set(_system "^(api-ms-win-|ext-ms-)")
+list(APPEND _system "^(d2d1|dwrite|msvcp_win)\\.dll$")
 list(APPEND _system "^(kernel32|kernelbase|ntdll|user32|gdi32|gdi32full|advapi32|shell32|ole32|oleaut32|comdlg32|comctl32|imm32|winmm|version|setupapi|cfgmgr32|ws2_32|iphlpapi|shlwapi|ucrtbase|msvcrt|bcrypt|crypt32|secur32|dwmapi|dxgi|d3d9|d3d11|d3d12|dinput8|dsound|hid|powrprof|opengl32|glu32|winhttp|wtsapi32|userenv|uxtheme|winspool|avrt|d3dcompiler_47|mf|mfplat|mfreadwrite|mfuuid|propsys|normaliz|wintrust|netapi32|authz|psapi|dbghelp|rpcrt4|msimg32|usp10|wininet|dnsapi|mswsock|winusb|xinput[0-9_]*)\\.dll$")
 file(GET_RUNTIME_DEPENDENCIES EXECUTABLES "${GENESIS_RUNTIME_EXE}"
     DIRECTORIES "${_stage}" "${GENESIS_RUNTIME_BIN}"
     PRE_EXCLUDE_REGEXES ${_system}
+    POST_EXCLUDE_REGEXES "/[Ss][Yy][Ss][Tt][Ee][Mm]32/" "/[Ss][Yy][Ss][Ww][Oo][Ww]64/"
     RESOLVED_DEPENDENCIES_VAR _resolved
     UNRESOLVED_DEPENDENCIES_VAR _unresolved)
 if(_unresolved)

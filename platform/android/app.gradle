@@ -27,6 +27,17 @@ if (signingPath.isPresent()) {
     if (!signingStore.isFile()) throw new GradleException('Signing keystore is missing')
 }
 def payload = layout.buildDirectory.dir('generated/publicAssets')
+def sourceRemote = g.sourceRepository ?: providers.gradleProperty('genesisSourceRepository').orNull
+if (!sourceRemote) {
+    sourceRemote = providers.exec {
+        commandLine 'git', '-C', file(g.gameRoot).absolutePath, 'config', '--get', 'remote.origin.url'
+        ignoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}
+// Extract only the public project path, never credentials from a remote URL.
+def sourceProject = sourceRemote =~ /^(?:https?:\/\/(?:[^\/@]+@)?github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/
+if (!sourceProject.matches()) throw new GradleException('Set genesisSourceRepository to the public GitHub source URL')
+def gameSourceRepository = 'https://github.com/' + sourceProject.group(1)
 tasks.register('stagePublicAssets', Sync) {
     into payload
     from(new File(ui,'assets/common/fonts')) { into 'payload/assets/fonts' }
@@ -36,7 +47,10 @@ tasks.register('stagePublicAssets', Sync) {
     from(new File(engine,'LICENSE.md')) { into 'payload/notices'; rename { 'GENESIS-LICENSE.md' } }
     from(new File(engine,'THIRD-PARTY-LICENSES.md')) { into 'payload/notices' }
     from(new File(g.gameRoot,'LICENSE.md')) { into 'payload/notices'; rename { 'GAME-LICENSE.md' } }
-    from(new File(engine,'platform/android/SOURCES.md')) { into 'payload/notices' }
+    from(new File(engine,'platform/android/SOURCES.md')) {
+        into 'payload/notices'
+        expand(gameTitle:g.title, gameRepository:gameSourceRepository)
+    }
     from(new File(engine,'platform/android/licenses')) { into 'payload/notices/fonts' }
     from(new File(engine,'external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE')) {
         into 'payload/notices'; rename { 'ZLIB-LICENSE.txt' }
