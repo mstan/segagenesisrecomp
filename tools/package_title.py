@@ -22,6 +22,7 @@ import uuid
 import zipfile
 
 from title_resources import digest, safe_name, is_link, resources, resource_path
+from prepare_title_resources import prepare as prepare_external_resources
 from freeze_title_tools import selected_tools
 from check_embedded_data import ReleaseImageCheck
 from release.source_identity import (assert_clean, default_lineage, git, read_build_info,
@@ -503,6 +504,12 @@ def main() -> int:
         source = resource_path(spec['source'], roots, suffix)
         add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'),
             substitute_version=spec.get('substitute_version', False), documentation=bool(args.documentation_ref))
+    external_payload, external_identity = prepare_external_resources(
+        manifest, build, selected, args.platform)
+    for source, destination in external_payload:
+        add(source, destination)
+    if external_identity:
+        public['external_resources'] = external_identity
     music_payload, music_identity = custom_music_resources(programs, built, roots, cache, args.platform)
     for source, destination in music_payload:
         add(source, destination)

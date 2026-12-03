@@ -387,6 +387,26 @@ function(_genesis_title_program program)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RECOMP_ROOT}/docs/PLAYER_FEEDBACK.md" "$<TARGET_FILE_DIR:${target}>/docs/PLAYER_FEEDBACK.md"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RECOMP_ROOT}/tools/replay_diagnostic.py" "$<TARGET_FILE_DIR:${target}>/tools/replay_diagnostic.py"
         VERBATIM)
+    _genesis_title_list(external_resources "${program}" external_resources)
+    _genesis_title_list(common_external_resources "${_gt_manifest}" distribution external_resources)
+    if(external_resources OR common_external_resources)
+        if(ANDROID)
+            set(resource_platform android)
+        elseif(WIN32)
+            set(resource_platform windows)
+        elseif(APPLE)
+            set(resource_platform macos)
+        else()
+            set(resource_platform linux)
+        endif()
+        add_custom_target(${target}_external_resources
+            COMMAND "${_gt_python}" -B "${RECOMP_ROOT}/tools/prepare_title_resources.py"
+                --title "${_GT_MANIFEST}" --build-dir "${CMAKE_BINARY_DIR}"
+                --stage "$<TARGET_FILE_DIR:${target}>" --program "${target}"
+                --platform "${resource_platform}"
+            VERBATIM)
+        add_dependencies(${target} ${target}_external_resources)
+    endif()
     set_property(GLOBAL APPEND PROPERTY GENESIS_TITLE_TARGETS "${target}")
 endfunction()
 
