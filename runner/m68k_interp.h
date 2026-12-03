@@ -68,6 +68,9 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc);
  * return to the C caller). Per-instruction cycle accounting included.
  */
 M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc);
+/* Live-byte replacement for a guarded native body. Preserves its loose-A7
+ * RTS contract and the generated body's explicit RTR/RTE return handling. */
+M68kiStatus m68k_interp_run_native_body(uint32_t entry_pc, uint32_t *out_exit_pc);
 
 /*
  * Execute exactly one instruction at g_cpu.PC and advance g_cpu.PC. Used by

@@ -22,6 +22,9 @@ typedef struct M68KState {
 
 extern M68KState g_cpu;
 extern uint8_t   g_rom[0x400000];   /* 4MB ROM map */
+/* Effective loaded length, including committed in-memory image mods. The
+ * original on-disk identity remains GameSpec.expected_rom_size/CRC. */
+extern uint32_t  g_rom_size;
 extern uint8_t  *g_rom_ext;         /* opt-in expansion ROM at $400000 (NULL = none) */
 extern uint32_t  g_rom_ext_size;    /* even, <= 0x400000 */
 extern uint8_t   g_ram[0x010000];   /* 64KB main RAM ($FF0000-$FFFFFF) */
@@ -119,6 +122,11 @@ void hybrid_jmp_interpret(uint32_t target_pc);
 
 /* call_by_address interpreter fallback — runs interpreter when dispatch misses */
 void hybrid_call_interpret(uint32_t target_pc);
+
+/* Generated native bodies guard their decoded bytes against the original
+ * input. A changed body executes the live-byte counted fallback instead. */
+int recomp_native_code_matches(uint32_t start, uint32_t end);
+void recomp_interpret_modified_code(uint32_t entry);
 
 /* ---- Fiber yield (Step 2) ---- */
 void glue_yield_for_vblank(void);

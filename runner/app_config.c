@@ -13,6 +13,13 @@ AppConfig g_app_config;
 static void (*s_online_diag_apply)(void);
 static const char *(*s_online_diag_status)(void);
 static const char *(*s_online_diag_path)(void);
+static void (*s_image_mod_save)(FILE *);
+static const struct RecompLauncherCModProvider *(*s_image_mod_provider)(
+    const struct RecompLauncherCModProvider *);
+void app_config_image_mod_hooks(void (*save)(FILE *),
+    const struct RecompLauncherCModProvider *(*provider)(
+        const struct RecompLauncherCModProvider *))
+{ s_image_mod_save=save;s_image_mod_provider=provider; }
 void app_config_online_diagnostics_hooks(void (*apply)(void), const char *(*status)(void),
                                          const char *(*path)(void))
 { s_online_diag_apply=apply;s_online_diag_status=status;s_online_diag_path=path; }
@@ -281,6 +288,7 @@ int app_config_save(const char *path)
             g_app_config.custom_widescreen, app_config_aspect_mode(g_app_config.custom_aspect));
     fprintf(f,"[mods.diagnostics]\nenabled = %d\n\n",g_app_config.replay_diagnostics);
     fprintf(f,"[mods.online_diagnostics]\nenabled = %d\n\n",g_app_config.online_diagnostics);
+    if (s_image_mod_save) s_image_mod_save(f);
     const InputShortcuts *s=&g_input_map.shortcuts;
     fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n\n",
         s->enabled,input_shortcut_button_id(s->save_button),input_shortcut_button_id(s->load_button),
@@ -541,7 +549,7 @@ const RecompLauncherCModProvider *app_config_video_mods(const GameVideo *video,c
     provider.feature_enable=video_mod_enable;provider.feature_set_option=video_mod_set;
     provider.commit=video_mod_commit;provider.last_error=video_mod_error;
     provider.archive_extension=".genmod";provider.archive_description="GenesisRecomp mod package";
-    return &provider;
+    return s_image_mod_provider ? s_image_mod_provider(&provider) : &provider;
 }
 #undef MOD_COPY
 #endif

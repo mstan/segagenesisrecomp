@@ -70,6 +70,7 @@ void recomp_push_return(uint32_t ret_addr)
 
 M68KState g_cpu;
 uint8_t   g_rom[0x400000];   /* 4 MB ROM shadow — ROM bytes (big-endian, byte-addressed) */
+uint32_t  g_rom_size;        /* effective loaded length; original identity is separate */
 /* Opt-in expansion ROM mapped at $400000-$7FFFFF (game-owned buffer, even
  * size, at most 4 MB). Default none: the region keeps its open-bus behavior. */
 uint8_t  *g_rom_ext      = NULL;
@@ -1498,7 +1499,9 @@ void glue_init(const cc_u8l *rom_bytes, cc_u32l rom_byte_len)
      * directly (e.g. tables copied from ROM to RAM at startup). */
     if (rom_bytes && rom_byte_len) {
         cc_u32l copy_len = rom_byte_len < sizeof(g_rom) ? rom_byte_len : sizeof(g_rom);
+        memset(g_rom, 0, sizeof g_rom);
         memcpy(g_rom, rom_bytes, copy_len);
+        g_rom_size = (uint32_t)copy_len;
     }
 
 
@@ -2224,7 +2227,7 @@ static void log_true_miss(uint32_t target_pc);  /* forward decl — defined belo
  * Uses the dispatch table exported by game_dispatch_get_table(). */
 static int is_interior_label(uint32_t addr)
 {
-    uint32_t rom_limit = g_game_spec.expected_rom_size
+    uint32_t rom_limit = g_rom_size ? g_rom_size : g_game_spec.expected_rom_size
         ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
     if (addr >= rom_limit) return 0;
     /* game_dispatch_get_table returns a NULL-terminated array of
@@ -2274,6 +2277,32 @@ static int is_bra_w_trampoline(uint32_t addr)
  * not re-enter dispatch), but never recurse the floor defensively. */
 static int s_in_floor = 0;
 
+/* A compiled function whose instruction bytes changed remains valid guest
+ * code. Execute its live body directly, without recursively redispatching to
+ * that same compiled entry or treating it as an undiscovered-code seed. */
+void recomp_interpret_modified_code(uint32_t entry)
+{
+    uint32_t entry_sp = g_cpu.A[7];
+    int carried_skip = g_split_sp_popped;
+    g_split_sp_popped = 0;
+    uint64_t interrupted_count = g_m68ki_insn_count;
+    uint32_t exit_pc = 0;
+    M68kiStatus status = m68k_interp_run_native_body(entry & 0xFFFFFFu, &exit_pc);
+    gunit_add(GUNIT_FLOOR_RUNS, 1);
+    gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
+    if (s_in_floor) g_m68ki_insn_count = interrupted_count;
+    if (status != M68KI_OK) {
+        fprintf(stderr, "[mod-code] Cannot execute live code at $%06X: status=%d pc=$%06X opcode=$%04X\n",
+                entry & 0xFFFFFFu, (int)status, g_m68ki_bad_pc, g_m68ki_bad_op);
+        abort();
+    }
+    if (!g_rte_pending) {
+        int64_t skipped = (int64_t)(int32_t)(g_cpu.A[7] - entry_sp) + carried_skip;
+        if (skipped >= 4 && skipped % 4 == 0)
+            g_rte_pending = (int)(skipped / 4);
+    }
+}
+
 /* ── Coverage manifest ──────────────────────────────────────────────────────
  * Records every in-ROM address the floor executed (the missed entry + the
  * JSR/BSR/JMP subtree it traversed) to floor_coverage.toml, deduplicated across
@@ -2289,7 +2318,7 @@ static int s_in_floor = 0;
 static void floor_record_coverage(uint32_t addr, uint32_t floor_entry)
 {
     addr &= 0xFFFFFFu;
-    uint32_t rl = g_game_spec.expected_rom_size
+    uint32_t rl = g_rom_size ? g_rom_size : g_game_spec.expected_rom_size
                       ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
     if (addr >= rl) return;
     /* The floor re-runs recurring misses every frame: keep the known-address
@@ -2412,7 +2441,7 @@ static int log_dispatch_miss_body(uint32_t addr)
         return 0;
     }
     if (!s_in_floor && !floor_blacklisted(addr)) {
-        uint32_t rl = g_game_spec.expected_rom_size
+        uint32_t rl = g_rom_size ? g_rom_size : g_game_spec.expected_rom_size
                           ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
         /* The native loose-A7 return the caller (JSR site / enclosing JSR) is
          * about to pop — the capsule must return exactly here to be safe. */
@@ -2514,15 +2543,14 @@ static int log_dispatch_miss_body(uint32_t addr)
         return 0;
     }
 
-    /* Skip out-of-ROM addresses. Gate on the per-game ROM size (Principle 21)
+    /* Skip out-of-ROM addresses. Gate on the effective loaded image size
      * — NOT a literal. The old hardcode was 0x80000 (Sonic 1's 512 KB), which
      * silently swallowed every miss past 512 KB for Sonic 2 (1 MB) and all of
-     * the S3 half for S3K (4 MB). expected_rom_size is 0x80000 / 0x100000 /
-     * 0x400000 for S1 / S2 / S3K respectively. */
+     * the S3 half for S3K (4 MB). Image mods may expand that length without
+     * changing the original input's size/CRC identity. */
     {
-        uint32_t rom_limit = g_game_spec.expected_rom_size
-                                 ? g_game_spec.expected_rom_size
-                                 : (uint32_t)sizeof(g_rom);
+        uint32_t rom_limit = g_rom_size ? g_rom_size : g_game_spec.expected_rom_size
+                                 ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
         if (addr >= rom_limit) return 0;
     }
 

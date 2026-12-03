@@ -12,6 +12,7 @@
 #define RUNNER_APP_CONFIG_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -66,6 +67,11 @@ int  app_config_save(const char *path);
 
 struct GameVideo;
 struct RecompLauncherCModProvider;
+/* Optional shared image-mod extension. Registration avoids coupling isolated
+ * settings consumers to cartridge/runtime or patch-parser objects. */
+void app_config_image_mod_hooks(void (*save)(FILE *),
+    const struct RecompLauncherCModProvider *(*provider)(
+        const struct RecompLauncherCModProvider *));
 const char *app_config_aspect_mode(int aspect);
 int app_config_aspect_index(const char *mode); /* -1 if not a UI preset */
 int app_config_presentation_index(int rate);

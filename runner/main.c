@@ -2982,6 +2982,18 @@ int main(int argc, char *argv[])
                 g_game_spec.video_default);
     app_config_defaults();
     app_config_load(settings_ini);   /* also seeds g_input_map controller bindings */
+    /* Immutable resources live in the install, independently of --data-dir,
+     * saved settings or the writable directory beside an AppImage. */
+    char *image_resource_root = SDL_GetBasePath();
+    int image_mods_ready = genesis_image_mods_configure(g_game_spec.image_mods,
+        g_game_spec.image_mod_count, settings_ini,
+        image_resource_root ? image_resource_root : s_exe_dir);
+    SDL_free(image_resource_root);
+    if (!image_mods_ready) {
+        fprintf(stderr, "%s\n", genesis_image_mods_error());
+        return 1;
+    }
+    app_config_image_mod_hooks(genesis_image_mods_save, genesis_image_mods_provider);
     if (g_game_spec.load_settings) g_game_spec.load_settings(settings_ini);
 #if GENESIS_HAS_RECOMP_NET
     /* Offers Mods > Diagnostics > Online diagnostics and, when it is on,
@@ -3517,6 +3529,18 @@ int main(int argc, char *argv[])
      * The own backend has no clownmdemu instance â€” glue keeps s_emu NULL and
      * routes everything through g_machine. */
     glue_init(rom_raw, rom_raw_len);
+    /* Bind to the verified original, then atomically modify only the loaded
+     * image. The same authoritative bytes feed native reads, bus reads and
+     * the live-byte counted fallback. No prepared ROM file replaces input. */
+    if (!genesis_mod_initialize(g_game_spec.short_name, rom_raw, rom_raw_len) ||
+        !genesis_image_mods_apply()) {
+        const char *problem = genesis_image_mods_error();
+        fprintf(stderr, "Unable to prepare selected image mods: %s\n",
+                problem && *problem ? problem : genesis_mod_error());
+        free(rom_raw);
+        free(rom_buf);
+        return 1;
+    }
     /* Include ordinary window closes and script exits, even when the detailed
      * frame timing report is not requested. Telemetry outlives SDL teardown. */
     atexit(report_native_instruction_share);
@@ -3545,21 +3569,18 @@ int main(int argc, char *argv[])
      * window); nothing else here depends on it. */
 
     /* g_rom is populated now (glue_init). */
-    gbus_sram_setup(&g_machine.bus, (uint32_t)rom_raw_len);
+    gbus_sram_setup(&g_machine.bus, g_rom_size);
     /* Per-game SRAM override for lock-on carts whose header carries no "RA"
      * marker (S3&K combined, standalone S&K). No-op when the header already
      * declared SRAM or the spec leaves sram_start at 0. */
     gbus_sram_set_geometry(&g_machine.bus,
                            g_game_spec.sram_start, g_game_spec.sram_end,
-                           (uint32_t)rom_raw_len);
+                           g_rom_size);
     runner_sram_init_and_load(rom_path);
 
 #if GENESIS_HAS_RECOMP_NET
     genesis_identity_sha256(rom_raw, rom_raw_len, s_rom_sha256);
 #endif
-    if(!genesis_mod_initialize(g_game_spec.short_name,rom_raw,rom_raw_len)) {
-        fputs("Cannot bind guarded mods to the verified original ROM\n",stderr);return 1;
-    }
     free(rom_raw);   /* glue_init copied what it needs */
 
     /* TCP debug server â€” only if debug.ini exists next to the exe.

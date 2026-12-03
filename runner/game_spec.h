@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include "game_video.h"
 #include "game_frame_data.h"
+#include "image_mods.h"
 struct RecompLauncherCModProvider;
 
 /*
@@ -312,6 +313,10 @@ typedef struct GameSpec {
     /* Optional scene-specific override of state_boundary_at_frame_end.
      * Appended so existing positional source initializers retain their fields. */
     int (*state_boundary_needs_frame_end)(void);
+    /* Built-in optional patches are title data; the engine owns their Mods
+     * controls, resource validation and guarded loaded-image transaction. */
+    const GenesisImageMod *image_mods;
+    size_t image_mod_count;
 } GameSpec;
 
 #define GAME_RESUME_PC_UNSUPPORTED UINT32_MAX

@@ -1563,7 +1563,8 @@ M68kiStatus m68k_interp_run_handler(uint32_t entry_pc) {
  * Cycle accounting runs per instruction (interp_account_cycles), the same
  * tail the generated code emits.
  * ------------------------------------------------------------------------- */
-M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc)
+static M68kiStatus run_live_body(uint32_t entry_pc, uint32_t *out_exit_pc,
+                                int native_return_abi)
 {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
@@ -1572,14 +1573,18 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
 
     int depth = 0;
     int trap_depth = 0;   /* TRAPs taken inside the capsule, not yet RTE'd */
+    uint64_t retired = 0;
+    /* A yielded instruction may deliver another interpreted IRQ body. Keep
+     * this capsule's count local so the nested run cannot reset it. */
+#define LIVE_RETURN(status) do { g_m68ki_insn_count = retired; return (status); } while (0)
     for (;;) {
         uint32_t pc = g_cpu.PC & 0xFFFFFFu;
-        if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
+        if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; LIVE_RETURN(M68KI_HALT_BADADDR); }
         if (interp_game_hook(pc)) {
             /* Implicit RTS: at depth 0 the capsule's own return (peeked). */
             if (depth == 0) {
                 if (out_exit_pc) *out_exit_pc = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
-                return M68KI_OK;
+                LIVE_RETURN(M68KI_OK);
             }
             g_cpu.PC = pop32_rts() & 0xFFFFFFu;
             depth--;
@@ -1589,7 +1594,7 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
         M68KInstr ins;
         if (!m68k_decode(busview(), pc, &ins)) {
             g_m68ki_bad_pc = pc; g_m68ki_bad_op = m68k_read16(pc);
-            return M68KI_HALT_UNIMPL;
+            LIVE_RETURN(M68KI_HALT_UNIMPL);
         }
 
         /* Depth-0 subroutine return: peek, don't pop (A7-neutral). */
@@ -1598,8 +1603,18 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
                                ? m68k_read32(g_cpu.A[7] + 2u)
                                : m68k_read32(g_cpu.A[7]);
             if (out_exit_pc) *out_exit_pc = ret & 0xFFFFFFu;
+            if (native_return_abi && ins.mnemonic == MN_RTR) {
+                uint16_t ccr = m68k_read16(g_cpu.A[7]);
+                g_cpu.SR = (uint16_t)((g_cpu.SR & 0xFF00u) | (ccr & 0xFFu));
+                g_cpu.A[7] += 6u;
+                g_cpu.PC = ret & 0xFFFFFFu;
+                g_rte_pending = 1;
+                interp_account_cycles(&ins);
+                ++retired;
+                LIVE_RETURN(M68KI_OK);
+            }
             ++g_m68ki_retired_capsule_returns;
-            return M68KI_OK;
+            LIVE_RETURN(M68KI_OK);
         }
 
         /* RTE: generated-code semantics — no exception frame was pushed by
@@ -1609,18 +1624,25 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
         /* An RTE closing a TRAP taken inside this capsule pops normally. */
         if (ins.mnemonic == MN_RTE && trap_depth == 0) {
             g_cpu.A[7] += 4u * (uint32_t)depth;
+            if (native_return_abi) {
+                g_cpu.SR = (uint16_t)m68k_read16(g_cpu.A[7]);
+                g_cpu.A[7] += 2u;
+                g_cpu.PC = m68k_read32(g_cpu.A[7]);
+                g_cpu.A[7] += 4u;
+            }
             g_rte_pending = 1;
             interp_account_cycles(&ins);
-            return M68KI_OK;
+            ++retired;
+            LIVE_RETURN(M68KI_OK);
         }
 
         uint32_t next;
         s_illegal_ea = 0;
         M68kiStatus st = exec_one(&ins, &next);
-        if (st != M68KI_OK) return st;
+        if (st != M68KI_OK) LIVE_RETURN(st);
         if (s_illegal_ea) {
             g_m68ki_bad_pc = ins.addr; g_m68ki_bad_op = ins.words[0];
-            return M68KI_HALT_UNIMPL;
+            LIVE_RETURN(M68KI_HALT_UNIMPL);
         }
         g_cpu.PC = next & 0xFFFFFFu;
         interp_account_cycles(&ins);
@@ -1634,8 +1656,16 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
         else if (ins.mnemonic == MN_RTE && trap_depth > 0)
             trap_depth--;
 
-        if (++g_m68ki_insn_count > M68KI_INSN_GUARD) {
-            g_m68ki_bad_pc = g_cpu.PC; return M68KI_HALT_GUARD;
+        g_m68ki_insn_count = ++retired;
+        if (retired > M68KI_INSN_GUARD) {
+            g_m68ki_bad_pc = g_cpu.PC; LIVE_RETURN(M68KI_HALT_GUARD);
         }
     }
+#undef LIVE_RETURN
 }
+
+M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc)
+{ return run_live_body(entry_pc, out_exit_pc, 0); }
+
+M68kiStatus m68k_interp_run_native_body(uint32_t entry_pc, uint32_t *out_exit_pc)
+{ return run_live_body(entry_pc, out_exit_pc, 1); }
