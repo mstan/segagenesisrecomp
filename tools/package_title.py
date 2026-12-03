@@ -336,6 +336,40 @@ def common_notices(stage: Path, roots: dict) -> None:
     (dest / 'LuaCoco.txt').write_text(text[start:text.index('*/', start)], encoding='utf-8')
 
 
+def documentation_update(source: Path, built_commit: str, requested: str,
+                         declared: set[Path], payload: dict[str, Path]) -> tuple[dict[Path, bytes], dict]:
+    """Read only existing shipped Markdown changes from verified default history."""
+    commit = git(source, 'rev-parse', '--verify', '--end-of-options', requested + '^{commit}')
+    if subprocess.run(['git', '-C', str(source), 'merge-base', '--is-ancestor', built_commit, commit],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        raise ValueError('Documentation ref must descend from the compiled title commit')
+    identity = default_lineage(source, commit)
+    allowed = {path.resolve().relative_to(source).as_posix(): path.resolve()
+               for path in payload.values() if path.resolve() in declared}
+    changes = subprocess.check_output(['git', '-C', str(source), 'diff', '--raw', '-z',
+        '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', built_commit, commit, '--'])
+    entries = changes.split(b'\0')
+    if entries[-1] != b'':
+        raise ValueError('Invalid documentation diff')
+    entries.pop()
+    if len(entries) % 2:
+        raise ValueError('Invalid documentation diff')
+    overrides = {}
+    paths = []
+    for header, name in zip(entries[::2], entries[1::2]):
+        fields = header[1:].split() if header.startswith(b':') else []
+        relative = name.decode('utf-8')
+        if (len(fields) != 5 or fields[4] != b'M' or
+                fields[0] not in (b'100644', b'100755') or fields[0] != fields[1] or
+                relative not in allowed):
+            raise ValueError('Documentation ref may only modify existing declared shipped title Markdown: ' + relative)
+        overrides[allowed[relative]] = subprocess.check_output(
+            ['git', '-C', str(source), 'show', '--no-ext-diff', '--no-textconv', commit + ':' + relative])
+        paths.append(relative)
+    identity['paths'] = sorted(paths)
+    return overrides, identity
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--title', type=Path, required=True)
@@ -347,6 +381,7 @@ def main() -> int:
     parser.add_argument('--runtime-dir', action='append', type=Path, default=[])
     parser.add_argument('--configuration', default='Release')
     parser.add_argument('--tools-python', help='Build-host Python containing the engine release requirements')
+    parser.add_argument('--documentation-ref', help='Merged title ref containing only shipped Markdown updates')
     parser.add_argument('--replace', action='store_true')
     args = parser.parse_args()
     build, output, manifest = args.build_dir.resolve(), args.output.resolve(), args.title.resolve()
@@ -397,8 +432,9 @@ def main() -> int:
     executable_paths = []
     payload = {}
     version_templates = set()
+    declared_documentation = set()
 
-    def add(source: Path, destination: str, extensions=None, *, substitute_version=False, exclude=()):
+    def add(source: Path, destination: str, extensions=None, *, substitute_version=False, exclude=(), documentation=False):
         if substitute_version and not source.is_file():
             raise ValueError('Version substitution requires a declared text file')
         for path, name in resources(source, destination, tracked=not source.resolve().is_relative_to(build), extensions=extensions):
@@ -411,6 +447,10 @@ def main() -> int:
             payload[name] = path
             if substitute_version:
                 version_templates.add(name)
+            if (documentation and path.suffix.lower() == '.md' and
+                    path.resolve().is_relative_to(roots['source']) and
+                    not path.resolve().is_relative_to(build)):
+                declared_documentation.add(path.resolve())
 
     for program in programs:
         record = built[program['target']]
@@ -462,7 +502,7 @@ def main() -> int:
             continue
         source = resource_path(spec['source'], roots, suffix)
         add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'),
-            substitute_version=spec.get('substitute_version', False))
+            substitute_version=spec.get('substitute_version', False), documentation=bool(args.documentation_ref))
     music_payload, music_identity = custom_music_resources(programs, built, roots, cache, args.platform)
     for source, destination in music_payload:
         add(source, destination)
@@ -470,6 +510,10 @@ def main() -> int:
         public['custom_music'] = music_identity
     if any(name.casefold() == 'source.json' for name in payload):
         raise ValueError('SOURCE.json is generated from the checked build, not a title resource')
+    documentation = {}
+    if args.documentation_ref:
+        documentation, public['documentation'] = documentation_update(
+            roots['source'], info['source_commit'], args.documentation_ref, declared_documentation, payload)
     work = build / 'package-work' / uuid.uuid4().hex
     stage = work / 'stage'
     stage.mkdir(parents=True)
@@ -478,7 +522,12 @@ def main() -> int:
         for name, source in payload.items():
             destination = stage / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if name in version_templates:
+            if source.resolve() in documentation:
+                data = documentation[source.resolve()]
+                if name in version_templates:
+                    data = data.replace(b'@VERSION@', info['version'].encode('utf-8'))
+                destination.write_bytes(data)
+            elif name in version_templates:
                 text = source.read_text(encoding='utf-8').replace('@VERSION@', info['version'])
                 destination.write_text(text, encoding='utf-8')
             else:
