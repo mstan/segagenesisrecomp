@@ -62,13 +62,18 @@ static void hex_digest(const uint8_t *rom,size_t size,char out[65])
 static int fail(char *error,size_t size,const char *message)
 {if(error && size)snprintf(error,size,"%s",message);return 0;}
 
-int s3_sound_read_source(const uint8_t *rom,size_t size,S3SoundSource *out,char *error,size_t error_size)
+static int source_buffers(const uint8_t *rom,size_t size,S3SoundSource *out,char *error,size_t error_size)
 {
     if(!rom || !out || (size!=0x200000 && size!=0x400000))
         return fail(error,error_size,"Unsupported sound-source ROM size");
     uintptr_t a=(uintptr_t)rom,b=(uintptr_t)out;
     if((b>=a && b-a<size) || (a>=b && a-b<sizeof *out))
         return fail(error,error_size,"Sound-source output aliases the ROM");
+    return 1;
+}
+int s3_sound_read_source(const uint8_t *rom,size_t size,S3SoundSource *out,char *error,size_t error_size)
+{
+    if(!source_buffers(rom,size,out,error,error_size))return 0;
     char hash[65];hex_digest(rom,size,hash);
     if(size==0x400000 && strcmp(hash,"fba0677fde9f76df93f3e98d6310d8af68b9847bde16e253d73cd4dd8134ed23") && strcmp(hash,"fa52ac946dfd576538d00aa858b790b9d81a1217e25aa5193693a4e57f4f89d9") && strcmp(hash,"ce7b4d8807512aab4b9aa771654c66a019d1f17b0c9dc96a5ee7ca7fba0c2019") && rom[0x2001F0]=='J'){
         /* The supported Steam dump differs only in the locked-on region
@@ -85,6 +90,12 @@ int s3_sound_read_source(const uint8_t *rom,size_t size,S3SoundSource *out,char 
     int combined=!strcmp(hash,"fba0677fde9f76df93f3e98d6310d8af68b9847bde16e253d73cd4dd8134ed23") ||
         !strcmp(hash,"fa52ac946dfd576538d00aa858b790b9d81a1217e25aa5193693a4e57f4f89d9");
     if(!s3 && !sk && !combined)return fail(error,error_size,"Clone Driver requires a supported original Sonic 3-family ROM");
+    return s3_sound_read_loaded_source(rom,size,s3,out,error,error_size);
+}
+int s3_sound_read_loaded_source(const uint8_t *rom,size_t size,int s3,S3SoundSource *out,char *error,size_t error_size)
+{
+    if(!source_buffers(rom,size,out,error,error_size))return 0;
+    if(s3!=0 && s3!=1)return fail(error,error_size,"Unsupported sound-source layout");
     S3SoundSource source;memset(&source,0,sizeof source);source.rom_size=(uint32_t)size;source.standalone_sonic3=(uint8_t)s3;
     if(s3)memcpy(source.z80,rom+0xE6000,7167); /* original byte-copy count */
     else if(!kos(rom,size,0xF6960,source.z80,0x1300) ||
@@ -97,6 +108,8 @@ int s3_sound_read_source(const uint8_t *rom,size_t size,S3SoundSource *out,char 
     source.voice_bank=(uint16_t)le16(source.z80+0x1302);
     source.modulation_pointers=(uint16_t)le16(source.z80+0x1308);
     source.volume_pointers=(uint16_t)le16(source.z80+0x130A);
+    if(source.volume_pointers>sizeof source.z80-8u*2u)
+        return fail(error,error_size,"Sound envelope pointer table is out of bounds");
     unsigned first_volume=0x2000;
     for(unsigned i=0;i<8;i++){
         unsigned ptr=le16(source.z80+source.volume_pointers+2*i);

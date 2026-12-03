@@ -4,8 +4,9 @@
 #include <stdint.h>
 #include "smps_profile.h"
 
-/* Verified retail sound data, reconstructed exactly as the game's own loader
- * installs it. No music, instruments, envelopes or samples are stored in C. */
+/* Cartridge sound data decoded with its validated layout, including valid
+ * changes to the loaded image. No music, instruments, envelopes or samples
+ * are stored in C. */
 typedef struct S3SoundSource {
     uint8_t z80[0x2000];
     uint32_t rom_size;
@@ -17,6 +18,12 @@ typedef struct S3SoundSource {
 
 int s3_sound_read_source(const uint8_t *rom, size_t rom_size,
                          S3SoundSource *out, char *error, size_t error_size);
+/* The runner has already validated this loaded cartridge before applying mods.
+ * Its immutable title selection supplies the layout; decode the current mutable
+ * image without requiring its contents to remain identical to the retail file.
+ * Untrusted donor files must continue to use s3_sound_read_source instead. */
+int s3_sound_read_loaded_source(const uint8_t *rom,size_t rom_size,int standalone_sonic3,
+                                S3SoundSource *out,char *error,size_t error_size);
 int s3_sound_read_prototype(const uint8_t *rom, size_t rom_size,
                             S3SoundSource *out, char *error, size_t error_size);
 /* Zero means unavailable in this cartridge (notably locked-on S3 songs when
@@ -49,12 +56,22 @@ typedef struct S3SoundPCMLayout {
 int s3_sound_build_pcm(const uint8_t *rom,size_t rom_size,
                        const S3SoundPCMLayout *layout,uint8_t *bank,size_t capacity,
                        uint32_t *used,char *error,size_t error_size);
+int s3_sound_build_pcm_from_source(const uint8_t *rom,size_t rom_size,
+                                   const S3SoundSource *source,const S3SoundPCMLayout *layout,
+                                   uint8_t *bank,size_t capacity,uint32_t *used,
+                                   char *error,size_t error_size);
 /* The bank already contains the compiled software-only program at $400000.
  * This fills its empty pointer tables and appends ROM-derived sequences,
  * instruments and envelopes. PCM sample preparation is a separate step. */
 int s3_sound_build_sequences(const uint8_t *rom,size_t rom_size,
                              const S3SoundLayout *layout,uint8_t *bank,size_t capacity,
                              S3SoundAssetStats *stats,char *error,size_t error_size);
+/* These variants consume a source already decoded from the loaded image, so
+ * later preparation does not re-hash and reject valid in-memory mod writes. */
+int s3_sound_build_sequences_from_source(const uint8_t *rom,size_t rom_size,
+                                         const S3SoundSource *source,const S3SoundLayout *layout,
+                                         uint8_t *bank,size_t capacity,S3SoundAssetStats *stats,
+                                         char *error,size_t error_size);
 /* Append prototype music without replacing the host cartridge's SFX or
  * envelopes. The software program reserves PSG slots 65..103 and modulation
  * slots 9..18 for this donor. Existing PCM remains the retail cartridge's. */
@@ -83,4 +100,11 @@ int s3_sound_build_track(const uint8_t *rom,size_t rom_size,unsigned donor,
                          const uint8_t *program,uint8_t *bank,size_t capacity,
                          uint32_t *used,unsigned *next_sample,S3SoundMusicCache *cache,
                          char *error,size_t error_size);
+int s3_sound_build_track_from_source(const uint8_t *rom,size_t rom_size,
+                                      const S3SoundSource *source,unsigned donor,
+                                      unsigned source_song,unsigned target,
+                                      const S3SoundLayout *layout,const S3SoundPCMLayout *pcm,
+                                      const uint8_t *program,uint8_t *bank,size_t capacity,
+                                      uint32_t *used,unsigned *next_sample,S3SoundMusicCache *cache,
+                                      char *error,size_t error_size);
 #endif
