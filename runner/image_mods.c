@@ -2,7 +2,12 @@
 #include "app_config.h"
 #include "genesis_runtime.h"
 #include "mod_transaction.h"
+#ifndef GENESIS_IMAGE_MODS_PARSER
+#define GENESIS_IMAGE_MODS_PARSER 0
+#endif
+#if GENESIS_IMAGE_MODS_PARSER
 #include "ips_patch.h"
+#endif
 
 #include <ctype.h>
 #include <limits.h>
@@ -15,10 +20,12 @@ static size_t s_count;
 static unsigned char *s_enabled;
 static char s_settings[600], s_resources[600], s_error[256];
 
+#if GENESIS_IMAGE_MODS_PARSER
 static void describe_error(const GenesisImageMod *mod, const char *problem)
 {
     snprintf(s_error, sizeof s_error, "%s: %s", mod->name, problem);
 }
+#endif
 
 static int valid_hash(const char *text)
 {
@@ -29,6 +36,7 @@ static int valid_hash(const char *text)
     return 1;
 }
 
+#if GENESIS_IMAGE_MODS_PARSER
 static int hash_matches(const void *bytes, size_t size, const char *expected)
 {
     static const char digits[] = "0123456789abcdef";
@@ -39,6 +47,7 @@ static int hash_matches(const void *bytes, size_t size, const char *expected)
             expected[2 * i + 1] != digits[hash[i] & 15]) return 0;
     return 1;
 }
+#endif
 
 static int mod_index(const char *id)
 {
@@ -65,6 +74,10 @@ int genesis_image_mods_configure(const GenesisImageMod *mods, size_t count,
     s_count = 0;
     s_error[0] = 0;
     if (!count) return 1;
+#if !GENESIS_IMAGE_MODS_PARSER
+    snprintf(s_error, sizeof s_error, "Image mods are unavailable in this application.");
+    return 0;
+#endif
     if (!mods || count > INT_MAX / 2 || count > (SIZE_MAX - 32u) / 220u ||
         !settings_path || !resource_root ||
         strlen(settings_path) >= sizeof s_settings ||
@@ -140,6 +153,7 @@ void genesis_image_mods_save(FILE *file)
                 s_mods[i].id, s_enabled[i]);
 }
 
+#if GENESIS_IMAGE_MODS_PARSER
 static int read_patch(const GenesisImageMod *mod, uint8_t **bytes, size_t *size)
 {
     char path[1200];
@@ -249,6 +263,9 @@ done:
     free(outputs); free(patches); free(plan);
     return result;
 }
+#else
+int genesis_image_mods_apply(void) { return s_count == 0; }
+#endif
 
 const char *genesis_image_mods_error(void) { return s_error; }
 

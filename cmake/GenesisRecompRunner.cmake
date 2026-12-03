@@ -62,6 +62,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     host_atomic_file.c
     persist_writer.c
     mod_transaction.c
+    image_mods.c
     rb_state.c
     rb_capture.c
     rb_probe.c
@@ -120,6 +121,7 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     host_atomic_file.c
     persist_writer.c
     mod_transaction.c
+    image_mods.c
     rb_state.c
     rb_probe.c
     local_states.c
@@ -157,6 +159,14 @@ endfunction()
 # Build requirements the runner places on the executable that links it.
 function(genesisrecomp_runner_target target)
     genesisrecomp_z80_target(${target})
+    # Launcher integration may append its parser sources after this call.
+    # Resolve the optional shared parser once the target's source list settles.
+    get_target_property(_image_parser_deferred ${target} GENESIS_IMAGE_MODS_PARSER_DEFERRED)
+    if(NOT _image_parser_deferred)
+        set_property(TARGET ${target} PROPERTY GENESIS_IMAGE_MODS_PARSER_DEFERRED ON)
+        cmake_language(EVAL CODE
+            "cmake_language(DEFER CALL _genesisrecomp_image_mods_target [[${target}]])")
+    endif()
     target_compile_definitions(${target} PRIVATE
         GENESIS_BUILD_PROFILE="${GENESIS_BUILD_PROFILE}"
         GENESIS_EXECUTION_PROFILE="${GENESIS_EXECUTION_PROFILE}"
@@ -253,6 +263,57 @@ function(_genesisrecomp_norm out path base)
     get_filename_component(_real "${path}" REALPATH)
     string(TOLOWER "${_real}" _real)
     set(${out} "${_real}" PARENT_SCOPE)
+endfunction()
+
+# Reuse recomp-ui's pure IPS/BPS implementation without adopting its GUI or
+# copying a parser into the engine/title. Existing UI-enabled targets already
+# compile these exact sources; non-UI targets can use the supported UI root.
+# A neutral consumer without that checkout keeps working with no image mods.
+function(_genesisrecomp_image_mods_target target)
+    get_target_property(_sources ${target} SOURCES)
+    get_target_property(_source_dir ${target} SOURCE_DIR)
+    set(_common "")
+    foreach(_source IN LISTS _sources)
+        if(_source MATCHES "^\\$<")
+            continue()
+        endif()
+        if(_source MATCHES "(^|[/\\\\])ips_patch\\.c$")
+            if(NOT IS_ABSOLUTE "${_source}")
+                set(_source "${_source_dir}/${_source}")
+            endif()
+            get_filename_component(_common "${_source}" DIRECTORY)
+            if(EXISTS "${_common}/ips_patch.h" AND EXISTS "${_common}/crc32.c")
+                break()
+            endif()
+            set(_common "")
+        endif()
+    endforeach()
+    if(NOT _common AND DEFINED RECOMP_UI_ROOT
+       AND EXISTS "${RECOMP_UI_ROOT}/src/common/ips_patch.c"
+       AND EXISTS "${RECOMP_UI_ROOT}/src/common/ips_patch.h"
+       AND EXISTS "${RECOMP_UI_ROOT}/src/common/crc32.c")
+        set(_common "${RECOMP_UI_ROOT}/src/common")
+    endif()
+    if(NOT _common)
+        target_compile_definitions(${target} PRIVATE GENESIS_IMAGE_MODS_PARSER=0)
+        return()
+    endif()
+    set(_have "")
+    foreach(_source IN LISTS _sources)
+        if(NOT _source MATCHES "^\\$<")
+            _genesisrecomp_norm(_normalized "${_source}" "${_source_dir}")
+            list(APPEND _have "${_normalized}")
+        endif()
+    endforeach()
+    foreach(_file ips_patch.c crc32.c)
+        _genesisrecomp_norm(_normalized "${_common}/${_file}" "${_source_dir}")
+        if(NOT _normalized IN_LIST _have)
+            target_sources(${target} PRIVATE "${_common}/${_file}")
+            list(APPEND _have "${_normalized}")
+        endif()
+    endforeach()
+    target_include_directories(${target} PRIVATE "${_common}")
+    target_compile_definitions(${target} PRIVATE GENESIS_IMAGE_MODS_PARSER=1)
 endfunction()
 
 function(_genesisrecomp_reconcile_runner_targets)
