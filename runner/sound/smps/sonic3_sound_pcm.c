@@ -10,11 +10,12 @@ static int fail(char *e,size_t n,const char *text)
 {if(e && n)snprintf(e,n,"%s",text);return 0;}
 static int range(uint32_t a,size_t n,size_t limit,uint32_t BASE)
 {return a>=BASE && a-BASE<=limit && n<=limit-(a-BASE);}
-int s3_sound_build_pcm(const uint8_t *rom,size_t size,const S3SoundPCMLayout *l,
-                       uint8_t *bank,size_t capacity,uint32_t *used,char *e,size_t en)
+static int build_pcm(const uint8_t *rom,size_t size,const S3SoundSource *decoded,
+                      const S3SoundPCMLayout *l,uint8_t *bank,size_t capacity,uint32_t *used,char *e,size_t en)
 {
     const uint32_t BASE=l && l->profile ? l->profile->bank_base : 0;
-    if(!l || !l->profile || !BASE || !bank || !used || capacity>0x400000 || *used>capacity ||
+    if(!rom || !l || !l->profile || !BASE || !bank || !used || capacity>0x400000 || *used>capacity ||
+       (decoded && (decoded->rom_size!=size || (size!=0x200000 && size!=0x400000))) ||
        l->sample_count<DRUMS+1 || l->sample_count>MAX_SAMPLES ||
        l->sega_id<=0x80+DRUMS || l->sega_id>0x80+l->sample_count ||
        !range(l->sample_table,l->sample_count*10+2,*used,BASE) ||
@@ -24,7 +25,8 @@ int s3_sound_build_pcm(const uint8_t *rom,size_t size,const S3SoundPCMLayout *l,
     if((b>=a && b-a<size) || (a>=b && a-b<capacity))
         return fail(e,en,"PCM output aliases ROM");
     S3SoundSource s;
-    if(!s3_sound_read_source(rom,size,&s,e,en))return 0;
+    if(decoded)s=*decoded;
+    else if(!s3_sound_read_source(rom,size,&s,e,en))return 0;
     const uint8_t *map=bank+(s.standalone_sonic3?l->map_s3:l->map_sk)-BASE;
     uint8_t descriptors[MAX_SAMPLES*10];
     memcpy(descriptors,bank+l->sample_table-BASE,l->sample_count*10);
@@ -76,4 +78,14 @@ int s3_sound_build_pcm(const uint8_t *rom,size_t size,const S3SoundPCMLayout *l,
     sega[1]=(uint8_t)((sega_rate*256u+12550u)/25100u);
     put32(sega+2,BASE+cursor);memcpy(bank+cursor,rom+SEGA_START,SEGA_BYTES);cursor+=SEGA_BYTES;put32(sega+6,BASE+cursor);
     *used=cursor;if(e && en)*e=0;return 1;
+}
+int s3_sound_build_pcm(const uint8_t *rom,size_t size,const S3SoundPCMLayout *l,
+                       uint8_t *bank,size_t capacity,uint32_t *used,char *e,size_t en)
+{return build_pcm(rom,size,NULL,l,bank,capacity,used,e,en);}
+int s3_sound_build_pcm_from_source(const uint8_t *rom,size_t size,const S3SoundSource *source,
+                                   const S3SoundPCMLayout *l,uint8_t *bank,size_t capacity,
+                                   uint32_t *used,char *e,size_t en)
+{
+    if(!source)return 0;
+    return build_pcm(rom,size,source,l,bank,capacity,used,e,en);
 }

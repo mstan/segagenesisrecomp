@@ -292,16 +292,20 @@ static int envelopes(Convert *c,const S3SoundLayout *l)
     }
     return !c->bad;
 }
-int s3_sound_build_sequences(const uint8_t *rom,size_t size,const S3SoundLayout *l,
-                             uint8_t *bank,size_t capacity,S3SoundAssetStats *stats,char *error,size_t error_size)
+static int build_sequences(const uint8_t *rom,size_t size,const S3SoundSource *decoded,
+                            const S3SoundLayout *l,uint8_t *bank,size_t capacity,
+                            S3SoundAssetStats *stats,char *error,size_t error_size)
 {
     const uint32_t BASE=l && l->profile ? l->profile->bank_base : 0;
-    if(!l || !l->profile || !BASE || !bank || capacity>0x400000 || (capacity&1) || l->program_size>capacity || l->program_size<84){if(error && error_size)snprintf(error,error_size,"Invalid sound output layout");return 0;}
+    if(!rom || !l || !l->profile || !BASE || !bank || capacity>0x400000 || (capacity&1) || l->program_size>capacity || l->program_size<84 ||
+       (decoded && (decoded->rom_size!=size || (size!=0x200000 && size!=0x400000)))){if(error && error_size)snprintf(error,error_size,"Invalid sound output layout");return 0;}
     uintptr_t a=(uintptr_t)rom,b=(uintptr_t)bank;
     if((b>=a && b-a<size) || (a>=b && a-b<capacity)){if(error && error_size)snprintf(error,error_size,"Sound output aliases ROM");return 0;}
     Convert *c=(Convert*)calloc(1,sizeof *c);if(!c)return 0;
     c->profile=l->profile;c->rom=rom;c->bank=bank;c->capacity=capacity;c->cursor=l->program_size;
-    int ok=s3_sound_read_source(rom,size,&c->source,error,error_size);
+    int ok;
+    if(decoded){c->source=*decoded;ok=1;}
+    else ok=s3_sound_read_source(rom,size,&c->source,error,error_size);
     if(ok)ok=table(c,l->music_index,51*4) && table(c,l->sound_index,169*4) && table(c,l->psg_index,51*4) && table(c,l->modulation_index,8*4);
     c->cursor=(c->cursor+1)&~(size_t)1;
     unsigned failed_id=0;int music=1;
@@ -323,6 +327,16 @@ int s3_sound_build_sequences(const uint8_t *rom,size_t size,const S3SoundLayout 
     if(ok){c->stats.bytes=(uint32_t)c->cursor;if(stats)*stats=c->stats;if(error && error_size)*error=0;}
     else if(error && error_size)snprintf(error,error_size,"Unable to convert %s $%02X at $%06X, command $%02X",music?"music":"SFX",failed_id,c->last_pc,c->last_op);
     free(c);return ok;
+}
+int s3_sound_build_sequences(const uint8_t *rom,size_t size,const S3SoundLayout *l,
+                             uint8_t *bank,size_t capacity,S3SoundAssetStats *stats,char *error,size_t error_size)
+{return build_sequences(rom,size,NULL,l,bank,capacity,stats,error,error_size);}
+int s3_sound_build_sequences_from_source(const uint8_t *rom,size_t size,const S3SoundSource *source,
+                                         const S3SoundLayout *l,uint8_t *bank,size_t capacity,
+                                         S3SoundAssetStats *stats,char *error,size_t error_size)
+{
+    if(!source)return 0;
+    return build_sequences(rom,size,source,l,bank,capacity,stats,error,error_size);
 }
 int s3_sound_build_prototype_music(const uint8_t *rom,size_t size,const S3SoundLayout *l,
                                    uint8_t *bank,size_t capacity,uint32_t *used,int standalone_s3,
@@ -401,16 +415,19 @@ void s3_sound_music_cache_free(S3SoundMusicCache *cache)
         PreparedMusicDonor *p=cache->donors[d];if(p){free(p->samples);free(p);cache->donors[d]=NULL;}
     }
 }
-int s3_sound_build_track(const uint8_t *rom,size_t size,unsigned donor,unsigned song,unsigned target,
-                         const S3SoundLayout *l,const S3SoundPCMLayout *pcm,const uint8_t *program,
-                         uint8_t *bank,size_t cap,uint32_t *used,unsigned *next_sample,
-                         S3SoundMusicCache *cache,
-                         char *error,size_t error_size)
+static int build_track(const uint8_t *rom,size_t size,const S3SoundSource *decoded,
+                        unsigned donor,unsigned song,unsigned target,
+                        const S3SoundLayout *l,const S3SoundPCMLayout *pcm,const uint8_t *program,
+                        uint8_t *bank,size_t cap,uint32_t *used,unsigned *next_sample,
+                        S3SoundMusicCache *cache,char *error,size_t error_size)
 {
     const uint32_t BASE=l && l->profile ? l->profile->bank_base : 0;
     if(!rom||!l||!l->profile||!BASE||!pcm||pcm->profile!=l->profile||!program||!bank||!used||!next_sample||!cache||donor>=l->profile->donor_count||l->profile->donor_count>GENESIS_SMPS_MAX_DONORS||
        !target||target>51||*used<l->program_size||*used>cap||cap>0x400000||
-       l->psg_index<BASE||l->psg_index-BASE+256*4>l->program_size||pcm->sample_count<126)return 0;
+       l->psg_index<BASE||l->psg_index-BASE+256*4>l->program_size||pcm->sample_count<126 ||
+       (decoded && (decoded->rom_size!=size || (size!=0x200000 && size!=0x400000) ||
+                    donor<=S3_DONOR_WAI || donor==S3_DONOR_SEP14 ||
+                    (donor==S3_DONOR_PROTO && !decoded->prototype))))return 0;
     uint32_t dest=(*used+1)&~1u;if(dest>cap||cap-dest<0x8000)return 0;
     /* Retail PSG envelope $26 differs between Sonic 3 and S&K. Keep their
      * tables separate when several events use different cartridges. */
@@ -429,7 +446,8 @@ int s3_sound_build_track(const uint8_t *rom,size_t size,unsigned donor,unsigned 
         c=calloc(1,sizeof *c);if(!c)goto done;
         c->profile=l->profile;c->rom=rom;c->bank=bank;c->capacity=cap;c->cursor=dest;c->psg_base=psg_base;c->mod_base=donor==S3_DONOR_PROTO?8:18;c->drums=drums;
         if(!prepared->source_valid){
-            prepared->source_valid=donor==S3_DONOR_PROTO?s3_sound_read_prototype(rom,size,&prepared->source,error,error_size):s3_sound_read_source(rom,size,&prepared->source,error,error_size);
+            if(decoded){prepared->source=*decoded;prepared->source_valid=1;}
+            else prepared->source_valid=donor==S3_DONOR_PROTO?s3_sound_read_prototype(rom,size,&prepared->source,error,error_size):s3_sound_read_source(rom,size,&prepared->source,error,error_size);
             if(!prepared->source_valid)goto done;
         }
         c->source=prepared->source;
@@ -444,7 +462,8 @@ int s3_sound_build_track(const uint8_t *rom,size_t size,unsigned donor,unsigned 
             prepared->samples=calloc(1,0x400000);if(!prepared->samples)goto done;
             memcpy(prepared->samples,program,l->program_size);prepared->sample_used=l->program_size;
             if(!legacy&&!(donor==S3_DONOR_PROTO?s3_sound_build_prototype_pcm(rom,size,pcm,prepared->samples,0x400000,&prepared->sample_used,error,error_size):
-                                       s3_sound_build_pcm(rom,size,pcm,prepared->samples,0x400000,&prepared->sample_used,error,error_size)))goto done;
+                decoded?s3_sound_build_pcm_from_source(rom,size,&prepared->source,pcm,prepared->samples,0x400000,&prepared->sample_used,error,error_size):
+                        s3_sound_build_pcm(rom,size,pcm,prepared->samples,0x400000,&prepared->sample_used,error,error_size)))goto done;
         }
         unsigned rate,length,flags=2;const uint8_t *wave;
         if(legacy){
@@ -473,6 +492,20 @@ int s3_sound_build_track(const uint8_t *rom,size_t size,unsigned donor,unsigned 
 done:
     if(!ok&&error&&error_size&&!*error)snprintf(error,error_size,"Unable to prepare %s $%02X from music source %u",stage,item,donor);
     free(legacy);free(c);return ok;
+}
+int s3_sound_build_track(const uint8_t *rom,size_t size,unsigned donor,unsigned song,unsigned target,
+                         const S3SoundLayout *l,const S3SoundPCMLayout *pcm,const uint8_t *program,
+                         uint8_t *bank,size_t cap,uint32_t *used,unsigned *next_sample,
+                         S3SoundMusicCache *cache,char *error,size_t error_size)
+{return build_track(rom,size,NULL,donor,song,target,l,pcm,program,bank,cap,used,next_sample,cache,error,error_size);}
+int s3_sound_build_track_from_source(const uint8_t *rom,size_t size,const S3SoundSource *source,
+                                      unsigned donor,unsigned song,unsigned target,
+                                      const S3SoundLayout *l,const S3SoundPCMLayout *pcm,const uint8_t *program,
+                                      uint8_t *bank,size_t cap,uint32_t *used,unsigned *next_sample,
+                                      S3SoundMusicCache *cache,char *error,size_t error_size)
+{
+    if(!source)return 0;
+    return build_track(rom,size,source,donor,song,target,l,pcm,program,bank,cap,used,next_sample,cache,error,error_size);
 }
 int s3_sound_build_event(const uint8_t *rom,size_t size,unsigned donor,unsigned theme,unsigned target,
                          const S3SoundLayout *l,const S3SoundPCMLayout *pcm,const uint8_t *program,
