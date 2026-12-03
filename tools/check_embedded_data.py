@@ -4,18 +4,79 @@
 Instruction ranges come from the actual emitted instruction markers, decoded
 again by GenesisRecomp with the same decoder. Only those exact bytes qualify
 as compiled code. Assets, tables, sound data and image paths do not. An asset
-file never receives the instruction-code exemption. The window classification
+file never receives the instruction-code exemption. Complete, source-attributed
+software constants are reported separately from cartridge instructions. The window classification
 and validated PE-relocation handling follow nesrecomp's release checker; these
 unchanged mechanisms are candidates for future shared tooling.
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
 import sys
 
 WINDOW = 16
+
+# Complete, independently sourced software objects, never cartridge offsets or
+# arbitrary matching fragments. Hashes were checked against the full upstream
+# table and the full compiled object. This does not exempt a driver image or
+# assets. Partial matches outside a recognized complete object still fail;
+# another complete copy of one of these numeric objects is recognized again.
+# Keep only code-library / numeric algorithm constants here; game-content
+# tables must still be read from the player's loaded cartridge.
+SOFTWARE_CONSTANTS = (
+    ('ymfm-sine-attenuation', 512,
+     'a099b16dd3aa2f56cabc1fee590db31ee412ee361da4f0c67497092cf57c4776',
+     'YMFM abs_sin_attenuation::s_sin_table; BSD-3-Clause',
+     'runner/external/ymfm/src/ymfm_fm.ipp'),
+    ('deflate-length-extra-bits', 29,
+     '73aa5a9f081c8049aa00ae8cef554e85a334986d1e0af7af996f0f17f7aa0bad',
+     'DEFLATE length extra-bit counts; stb / recomp-mod-core',
+     'recomp-ui/src/third_party/stb_image_write.h:lengtheb; '
+     'external/shared-cores/recomp-mod-core/src/runtime.cpp:length_extra'),
+    ('ryu-min-block-2', 69,
+     '2ec90fef7ef2931c1b214e4a91cb4f505a84ee9039d5167b36c7324e44e92f4a',
+     'Ryu MIN_BLOCK_2 numeric-formatting table; Apache-2.0 OR BSL-1.0',
+     'https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/'
+     'libstdc++-v3/src/c++17/ryu/d2fixed_full_table.h'),
+)
+
+
+class SoftwareConstants:
+    """Recognize full proved objects around a possible cartridge coincidence."""
+
+    def __init__(self, blob: bytes):
+        self.blob = blob
+        self.native = blob.startswith((b'MZ', b'\x7fELF'))
+        self.proofs: list[dict] = []
+
+    def contains(self, offset: int, size: int) -> bool:
+        if not self.native:
+            return False
+        for proof in self.proofs:
+            if proof['start'] <= offset and offset + size <= proof['end']:
+                return True
+        for name, length, expected, description, source in SOFTWARE_CONSTANTS:
+            # A linker may precede an aligned object with zero padding. Only
+            # zero bytes immediately next to the fully verified object count.
+            first = max(0, offset + size - length)
+            last = min(offset + 15, len(self.blob) - length)
+            for start in range(first, last + 1):
+                if hashlib.sha256(self.blob[start:start + length]).hexdigest() != expected:
+                    continue
+                begin = start
+                while begin > max(0, start - 15) and self.blob[begin - 1] == 0:
+                    begin -= 1
+                if not begin <= offset or offset + size > start + length:
+                    continue
+                self.proofs.append({'name': name, 'start': begin, 'object_start': start,
+                                    'end': start + length, 'bytes': length, 'sha256': expected,
+                                    'leading_zero_padding': start - begin,
+                                    'description': description, 'source': source})
+                return True
+        return False
 
 def linear(run: bytes) -> bool:
     if len(run) < 3:
@@ -152,20 +213,39 @@ def pe_relocation_bytes(blob: bytes) -> set[int]:
 
 
 
-def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int, wanted=None) -> list[dict]:
+def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int, wanted=None,
+             software: SoftwareConstants | None = None) -> list[dict]:
     # Windows of compiled instruction runs, wherever the image holds them.
     content = {run[i:i + window] for run in runs for i in range(len(run) - window + 1)}
     if wanted is None:
         wanted = wanted_windows(parts, window)
     relocated = pe_relocation_bytes(blob)
     present = set()
+    independent = set()
+    trivial_windows = set()
     for j in range(len(blob) - window + 1):
         w = blob[j:j + window]
-        if w in wanted and w not in present and not any(k in relocated for k in range(j, j + window)):
-            present.add(w)
+        if w not in wanted or w in present or w in trivial_windows:
+            continue
+        if trivial(w):
+            trivial_windows.add(w)
+            continue
+        if any(k in relocated for k in range(j, j + window)):
+            continue
+        can_be_data = w not in content and any(
+            (window - sum(parts[index]['code'][i:i + window])) * 2 >= window
+            for index, i in wanted[w])
+        if can_be_data and software is not None and software.contains(j, window):
+            independent.add(w)
+            continue
+        present.add(w)
     explained = [bytearray(len(p['data'])) for p in parts]
     data_hit = [bytearray(len(p['data'])) for p in parts]
-    for w in present:
+    independent_hit = [bytearray(len(p['data'])) for p in parts]
+    for w in independent:
+        for index, i in wanted[w]:
+            independent_hit[index][i:i + window] = b'\x01' * window
+    for w in present | independent:
         if trivial(w):
             continue
         for index, i in wanted[w]:
@@ -176,18 +256,19 @@ def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int, wan
                 for k in range(i, i + window):
                     if code[k] or w in content:
                         explained[index][k] = 1
-            else:
+            elif w in present:
                 for k in range(i, i + window):
                     if not code[k]:
                         data_hit[index][k] = 1
     report = []
-    for part, seen, bad in zip(parts, explained, data_hit):
+    for part, seen, bad, known in zip(parts, explained, data_hit, independent_hit):
         size = len(part['data'])
         bad = bytearray(1 if b and not e else 0 for b, e in zip(bad, seen))
         code_found = sum(seen)
         data_found = sum(bad)
         report.append({'input': part['name'], 'bytes': size, 'code_positions': sum(part['code']),
                        'code_bytes_found': code_found, 'data_bytes_found': data_found,
+                       'independent_constant_bytes_found': sum(known),
                        'code_percent': round(100.0 * code_found / max(size, 1), 2),
                        'data_percent': round(100.0 * data_found / max(size, 1), 2),
                        'first_data_offsets': [i for i, b in enumerate(bad) if b][:16]})
@@ -257,10 +338,12 @@ class ReleaseImageCheck:
     def scan(self, file: Path, *, compiled: bool) -> dict:
         blob = file.read_bytes()
         parts = self.parts if compiled else [dict(p, code=bytearray(len(p['data']))) for p in self.parts]
-        report = classify(blob, parts, self.runs if compiled else [], WINDOW, self.wanted)
+        software = SoftwareConstants(blob)
+        report = classify(blob, parts, self.runs if compiled else [], WINDOW, self.wanted, software)
         found_paths = path_hits(blob, self.paths)
         return {'file': file.name, 'compiled_instruction_exemption': compiled,
-                'inputs': report, 'build_paths': found_paths,
+                'inputs': report, 'independent_software_constants': software.proofs,
+                'build_paths': found_paths,
                 'passed': not found_paths and not any(r['data_bytes_found'] for r in report)}
 
 

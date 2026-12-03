@@ -93,6 +93,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     audio/mixer.c
     audio/observability.c
     audio/audio_shadow.c
+    sound/clone_driver_runtime.c
     audio/fm_shadow.cpp
     video/color_lut.c
     video/genesis_raster_jobs.c
@@ -129,7 +130,7 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     replay_writer.c
     console_capture.c
     online_diagnostics.c)
-list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES video/genesis_raster_jobs.c video/genesis_hd_gpu.c)
+list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES video/genesis_raster_jobs.c video/genesis_hd_gpu.c sound/clone_driver_runtime.c)
 
 function(genesisrecomp_runner_sources out_var)
     cmake_parse_arguments(GRS "" "TRACE;REVERSE_DEBUG" "" ${ARGN})

@@ -373,6 +373,11 @@ def main() -> int:
     if args.platform == 'windows' and kind != 'zip' or kind == 'appimage' and len(programs) != 1:
         raise ValueError('Windows uses ZIP; an AppImage contains exactly one selected program')
     public = verify_sources(info)
+    # Packaging tools may advance without recompiling unchanged game code.
+    # Keep their clean default-branch identity separate from the build's pins.
+    tooling_commit = git(ENGINE, 'rev-parse', 'HEAD')
+    assert_clean(ENGINE, tooling_commit)
+    public['packaging_tool'] = default_lineage(ENGINE, tooling_commit, title=True)
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
     roots['build'] = build
     cache = cmake_cache(build)

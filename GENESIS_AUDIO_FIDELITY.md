@@ -16,7 +16,8 @@ C or sound data was hand-patched.
 
 In matched 2,300-frame jump captures, all seven actual jumps restarted that
 unwanted tone before the correction; none did afterward. Both runs had zero
-dispatch misses. `tests/runtime/check_sonic1_jump.py` checks that write signature.
+dispatch misses. The title-specific jump-signature harness used for those
+historical captures has since been retired.
 `tests/tools/test_stack_skip.py` executes real generated C for 0/1/2 discarded
 return slots, both direct and split-tail cases; all six pass. Source attribution
 was added to the existing opt-in chip ring and write dump, not hot-path printing.

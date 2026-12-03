@@ -1,6 +1,7 @@
 """Assemble the shared software-only Clone Driver for a Genesis consumer."""
 from pathlib import Path
 import argparse, hashlib, json, platform, re, stat, struct, subprocess, urllib.parse, urllib.request
+import runtime_tables
 
 SOURCE_COMMIT = '13ca55d1f9bf2268f440616404cc65a3b08a6ad6'
 FIELDS = ('payload_size initialise update queue_music queue_sfx queue_extra '
@@ -148,14 +149,20 @@ def assemble_legacy(source, assembler, p2bin, out, profile, wrapper, lock):
             raise ValueError('Invalid sound image pointer: ' + name)
     if not 0 <= info['queue_offset'] <= info['ram_size'] - 8 or not 0 <= info['pause_offset'] < info['ram_size']:
         raise ValueError('Invalid queue or pause offset')
+    bindings = runtime_tables.compile_bindings(profile, out/'driver.lst', len(payload), LEGACY_HEADER.size)
+    transport = runtime_tables.masked(payload, bindings)
+    # Keep the original private assembly image for native instruction discovery
+    # and its accepted semantic identity; only the transport is embedded in C.
     (out/'clone-driver.bin').write_bytes(payload)
+    (out/'clone-driver-runtime.bin').write_bytes(transport)
     manifest = {
         'status': 'assembled-only; not a playable or runtime-qualified mod',
         'source_url': 'https://github.com/' + lock['repository'],
         'source_commit': lock['commit'], 'asset_mode': 'rom',
         'wrapper_sha256': digest(wrapper.read_bytes()),
         'assembler_sha256': digest(assembler.read_bytes()), 'p2bin_sha256': digest(p2bin.read_bytes()),
-        'load_address': load, 'payload_sha256': digest(payload), **info,
+        'load_address': load, 'payload_sha256': digest(payload),
+        'runtime_bindings': bindings, 'transport_sha256': digest(transport), **info,
     }
     write(out/'probe.json', json.dumps(manifest, indent=2) + '\n')
     return manifest
@@ -441,8 +448,16 @@ Clone_FMSetRest:
             segment = text[start:end]
             assert segment.count('andi.w\t#$7F,d5') == 1, 'Upstream FM note lookup changed'
             text = text[:start] + segment.replace('andi.w\t#$7F,d5', 'andi.w\t#$FF,d5') + text[end:]
-            octave = (0x284, 0x2AB, 0x2D3, 0x2FE, 0x32D, 0x35C,
-                      0x38F, 0x3C5, 0x3FF, 0x43C, 0x47C, 0x4C0)
+            # The original source table is a private native-generation input.
+            # Do not duplicate its cartridge-derived pitches in engine source
+            # or in the transport array: the runtime bindings supply them.
+            first_row = re.search(r'FMFrequencies:\n\s*dc\.w\s+([^\n]+)', text)
+            if not first_row:
+                raise ValueError('Pinned FM source table changed')
+            original = [int(value.strip().removeprefix('$'), 16) for value in first_row[1].split(',')]
+            if len(original) != 12:
+                raise ValueError('Pinned FM source octave extent changed')
+            octave = original[1:] + [original[0] * 2 + 4]
             frequencies = [octave[((i-1)&255)%12] | ((((i-1)&255)//12)<<11) for i in range(256)]
             start = text.index('FMFrequencies:\n') + len('FMFrequencies:\n')
             end = start
@@ -526,8 +541,13 @@ Clone_FMSetRest:
     assert raw[end:end+2] == b'\xff\xff', 'PCM descriptors must precede their terminator'
     for key in ('initialise', 'update', 'queue_music', 'queue_sfx', 'queue_extra', 'guarded_update', 'pcm_idle', 'stop_all'):
         assert load_address + HEADER.size <= info[key] < len(raw) and not info[key] & 1, key
+    bindings = runtime_tables.compile_bindings(profile, out/'driver.lst', len(payload), HEADER.size)
+    transport = runtime_tables.masked(payload, bindings)
     (out/'clone-driver.bin').write_bytes(payload)
-    manifest = {'source': SOURCE_COMMIT, 'asset_mode': 'rom', 'load_address': load_address, 'sha256': digest(payload), 'relocated_absolute_operands': relocation_count, **info}
+    (out/'clone-driver-runtime.bin').write_bytes(transport)
+    manifest = {'source': SOURCE_COMMIT, 'asset_mode': 'rom', 'load_address': load_address,
+                'sha256': digest(payload), 'runtime_bindings': bindings,
+                'transport_sha256': digest(transport), 'relocated_absolute_operands': relocation_count, **info}
     if legacy_psg_period:
         manifest['legacy_psg_period_policy'] = 1
     write(out/'program.json', json.dumps(manifest, indent=2) + '\n')

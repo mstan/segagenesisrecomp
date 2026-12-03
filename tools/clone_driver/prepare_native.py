@@ -24,6 +24,7 @@ def software(program, description):
     fields = build.LEGACY_FIELDS if legacy else build.FIELDS
     manifest = json.loads((program / ('probe.json' if legacy else 'program.json')).read_text())
     payload = (program / 'clone-driver.bin').read_bytes()
+    transport = (program / 'clone-driver-runtime.bin').read_bytes()
     if not header.size <= len(payload) <= 0x400000:
         raise ValueError('Sound software exceeds cartridge bounds')
     magic, *values = header.unpack_from(payload)
@@ -33,7 +34,9 @@ def software(program, description):
             or any(manifest.get(key) != value for key, value in zip(fields, values))
             or expected_hash != build.digest(payload) or manifest['payload_size'] != len(payload)
             or source != description.get('source_commit', build.SOURCE_COMMIT)
-            or (legacy and manifest.get('asset_mode') != 'rom')):
+            or (legacy and manifest.get('asset_mode') != 'rom')
+            or manifest.get('transport_sha256') != build.digest(transport)
+            or transport != build.runtime_tables.masked(payload, manifest.get('runtime_bindings', []))):
         raise ValueError('Sound software identity mismatch')
     base = description['load_address']
     if (manifest['load_address'] != base or base + len(payload) > 0x800000
@@ -194,7 +197,8 @@ def main():
     for alias, target in profile.get('macro_aliases', {}).items():
         metadata += f'#define {macro_prefix}_{alias} {macro_prefix}_{target}\n'
     program_header = '/* Generated sound software only; no cartridge assets. */\n#pragma once\n#include <stdint.h>\n'
-    program_header += c_array(profile['program_symbol'], payload)
+    program_header += c_array(profile['program_symbol'], build.runtime_tables.masked(payload, info['runtime_bindings']))
+    program_header += build.runtime_tables.c_bindings(profile['program_symbol'], info['runtime_bindings'])
     if scan:
         program_header += 'static const uint32_t ' + scan['symbol'] + '[] = {' + ','.join(
             f'0x{pc:X}u' for pc in pauses) + '};\n'
@@ -213,7 +217,8 @@ def main():
                          [key for key, value in music_info.items() if isinstance(value, int)])
         write(output / description['metadata_header'], header)
         write(output / description['program_header'], '#include <stdint.h>\n' + c_array(
-            description['program_symbol'], music_payload))
+            description['program_symbol'], build.runtime_tables.masked(music_payload, music_info['runtime_bindings']))
+            + build.runtime_tables.c_bindings(description['program_symbol'], music_info['runtime_bindings']))
         write(output / description['program_binary'], music_payload)
     print(f'Prepared {len(entries)} sound entry seeds; original {len(rom)} ROM bytes preserved')
 

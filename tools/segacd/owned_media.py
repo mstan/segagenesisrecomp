@@ -333,9 +333,11 @@ def extract_disc(archive_path, root):
 
 @contextmanager
 def open_disc(path, scratch=None):
-    """Yield a disc; keep archive members private until this context exits."""
+    """Yield a disc; ZIP inputs require an explicit private scratch directory."""
     original = Path(path).resolve(strict=True)
     if original.suffix.lower() == '.zip':
+        if scratch is None:
+            raise ValueError('CD ZIP input requires an explicit scratch directory')
         with tempfile.TemporaryDirectory(prefix='.media-', dir=scratch) as temporary:
             root = Path(temporary).resolve()
             image = extract_disc(original, root)

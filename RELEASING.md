@@ -26,9 +26,10 @@ harnesses, and recomp-vs-interpreter co-simulation.
 
 ## Hard checklist — ALL must be true before publishing a binary
 
-1. **Right target.** A game ZIP contains the NATIVE game exe only, never
-   `GenesisRecomp.exe` or a `*_cosim.exe`. The recompiler has its own separate
-   tool-package contract below.
+1. **Right targets.** A game package contains its declared native game programs
+   and content converters, never `GenesisRecomp.exe` or a `*_cosim.exe`. Native
+   CPU paths retain the linked, counted interpreter fallback. The recompiler
+   has its own separate tool-package contract below.
 2. **License.** The project license (`LICENSE.md`, PolyForm Noncommercial
    1.0.0) is inside the zip as `LICENSE`.
 3. **Attribution.** `THIRD-PARTY-LICENSES.md` is in the zip (ymfm BSD-3,
@@ -40,9 +41,10 @@ harnesses, and recomp-vs-interpreter co-simulation.
 4. **No ROM, no dumps, no junk.** The zip contains **no** `*.bin/*.gen/*.smd`
    (ROM), `ramdump*`, `*_save_*.bin` / `savestate*` / `*.srm` (saves),
    `*.log`, or `*.map`. Users bring their own ROM.
-5. **No dev diagnostics.** The exe was built with the default (prod)
-   configuration: `GEN_DEV_TRACE=OFF` and `SONIC_REVERSE_DEBUG=OFF` where the
-   game repo offers the option.
+5. **Optimized release profile.** Build with `--profile release` through the
+   shared title entry. Quick is the development default and cannot ship.
+   The packager verifies both the configured profile and the actual binary's
+   optimized/HLE marker with developer tracing, reverse debug and cosim off.
    [Replayable player feedback](docs/PLAYER_FEEDBACK.md) is a production
    feature and stays enabled by default. Never package recordings or their
    sidecars; the packager rejects `*.replay*` and `*.sav`.
@@ -51,40 +53,41 @@ harnesses, and recomp-vs-interpreter co-simulation.
 
 ## Do it mechanically — never zip a build folder by hand
 
-The CMake copies the ROM (`sonic*.bin`) next to the exe, so zipping a build
-folder leaks the ROM (this happened — `release-v0.3.0` shipped `sonic.bin`).
-Always package with the allowlist tool, which **refuses** if a ROM/dump/junk
-is present:
+Build and package from the title's clean recursive default-branch checkout.
+The manifest declares programs and resources; the engine assembles the runtime
+closure and notices. Never zip a build folder:
 
 ```
-python segagenesisrecomp/tools/package_release.py \
-    --exe       build/Release/<Game>.exe \
-    --extra     build/Release/SDL2.dll \
-    --asset-dir build/Release/assets \
-    --license   LICENSE \
-    --notices   segagenesisrecomp/THIRD-PARTY-LICENSES.md \
-    --readme    release/README.txt \
-    --out       <Game>-vX.Y.Z-win64.zip
+python segagenesisrecomp/tools/build_title.py --title . \
+    --rom /path/to/original.bin --build-dir /path/to/build --profile release
+python segagenesisrecomp/tools/package_title.py --title title.json \
+    --build-dir /path/to/build --platform windows --output /path/to/Game.zip
 ```
 
-`--asset-dir build/Release/assets` stages the recomp-ui launcher's runtime
-assets (`assets/fonts/*.ttf`, `assets/img/*.tga`) into the zip preserving the
-`assets/` top folder, so the exe finds them next to itself. The 3-mode
-Sonic3AndKnucklesRecomp repo packages each exe separately; its per-mode box art
-(`boxart-<mode>.tga`) all live under the one `assets/img/`, so the same
-`--asset-dir` covers every mode.
+For multiple programs, provide one original image per manifest program in its
+declared order, or use the same `--program` selection for build and package.
+Windows ZIPs may contain multiple programs; Linux AppImages select one.
+Package on the target host with its pinned converter-build dependencies as
+described in [BUILDING.md](docs/BUILDING.md#optimized-windows-and-linux-packages).
+
+Packaging-only fixes do not require rebuilding unchanged game code. A clean
+engine default checkout may run its `tools/package_title.py` against the
+existing build. `SOURCE.json` records that packaging tool commit separately
+from the exact title/engine/UI commits compiled into the program. The original
+build source checkouts and their pins must remain clean and unchanged.
 
 ## Quick pre-publish audit
 
-- `git -C <repo> ls-files | grep -iE '\.(bin|gen|smd)$'` → must be empty (no ROM tracked).
-- `git -C <repo> log --all --diff-filter=A --name-only --pretty=format: | grep -iE '\.(bin|gen|smd)$'` → empty (no ROM ever committed).
-- Confirm the exe is the native target (no `_cosim` suffix), and confirm the
-  repository's submodule list contains only `m68k-recomp-core`,
-  `z80-recomp-core`, and `recomp-net`. If a link map is available, verify the
-  native executable contains no clownmdemu/clown68000 objects.
-- Open the final zip and confirm it contains **only**: the exe, `SDL2.dll`,
-  `README`, `LICENSE` (PolyForm Noncommercial), `THIRD-PARTY-LICENSES.md`, and
-  the launcher's `assets/` folder (`assets/fonts/*.ttf`, `assets/img/*.tga`).
+- Review the packager's source identities, binary-quality check, runtime
+  dependency closure, embedded-data report and final archive checksum.
+- Cartridge tables and other game assets are read from the player's image.
+  Genuine decoded instruction bytes and complete, independently sourced
+  numeric library constants have separate attribution in the report.
+- Confirm the archive includes the declared title resources, launcher assets,
+  README/docs, notices and `SOURCE.json`; it contains no images, saves,
+  recordings or private build paths.
+- Preserve accepted gameplay and audio results. Archive preparation does not
+  create another gameplay or listening gate.
 
 ## Standalone Windows recompiler tool
 
