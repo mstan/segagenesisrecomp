@@ -28,6 +28,10 @@ uint32_t g_m68ki_bad_pc = 0;
 uint16_t g_m68ki_bad_op = 0;
 uint64_t g_m68ki_insn_count = 0;
 
+/* Lifetime host telemetry, independent of capsule diagnostics and snapshots. */
+uint64_t g_m68ki_retired_accounted_insns = 0;
+uint64_t g_m68ki_retired_capsule_returns = 0;
+
 /* Coverage discovery (see header): distinct call/jump targets this run. */
 uint32_t g_m68ki_discover[M68KI_MAX_DISCOVER];
 int      g_m68ki_discover_count = 0;
@@ -1312,6 +1316,7 @@ static void interp_account_cycles(const M68KInstr *ins) {
     if (cyc < 0) cyc = interp_estimate_cycles(ins);
     if (cyc < 0) cyc = 4;                          /* never stall the clock */
     g_native_insn_count++;
+    ++g_m68ki_retired_accounted_insns;
     g_cycle_accumulator   += (uint32_t)cyc;
     g_audio_cycle_counter += (uint32_t)cyc;
     if (g_cycle_accumulator >= g_vblank_threshold)
@@ -1441,6 +1446,7 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
                                ? m68k_read32(g_cpu.A[7] + 2u)
                                : m68k_read32(g_cpu.A[7]);
             if (out_exit_pc) *out_exit_pc = ret & 0xFFFFFFu;
+            ++g_m68ki_retired_capsule_returns;
             return M68KI_OK;
         }
 
@@ -1592,6 +1598,7 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
                                ? m68k_read32(g_cpu.A[7] + 2u)
                                : m68k_read32(g_cpu.A[7]);
             if (out_exit_pc) *out_exit_pc = ret & 0xFFFFFFu;
+            ++g_m68ki_retired_capsule_returns;
             return M68KI_OK;
         }
 

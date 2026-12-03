@@ -14,6 +14,11 @@ accepted SHA-256 identities and raw, Kosinski or Saxman upload ranges. The
 engine also accepts separately assembled software and its running-copy
 variant when the title provides that input.
 
+Declare every distinct uploaded program, including short startup initializers,
+and source-proven runnable self-write variants. Prefer extracting each byte
+from the unchanged original input rather than copying program bytes into the
+recipe. An omitted startup image still runs through the counted interpreter.
+
 `genesisrecomp_add_generated_sources(Z80_RECIPE ...)` passes the recipe to
 the shared runner. Without an explicit recipe path it uses `game-dir/z80.json`.
 All RAM images and generated C stay in `build/generated-z80/<prefix>`;
@@ -28,6 +33,16 @@ instruction uses the linked interpreter for that instruction, then returns
 to native dispatch. Valid image and RAM writes remain supported. Startup
 and exit path reports identify the selected backend; exit also reports
 `native_steps`, `fallback_steps` and `fallback_unique_pcs`.
+
+The shared cartridge runner also prints one `[NATIVE-SHARE]` exit line for
+the M68000 and one for the Z80, with actual native and interpreted guest
+instruction totals and the native percentage. These are lifetime host
+counters, including work re-executed after rollback; they do not enter game
+state or reset with a capsule. A native hook or function dispatch is not
+credited as a guest instruction. Z80 HALT refresh slots are excluded. A
+processor which executed no instructions reports `native_percent=n/a`.
+The M68000 split includes decoded capsule return instructions whose stack
+work is completed by the native caller, without changing their cycle budget.
 
 SDK consumers which already own a build-generated catalog may supply
 `GENESIS_Z80_AOT_SOURCE` and `GENESIS_Z80_AOT_ENTRY`. They must adapt their
@@ -64,9 +79,11 @@ seven interpreter fallback instructions during their initial uploads and no
 later fallback in the tested windows. Sonic 2 additionally exercised one
 recurring self-modified PC through the faithful interpreter fallback.
 
-Fallback diagnostics are structured and silent: the `z80_state` TCP command
-reports `z80_recomp.fallback_steps` and
-`z80_recomp.fallback_unique_pcs` without writing per-instruction logs.
+The first fallback at each PC prints that address and a passive RAM snapshot
+(or only the address outside RAM). This never reads a mapped device for
+diagnostics and does not produce a log for every interpreted instruction.
+Exit totals and the developer `z80_state` command report
+`z80_recomp.fallback_steps` and `z80_recomp.fallback_unique_pcs`.
 
 ## Native slice ownership and current qualification
 
