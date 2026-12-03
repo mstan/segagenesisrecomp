@@ -20,7 +20,8 @@ def prepare(profile_path, cache, assembler=None, p2bin=None, offline=False):
         raise ValueError('Modern software profile uses an unsupported source identity')
     wrapper = ((profile_path.parent / profile['wrapper']).resolve(strict=True)
                if legacy else None)
-    inputs = [profile_path, lock_path, Path(__file__), Path(build.__file__)]
+    inputs = [profile_path, lock_path, Path(__file__), Path(build.__file__),
+              Path(build.runtime_tables.__file__), Path(build.__file__).parents[1] / 'sonic_disassembly.py']
     if wrapper:
         inputs.append(wrapper)
     else:
@@ -56,10 +57,13 @@ def prepare(profile_path, cache, assembler=None, p2bin=None, offline=False):
             staged.rename(program)
     manifest = json.loads((program / manifest_name).read_text(encoding='utf-8'))
     payload = (program / 'clone-driver.bin').read_bytes()
+    transport = (program / 'clone-driver-runtime.bin').read_bytes()
     expected = manifest.get('payload_sha256') if legacy else manifest.get('sha256')
     source_commit = manifest.get('source_commit') if legacy else manifest.get('source')
     if (expected != build.digest(payload) or manifest.get('payload_size') != len(payload)
-            or source_commit != lock['commit'] or (legacy and manifest.get('asset_mode') != 'rom')):
+            or source_commit != lock['commit'] or (legacy and manifest.get('asset_mode') != 'rom')
+            or manifest.get('transport_sha256') != build.digest(transport)
+            or transport != build.runtime_tables.masked(payload, manifest.get('runtime_bindings', []))):
         raise ValueError('Cached sound program identity mismatch')
     return program
 
