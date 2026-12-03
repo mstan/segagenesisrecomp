@@ -441,6 +441,8 @@ static uint32_t s_z80_line_target = 0;
  * for glue.c's bounded no-progress poll fallback, compared only within one
  * interrupt service; never feeds simulation otherwise. */
 static uint64_t s_z80_progress = 0;
+/* Host lifetime diagnostic: not guest state and never restored or rewound. */
+static uint64_t s_z80_interpreted_instructions;
 /* [Z80-SYNC] always-on counters (see machine_z80_sync_to). */
 static uint64_t s_z80_sync_calls, s_z80_sync_runs, s_z80_sync_cycles,
                 s_z80_sync_halted, s_z80_sync_halted_cycles, s_z80_sync_capped;
@@ -489,6 +491,8 @@ static uint32_t z80_run_span(GenesisMachine *m, uint32_t done, uint32_t target)
         gunit_add(GUNIT_Z80_INSNS, 1);
 #else
         unsigned long c0 = m->z80.cyc;
+        /* A halted step only refreshes the bus; it retires no instruction. */
+        if (!m->z80.halted) s_z80_interpreted_instructions++;
         z80_step(&m->z80);     /* one instruction, then interrupt processing */
         done += (uint32_t)(m->z80.cyc - c0);
         gunit_add(GUNIT_Z80_INSNS, 1);
@@ -568,6 +572,10 @@ void machine_z80_sync_to(uint32_t master_now)
 }
 
 uint64_t machine_z80_progress(void) { return s_z80_progress; }
+uint64_t machine_z80_interpreted_instructions(void)
+{
+    return s_z80_interpreted_instructions;
+}
 
 void machine_z80_sync_stats(uint64_t out[6])
 {

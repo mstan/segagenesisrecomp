@@ -212,8 +212,10 @@ int game_instruction_hook_site(uint32_t pc);
 extern uint64_t g_frame_count;
 
 /* ---- Instruction-count telemetry (Stage C) ----
- * Ticked by generated C once per decoded 68K instruction; defined in
- * runner/glue.c. 0 on oracle (generated functions don't execute). */
+ * Historical name: both generated C and the interpreter tick this counter
+ * once per cycle-accounted 68K instruction. Native register spans add their
+ * decoded instruction count. Defined in runner/glue.c; also used by pacing
+ * and watchdogs, so its semantics must not change for execution reporting. */
 extern uint64_t g_native_insn_count;
 /* Host diagnostic only; not simulated state or a speedup measurement. */
 extern uint64_t g_native_span_count;

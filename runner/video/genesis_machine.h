@@ -87,6 +87,8 @@ int    machine_rb_load(const void *src, size_t len);
 void machine_z80_sync_to(uint32_t master_now);
 /* Monotonic executed-Z80-cycle count (progress witness, not simulation). */
 uint64_t machine_z80_progress(void);
+/* Process lifetime real interpreted instructions; excludes HALT refreshes. */
+uint64_t machine_z80_interpreted_instructions(void);
 /* [Z80-SYNC] counters: calls, runs, cycles run, halted advances, IRQ caps,
  * Z80 cycles that passed halted (68K owned the bus / reset) inside handlers. */
 void machine_z80_sync_stats(uint64_t out[6]);

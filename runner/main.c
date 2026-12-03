@@ -753,6 +753,10 @@ static void scanline_rendered_cb(void *user_data,
 }
 
 #include "genesis_machine.h"
+#include "m68k_interp.h"
+#ifdef GENESIS_Z80_RECOMP
+#include "z80_recomp.h"
+#endif
 /* [Z80-SYNC] 68K<->Z80 handshake health (always on; printed on every normal
  * exit path, including an input-script EXIT). The three fallback counters
  * must stay 0: each counts a Z80 RAM read answered $00 without the Z80
@@ -2029,6 +2033,33 @@ static int s_digest_every = -1;
 static const char *s_custom_video_cli;   /* --widescreen, if given */
 
 /* ---- exit path audit + stage split (genesis_stage.h) ----------------------- */
+static void report_processor_instructions(const char *processor,
+                                         uint64_t native, uint64_t interpreted)
+{
+    fprintf(stderr, "[NATIVE-SHARE] processor=%s unit=guest_instructions "
+                    "native=%llu interpreted=%llu native_percent=",
+            processor, (unsigned long long)native,
+            (unsigned long long)interpreted);
+    double total = (double)native + (double)interpreted;
+    if (total) fprintf(stderr, "%.6f\n", 100.0 * (double)native / total);
+    else fputs("n/a\n", stderr);
+}
+static void report_native_instruction_share(void)
+{
+    /* Native hooks replace guest work; neither a hook nor a dispatch is an
+     * invented guest instruction. Count only instructions actually executed.
+     * The historical total includes the cycle-accounted interpreter work. */
+    report_processor_instructions("M68000",
+        g_native_insn_count - g_m68ki_retired_accounted_insns,
+        g_m68ki_retired_accounted_insns + g_m68ki_retired_capsule_returns);
+#ifdef GENESIS_Z80_RECOMP
+    report_processor_instructions("Z80", z80_recomp_native_steps(),
+                                  z80_recomp_fallback_steps());
+#else
+    report_processor_instructions("Z80", 0,
+                                  machine_z80_interpreted_instructions());
+#endif
+}
 static int  s_stage_netplay_seen;
 static char s_stage_renderer[48];
 static void print_stage_report(uint32_t frames)
@@ -2925,7 +2956,7 @@ int main(int argc, char *argv[])
 
     if(replay_path) {
         s_replay_boot_path=replay_path;
-        if(!*s_data_dir) {fprintf(stderr,"Replay requires an isolated GENESIS_USER_DIR; use tools/replay_diagnostic.py\n");return 1;}
+        if(!*s_data_dir) {fprintf(stderr,"Replay needs a separate application storage folder.\n");return 1;}
 #if GENESIS_HAS_RECOMP_NET
         if(netplay_config.enabled) {fprintf(stderr,"Diagnostic playback is offline only\n");return 1;}
 #endif
@@ -3486,6 +3517,9 @@ int main(int argc, char *argv[])
      * The own backend has no clownmdemu instance â€” glue keeps s_emu NULL and
      * routes everything through g_machine. */
     glue_init(rom_raw, rom_raw_len);
+    /* Include ordinary window closes and script exits, even when the detailed
+     * frame timing report is not requested. Telemetry outlives SDL teardown. */
+    atexit(report_native_instruction_share);
     gvdp_hd_enable(s_hd_requested);
 
     /* Audio arch overhaul: initialise our cycle-stamped YM2612 + PSG

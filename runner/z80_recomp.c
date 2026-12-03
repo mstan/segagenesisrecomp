@@ -117,6 +117,23 @@ void sms_dispatch_miss(uint16_t addr)
     exit(3);
 #endif
 
+    unsigned byte = addr >> 3;
+    uint8_t bit = (uint8_t)(1u << (addr & 7));
+    if (!(s_fallback_seen[byte] & bit)) {
+        s_fallback_seen[byte] |= bit;
+        s_fallback_unique_pcs++;
+        /* Inspect RAM directly: a diagnostic must not read mapped devices.
+         * Capture before executing because the instruction may write itself. */
+        if (addr < 0x4000) {
+            const uint8_t *ram = g_machine.bus.z80_ram;
+            fprintf(stderr, "[Z80-AOT] first_fallback_pc=%04X ram_bytes=%02X %02X %02X %02X\n",
+                    addr, ram[addr & 0x1FFF], ram[(addr + 1) & 0x1FFF],
+                    ram[(addr + 2) & 0x1FFF], ram[(addr + 3) & 0x1FFF]);
+        } else {
+            fprintf(stderr, "[Z80-AOT] first_fallback_pc=%04X outside_ram\n", addr);
+        }
+    }
+
     z80 *fallback = &g_machine.z80;
     z80_recomp_mirror_to_interpreter(fallback);
     /* One real interpreted instruction, with interrupt acceptance still owned
@@ -132,12 +149,6 @@ void sms_dispatch_miss(uint16_t addr)
     g_z80.cyc=native_before+elapsed;
     g_z80.ei_block=(uint8_t)ei_boundary;
     s_fallback_steps++;
-    unsigned byte = addr >> 3;
-    uint8_t bit = (uint8_t)(1u << (addr & 7));
-    if (!(s_fallback_seen[byte] & bit)) {
-        s_fallback_seen[byte] |= bit;
-        s_fallback_unique_pcs++;
-    }
 }
 
 static void push16(uint16_t value)

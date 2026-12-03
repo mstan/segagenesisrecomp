@@ -96,6 +96,13 @@ extern uint32_t g_m68ki_bad_pc;      /* PC of the offending instruction (UNIMPL)
 extern uint16_t g_m68ki_bad_op;      /* opcode word of the offending instruction */
 extern uint64_t g_m68ki_insn_count;  /* instructions retired by the last run     */
 
+/* Process-lifetime host telemetry, never reset per capsule or serialized.
+ * Accounted instructions also increment the historical g_native_insn_count.
+ * Decoded capsule returns hand their ABI work to the native caller without
+ * charging cycles, so they are separate from that historical total. */
+extern uint64_t g_m68ki_retired_accounted_insns;
+extern uint64_t g_m68ki_retired_capsule_returns;
+
 /* Coverage discovery: the distinct JSR/BSR/JMP targets traversed during the
  * last m68k_interp_run() — i.e. the missed function's call/jump subtree. The
  * coverage-manifest layer records these as new leads: because the interpreter
