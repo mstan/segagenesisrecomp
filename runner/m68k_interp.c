@@ -1573,6 +1573,7 @@ static M68kiStatus run_live_body(uint32_t entry_pc, uint32_t *out_exit_pc,
 
     int depth = 0;
     int trap_depth = 0;   /* TRAPs taken inside the capsule, not yet RTE'd */
+    const uint32_t entry_sp = g_cpu.A[7] & 0xFFFFFFu;
     uint64_t retired = 0;
     /* A yielded instruction may deliver another interpreted IRQ body. Keep
      * this capsule's count local so the nested run cannot reset it. */
@@ -1581,8 +1582,10 @@ static M68kiStatus run_live_body(uint32_t entry_pc, uint32_t *out_exit_pc,
         uint32_t pc = g_cpu.PC & 0xFFFFFFu;
         if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; LIVE_RETURN(M68KI_HALT_BADADDR); }
         if (interp_game_hook(pc)) {
-            /* Implicit RTS: at depth 0 the capsule's own return (peeked). */
-            if (depth == 0) {
+            /* Native guest helpers may consume a return slot without RTS.
+             * Its outer return is determined by the actual stack position;
+             * retain the legacy depth contract for the RAM-only adapter. */
+            if (native_return_abi ? (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp : depth == 0) {
                 if (out_exit_pc) *out_exit_pc = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
                 LIVE_RETURN(M68KI_OK);
             }
@@ -1597,8 +1600,14 @@ static M68kiStatus run_live_body(uint32_t entry_pc, uint32_t *out_exit_pc,
             LIVE_RETURN(M68KI_HALT_UNIMPL);
         }
 
-        /* Depth-0 subroutine return: peek, don't pop (A7-neutral). */
-        if (depth == 0 && (ins.mnemonic == MN_RTS || ins.mnemonic == MN_RTR)) {
+        /* Native returns follow the real loose-A7 boundary, not JSR/RTS
+         * counts: a return-capture helper can pop a JSR slot itself. RTR's
+         * PC sits after its CCR word, matching run_framed's SP threshold. */
+        int outer_return = native_return_abi
+            ? ((ins.mnemonic == MN_RTS && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) ||
+               (ins.mnemonic == MN_RTR && ((g_cpu.A[7] + 2u) & 0xFFFFFFu) >= entry_sp))
+            : depth == 0 && (ins.mnemonic == MN_RTS || ins.mnemonic == MN_RTR);
+        if (outer_return) {
             uint32_t ret = (ins.mnemonic == MN_RTR)
                                ? m68k_read32(g_cpu.A[7] + 2u)
                                : m68k_read32(g_cpu.A[7]);
@@ -1608,31 +1617,33 @@ static M68kiStatus run_live_body(uint32_t entry_pc, uint32_t *out_exit_pc,
                 g_cpu.SR = (uint16_t)((g_cpu.SR & 0xFF00u) | (ccr & 0xFFu));
                 g_cpu.A[7] += 6u;
                 g_cpu.PC = ret & 0xFFFFFFu;
-                g_rte_pending = 1;
                 interp_account_cycles(&ins);
                 ++retired;
+                g_rte_pending = 1;
                 LIVE_RETURN(M68KI_OK);
             }
             ++g_m68ki_retired_capsule_returns;
             LIVE_RETURN(M68KI_OK);
         }
 
-        /* RTE: generated-code semantics — no exception frame was pushed by
-         * glue's delivery wrapper, so nothing is popped. Unwind any nested
-         * JSR return addresses this capsule pushed, flag the skip-return,
-         * and hand control back to the C caller. */
+        /* The native emitter pops SR/PC at CURRENT A7, then propagates RTE
+         * after accounting cycles. Its frame must not also receive the old
+         * RAM-handler's synthetic depth unwind. That legacy ABI is retained
+         * only for its existing adapter. */
         /* An RTE closing a TRAP taken inside this capsule pops normally. */
         if (ins.mnemonic == MN_RTE && trap_depth == 0) {
-            g_cpu.A[7] += 4u * (uint32_t)depth;
             if (native_return_abi) {
                 g_cpu.SR = (uint16_t)m68k_read16(g_cpu.A[7]);
                 g_cpu.A[7] += 2u;
                 g_cpu.PC = m68k_read32(g_cpu.A[7]);
                 g_cpu.A[7] += 4u;
+            } else {
+                g_cpu.A[7] += 4u * (uint32_t)depth;
+                g_rte_pending = 1;
             }
-            g_rte_pending = 1;
             interp_account_cycles(&ins);
             ++retired;
+            if (native_return_abi) g_rte_pending = 1;
             LIVE_RETURN(M68KI_OK);
         }
 
@@ -1657,7 +1668,10 @@ static M68kiStatus run_live_body(uint32_t entry_pc, uint32_t *out_exit_pc,
             trap_depth--;
 
         g_m68ki_insn_count = ++retired;
-        if (retired > M68KI_INSN_GUARD) {
+        /* A native body may be a productive permanent loop which yields
+         * VBlanks forever. Only the preexisting finite RAM capsule has this
+         * total-instruction guard. */
+        if (!native_return_abi && retired > M68KI_INSN_GUARD) {
             g_m68ki_bad_pc = g_cpu.PC; LIVE_RETURN(M68KI_HALT_GUARD);
         }
     }
