@@ -62,6 +62,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     host_atomic_file.c
     persist_writer.c
     mod_transaction.c
+    preloaded_mods.cpp
     rb_state.c
     rb_capture.c
     rb_probe.c
@@ -120,6 +121,7 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     host_atomic_file.c
     persist_writer.c
     mod_transaction.c
+    preloaded_mods.cpp
     rb_state.c
     rb_probe.c
     local_states.c
@@ -159,6 +161,7 @@ function(genesisrecomp_runner_target target)
     genesisrecomp_z80_target(${target})
     target_compile_definitions(${target} PRIVATE
         GENESIS_BUILD_PROFILE="${GENESIS_BUILD_PROFILE}"
+        GENESIS_PRELOADED_MODS=1
         GENESIS_EXECUTION_PROFILE="${GENESIS_EXECUTION_PROFILE}"
         GENESIS_LLE_BUILD=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},lle>
         GENESIS_QA_STOP=$<STREQUAL:${GENESIS_EXECUTION_PROFILE},qa-stop>
@@ -172,6 +175,27 @@ function(genesisrecomp_runner_target target)
         return()
     endif()
     set_property(TARGET ${target} PROPERTY GENESIS_RUNNER_REQUIREMENTS ON)
+    target_sources(${target} PRIVATE "${GENESIS_RUNNER_ENGINE_ROOT}/recompiler/src/toml.c")
+    if(MSVC)
+        # The vendored parser uses int-sized lengths; retain the frontend's
+        # narrow warning exception for this unchanged third-party source only.
+        set_source_files_properties("${GENESIS_RUNNER_ENGINE_ROOT}/recompiler/src/toml.c"
+            PROPERTIES COMPILE_OPTIONS "/wd4244;/wd4267")
+    endif()
+    # Declare only bundled manifest paths, not their features or options. This
+    # also lets Android read APK assets without a filesystem directory scan.
+    get_target_property(_mod_source ${target} SOURCE_DIR)
+    file(GLOB _mod_manifests CONFIGURE_DEPENDS RELATIVE "${_mod_source}"
+        "${_mod_source}/mods/preloaded/packages/*/*/manifest.toml")
+    list(SORT _mod_manifests)
+    set(_mod_catalog "static const char *const genesis_preloaded_manifests[] = {\n")
+    foreach(_mod_manifest IN LISTS _mod_manifests)
+        string(APPEND _mod_catalog "    \"${_mod_manifest}\",\n")
+    endforeach()
+    string(APPEND _mod_catalog "    nullptr\n};\n")
+    set(_mod_include "${CMAKE_CURRENT_BINARY_DIR}/preloaded-mods/${target}")
+    file(GENERATE OUTPUT "${_mod_include}/genesis_preloaded_catalog.h" CONTENT "${_mod_catalog}")
+    target_include_directories(${target} PRIVATE "${_mod_include}")
     set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     target_link_libraries(${target} PRIVATE retcomm_rbengine recomp-audio::core recomp-persistence-core::core recomp-input::core sega-psg::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(WIN32)
