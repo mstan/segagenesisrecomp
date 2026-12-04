@@ -662,7 +662,8 @@ int gvdp_active_width(const GVDP *v)
  * `line` is an OUTPUT row: a raster line normally, a double-res row in
  * interlace mode 2, where sprite Y/height are in double-res units (Y origin
  * 256 instead of 128), cells are 8x16 and patterns 64 bytes. */
-static void sprite_render_line(GVDP *v, int line, int total, int offset)
+static void sprite_render_slice(GVDP *v, int line, int total, int offset, bool expanded,
+                                const GVDPExpandedView *view)
 {
     int hd=gvdp_hd_capturing();
     /* `total` = output columns this row (incl. widescreen margins / pillarbox);
@@ -700,7 +701,7 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
         int next   = v->vram[(uint16_t)(e + 3)] & 0x7F;
 
         if (line >= y && line < y + height) {
-            if (++on_line > max_per_line && !s_unlimited_sprites) { v->sprite_overflow = 1; break; }
+            if (++on_line > max_per_line && !s_unlimited_sprites && !expanded) { v->sprite_overflow = 1; break; }
 
             uint16_t attr = vram_read_word(v, (uint16_t)(e + 4));
             /* 10-bit sprite X (was 0x1FF). The centered widescreen view needs
@@ -711,12 +712,16 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
              * bit 9 (max sprite X ~480), so this is identical there. The game's
              * BuildSprites/Render_Sprites must likewise mask to $3FF in
              * widescreen so the high bit survives to the sprite table. */
-            int xword     = vram_read_word(v, (uint16_t)(e + 6)) & 0x3FF;
-            int screen_x  = xword - 128 + offset;  /* +offset: center in the output canvas */
+            uint16_t raw_x = vram_read_word(v, (uint16_t)(e + 6));
+            int xword = expanded ? (int16_t)raw_x : raw_x & 0x3FF;
+            const int original_x = xword - 128;
+            int screen_x = original_x + offset;
+            if (view && view->sprite_anchor && view->sprite_anchor(view->sprite_user, original_x, y, sz, attr))
+                screen_x += view->anchor_shift;
 
             /* Sprite masking: an x==0 sprite after another on-line sprite
              * masks the rest of the line. */
-            if (xword == 0 && on_line > 1) break;
+            if (xword == 0 && on_line > 1 && !expanded) break;
 
             int tile = attr & 0x07FF;
             int pal  = (attr >> 13) & 0x3;
@@ -724,6 +729,11 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
             int hf   = (attr & 0x0800) != 0;
             int vf   = (attr & 0x1000) != 0;
             int width = hsz * 8;
+            if (expanded && (screen_x >= total || screen_x + width <= 0)) {
+                if (!next) break;
+                link = next;
+                continue;
+            }
 
             int iy = vf ? (height - 1 - (line - y)) : (line - y);
             int celly = iy >> cell_h_shift, fy = iy & ((1 << cell_h_shift) - 1);
@@ -813,12 +823,17 @@ static void sprite_render_line(GVDP *v, int line, int total, int offset)
 #endif
             }
             pixels_budget -= width;
-            if (pixels_budget <= 0 && !s_unlimited_sprites) { v->sprite_overflow = 1; break; }
+            if (pixels_budget <= 0 && !s_unlimited_sprites && !expanded) { v->sprite_overflow = 1; break; }
         }
 
         if (next == 0) break;     /* link 0 terminates the list */
         link = next;
     }
+}
+
+static void sprite_render_line(GVDP *v, int line, int total, int offset)
+{
+    sprite_render_slice(v, line, total, offset, false, NULL);
 }
 
 void gvdp_evaluate_scanline(GVDP *v, int line)
@@ -910,19 +925,31 @@ fetch_plane_pixel(const GVDP *v, PlanePixelCache *cache,
  * once per tile span, then publish packed index/opacity/priority metadata.
  * This cache is local to one stable-VRAM scanline, so no invalidation protocol
  * or additional serialized device state is needed. */
+typedef struct {
+    GVDPMarginTileSource lookup;
+    void *user;
+    int screen_origin, line;
+} MarginTiles;
+
 static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out, int count,
                              uint16_t base, int wt, int ht, int px, int py, int im2,
-                             unsigned layer,unsigned dest_x)
+                             unsigned layer,unsigned dest_x,const MarginTiles *tiles)
 {
     int shift = im2 ? 4 : 3, fy_mask = (1 << shift) - 1;
     int tile_bytes = im2 ? 64 : 32, mask = wt * 8 - 1;
-    py &= (ht << shift) - 1;
-    uint16_t row_base = (uint16_t)(base + (py >> shift) * wt * 2);
+    const int name_y = py & ((ht << shift) - 1);
+    uint16_t row_base = (uint16_t)(base + (name_y >> shift) * wt * 2);
     while (count) {
-        px &= mask;
         int fx = px & 7, n = 8 - fx;
         if (n > count) n = count;
-        uint16_t e = vram_read_word(v, (uint16_t)(row_base + (px >> 3) * 2));
+        uint16_t e;
+        if (!tiles)
+            e = vram_read_word(v, (uint16_t)(row_base + ((px & mask) >> 3) * 2));
+        else if (!tiles->lookup(tiles->user, layer, (int)dest_x - tiles->screen_origin, tiles->line, px, py, &e)) {
+            memset(out, 0, (size_t)n);
+            out += n; count -= n; px += n; dest_x += (unsigned)n;
+            continue;
+        }
         int fy = py & fy_mask;
         if (e & 0x1000) fy ^= fy_mask;
         uint16_t pa = (uint16_t)((e & 0x7ff) * tile_bytes + fy * 4);
@@ -980,7 +1007,9 @@ static void compose_private_planes(uint8_t *out,const uint8_t *a,const uint8_t *
     }
 }
 
-static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
+static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented,
+                            GVDPMarginTileSource tile_source, void *tile_user,
+                            int slice_first, unsigned slice_width, const GVDPExpandedView *view)
 {
     /* These providers can publish private art/palettes or invoke arbitrary
      * host drawing. The original path owns them until they supply an explicit
@@ -992,7 +1021,12 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
     unsigned block=(unsigned)(w+2*extra);
     row->width=(unsigned)(s_ws_canvas_w>(int)block?s_ws_canvas_w:(int)block);
     row->start=(row->width-block)/2u;row->count=block;
-    unsigned offset=row->start+(unsigned)extra;
+    int first=-extra,past=w+extra,offset=(int)row->start+extra;
+    if (slice_width) {
+        first=slice_first;past=first+(int)slice_width;offset=-first;
+        row->width=row->count=slice_width;row->start=0;
+    }
+    const MarginTiles tiles = {tile_source, tile_user, offset, line};
     row->backdrop=(uint8_t)(REG_BACKDROP(v)&63u);
     row->bar=s_ws_bar_black?(uint8_t)GVDP_WS_BAR_INDEX:row->backdrop;
     row->display=(uint8_t)(gvdp_display_enabled(v)!=0);
@@ -1003,7 +1037,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
     if(presented)for(unsigned i=0;i<GVDP_HOST_PALETTE_SIZE;++i)row->host_palette[i]=0xFF000000u;
     gvdp_hd_begin_row(v,(unsigned)line,row->width,row->start,row->count,
                       row->backdrop,row->bar,row->display,row->shadow_mode);
-    if(presented && (s_host_sprites || s_ext_tiles || s_sprite_patterns[0] || s_sprite_patterns[1]))
+    if(slice_width || (presented && (s_host_sprites || s_ext_tiles || s_sprite_patterns[0] || s_sprite_patterns[1])))
         gvdp_hd_ineligible();
     if (!row->display){gvdp_hd_end_row();return (int)row->width;}
 
@@ -1022,10 +1056,10 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
     unsigned wx=REG_WINDOW_X(v),wy=REG_WINDOW_Y(v);
     int window_x=(wx&31)*16,window_y=(wy&31)*8;
     int right=(wx&128)!=0,vertical=(wy&128)?rline>=window_y:rline<window_y;
-    row->diag_mask=(unsigned)(wt*8-1);row->diag_offset=offset+(unsigned)hs_b;
+    row->diag_mask=(unsigned)(wt*8-1);row->diag_offset=(unsigned)(offset+hs_b);
     gvdp_hd_set_diagnostic(row->diagnostic,row->diag_offset,row->diag_mask);
 
-    sprite_render_line(v,line,(int)row->width,(int)offset);
+    sprite_render_slice(v,line,(int)row->width,offset,slice_width!=0,view);
     if(presented && s_host_sprites) {
         if(row->shadow_mode)for(unsigned x=0;x<row->width;++x)
             s_spr_op[x]|=s_spr_shadow_op[x]|s_spr_hilite_op[x];
@@ -1049,11 +1083,10 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
             for(unsigned i=0;i<GVDP_EXT_LINES*16;++i)
                 row->host_palette[i]=genesis_dac_cram_to_argb(gvdp_ext_color(line,1+(int)i/16,(int)i%16),GENESIS_DAC_NORMAL);
     }
-    unsigned end=row->start+block;
     row->private_planes=(uint8_t)(presented && s_ext_tiles != NULL);
-    for (int x=-extra,xo=(int)row->start;xo<(int)end;) {
-        int boundary=x<0?0:x>=w?w+extra:((x>>4)+1)*16;
-        if(boundary>w+extra)boundary=w+extra;
+    for (int x=first,xo=(int)row->start;x<past;) {
+        int boundary=x<0?0:x>=w?past:((x>>4)+1)*16;
+        if(boundary>past)boundary=past;
         if(window_x>x && window_x<boundary)boundary=window_x;
         int n=boundary-x,va=full_a,vb=full_b;
         if(two_cell) {
@@ -1062,18 +1095,34 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented)
             vb=v->vsram[(col+1)%GVDP_VSRAM_ENTRIES]&vs_mask;
         }
         int horizontal=right?x>=window_x:x<window_x;
+        const MarginTiles *margin = tile_source && (x < 0 || x >= w) ? &tiles : NULL;
         if(x>=0 && x<w && (horizontal||vertical))
-            fetch_plane_span(v,row->plane_a+xo,row->private_planes?row->plane_a_private+xo:NULL,n,base_w,win_wt,ht,x,line,im2,0,(unsigned)xo);
-        else fetch_plane_span(v,row->plane_a+xo,row->private_planes?row->plane_a_private+xo:NULL,n,base_a,wt,ht,x-hs_a,line+va,im2,0,(unsigned)xo);
-        fetch_plane_span(v,row->plane_b+xo,row->private_planes?row->plane_b_private+xo:NULL,n,base_b,wt,ht,x-hs_b,line+vb,im2,1,(unsigned)xo);
+            fetch_plane_span(v,row->plane_a+xo,row->private_planes?row->plane_a_private+xo:NULL,n,base_w,win_wt,ht,x,line,im2,0,(unsigned)xo,NULL);
+        else fetch_plane_span(v,row->plane_a+xo,row->private_planes?row->plane_a_private+xo:NULL,n,base_a,wt,ht,x-hs_a,line+va,im2,0,(unsigned)xo,margin);
+        fetch_plane_span(v,row->plane_b+xo,row->private_planes?row->plane_b_private+xo:NULL,n,base_b,wt,ht,x-hs_b,line+vb,im2,1,(unsigned)xo,margin);
         x+=n;xo+=n;
     }
     gvdp_hd_end_row();return (int)row->width;
 }
 int gvdp_capture_scanline(GVDP *v,int line,GVDPRasterRow *row)
-{ return capture_scanline(v,line,row,0); }
+{ return capture_scanline(v,line,row,0,NULL,NULL,0,0,NULL); }
+int gvdp_capture_wide_scanline(GVDP *v, int line, GVDPRasterRow *row,
+                               GVDPMarginTileSource tiles, void *user)
+{ return capture_scanline(v,line,row,0,tiles,user,0,0,NULL); }
+int gvdp_capture_scanline_slice(GVDP *v, int line, GVDPRasterRow *row, int x, unsigned width,
+                                const GVDPExpandedView *view)
+{
+    if (!v || !width || width > GVDP_MAX_WIDTH || x < INT16_MIN || x > INT16_MAX)
+        return 0;
+    const uint8_t overflow = v->sprite_overflow, collision = v->sprite_collision;
+    const int result = capture_scanline(v,line,row,0,view ? view->tiles : NULL,
+                                        view ? view->tile_user : NULL,x,width,view);
+    v->sprite_overflow = overflow;
+    v->sprite_collision = collision;
+    return result;
+}
 int gvdp_capture_presented_scanline(GVDP *v,int line,GVDPRasterRow *row)
-{ return capture_scanline(v,line,row,1); }
+{ return capture_scanline(v,line,row,1,NULL,NULL,0,0,NULL); }
 
 int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
 {
@@ -1228,12 +1277,12 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
             }
             int window_h_in = window_h_right ? x >= window_x : x < window_x;
             if (x >= 0 && x < w && (window_h_in || window_v_in))
-                fetch_plane_span(v, plane_a + xo, private_planes?private_a+xo:NULL, n, base_w, win_wt, ht, x, line, im2,0,(unsigned)xo);
+                fetch_plane_span(v, plane_a + xo, private_planes?private_a+xo:NULL, n, base_w, win_wt, ht, x, line, im2,0,(unsigned)xo,NULL);
             else
                 fetch_plane_span(v, plane_a + xo, private_planes?private_a+xo:NULL, n, base_a, wt, ht,
-                                 x - hs_a, line + vs_a, im2,0,(unsigned)xo);
+                                 x - hs_a, line + vs_a, im2,0,(unsigned)xo,NULL);
             fetch_plane_span(v, plane_b + xo, private_planes?private_b+xo:NULL, n, base_b, wt, ht,
-                             x - hs_b, line + vs_b, im2,1,(unsigned)xo);
+                             x - hs_b, line + vs_b, im2,1,(unsigned)xo,NULL);
             x += n; xo += n;
         }
     }
