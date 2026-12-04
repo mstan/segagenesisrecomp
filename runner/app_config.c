@@ -208,6 +208,15 @@ int app_config_load(const char *path)
             if      (!strcmp(key, "device"))   pi->device       = atoi(val);
             else if (!strcmp(key, "pad_type")) pi->pad_type     = atoi(val);
             else if (!strcmp(key, "deadzone")) pi->deadzone_pct = atoi(val);
+            else if (!strcmp(key, "gamepad_guid")) {
+                const size_t hex = strspn(val, "0123456789abcdefABCDEF");
+                pi->gamepad_guid[0] = '\0';
+                if (hex == sizeof pi->gamepad_guid - 1 && val[hex] == '\0')
+                    memcpy(pi->gamepad_guid, val, sizeof pi->gamepad_guid);
+            } else if (!strcmp(key, "gamepad_order")) {
+                const unsigned long order = strtoul(val, NULL, 10);
+                pi->gamepad_order = order > 0 && order <= 255 ? (unsigned)order : 0;
+            }
             else if (!strncmp(key, "key.", 4)) {
                 GenesisButton b = button_by_name(key + 4);
                 if (b < GB_COUNT) pi->key[b] = atoi(val);
@@ -230,6 +239,10 @@ static void write_player(FILE *f, int player)
     fprintf(f, "device = %d        ; 0 none, 1 keyboard, 2 gamepad, 3 both\n", pi->device);
     fprintf(f, "pad_type = %d      ; 0 = 3-button, 1 = 6-button\n", pi->pad_type);
     fprintf(f, "deadzone = %d\n", pi->deadzone_pct);
+    if (pi->gamepad_guid[0]) {
+        fprintf(f, "gamepad_guid = %s\n", pi->gamepad_guid);
+        fprintf(f, "gamepad_order = %u\n", pi->gamepad_order);
+    }
     for (int b = 0; b < GB_COUNT; b++)
         fprintf(f, "key.%s = %d\n", input_button_name((GenesisButton)b), pi->key[b]);
     for (int b = 0; b < GB_COUNT; b++) {

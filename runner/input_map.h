@@ -58,6 +58,9 @@ typedef struct PlayerInput {
     int         deadzone_pct;      /* 0..100 (stick analog deadzone) */
     int         key[GB_COUNT];     /* SDL_Scancode per button (0 = unbound) */
     GamepadBind pad[GB_COUNT];     /* gamepad binding per button */
+    char        gamepad_guid[33];  /* Empty selects an available controller. */
+    unsigned    gamepad_order;     /* One-based among pads of this model. */
+    uint32_t    gamepad_instance;  /* Live SDL instance plus one. Never saved. */
 } PlayerInput;
 
 enum { INPUT_MAX_PLAYERS = 6 };

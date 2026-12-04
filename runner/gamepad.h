@@ -38,6 +38,12 @@ void gamepad_init(void);
 /* Explicit game capability, before polling events. Zero retains two players.
  * Call only at startup or after gamepad_shutdown(). */
 void gamepad_init_players(unsigned logical_players);
+/* Honor remembered controller models and duplicate-device order. Explicit
+ * selections are reserved before automatic seats; keyboard-only seats do
+ * not take a controller. Same startup/shutdown contract as above. */
+void gamepad_init_assigned_players(unsigned logical_players);
+uint32_t gamepad_instance_for_order(const char *guid, unsigned order);
+unsigned gamepad_order_for_instance(const char *guid, uint32_t instance);
 void gamepad_shutdown(void);
 void gamepad_handle_event(const SDL_Event *ev);
 
