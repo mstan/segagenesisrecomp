@@ -53,7 +53,6 @@ static void *format_malloc(size_t size)
 #undef fwrite
 #include "../../runner/persist_writer.c"
 #include "../../runner/host_atomic_file.c"
-#include "../../runner/cd/backup.c"
 
 static unsigned checks;
 static void fixture_fail(int line,const char *condition)
@@ -321,7 +320,7 @@ static int atomic_job(void *context)
     AtomicJob *j = context; j->ok = 1;
     for (unsigned i = 0; i < 16; ++i) {
         j->payload[0] = (unsigned char)i;
-        if (!segacd_atomic_file_store(j->path, j->payload, sizeof j->payload)) j->ok = 0;
+        if (!genesis_atomic_file_store(j->path, j->payload, sizeof j->payload)) j->ok = 0;
     }
     return 0;
 }
@@ -346,7 +345,10 @@ static void real_file_checks(const char *dir)
     }
     for (int i = 0; i < 2; ++i) {
         SDL_WaitThread(threads[i], NULL); CHECK(jobs[i].ok);
-        unsigned char got[8192]; CHECK(segacd_backup_load(jobs[i].path, got) == SEGACD_BACKUP_OK);
+        unsigned char got[8192];
+        FILE *saved = fopen(jobs[i].path, "rb"); CHECK(saved);
+        CHECK(fread(got, 1, sizeof got, saved) == sizeof got);
+        CHECK(fgetc(saved) == EOF && !ferror(saved)); CHECK(!fclose(saved));
         CHECK(!memcmp(got, jobs[i].payload, sizeof got));
     }
 #ifdef _WIN32
@@ -354,12 +356,15 @@ static void real_file_checks(const char *dir)
     HANDLE hold = CreateFileA(jobs[0].path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     CHECK(hold != INVALID_HANDLE_VALUE);
     unsigned char changed[8192]; memset(changed, 'X', sizeof changed);
-    CHECK(!segacd_atomic_file_store(jobs[0].path, changed, sizeof changed)); CloseHandle(hold);
-    unsigned char unchanged[8192]; CHECK(segacd_backup_load(jobs[0].path, unchanged) == SEGACD_BACKUP_OK);
+    CHECK(!genesis_atomic_file_store(jobs[0].path, changed, sizeof changed)); CloseHandle(hold);
+    unsigned char unchanged[8192];
+    FILE *saved = fopen(jobs[0].path, "rb"); CHECK(saved);
+    CHECK(fread(unchanged, 1, sizeof unchanged, saved) == sizeof unchanged);
+    CHECK(fgetc(saved) == EOF && !ferror(saved)); CHECK(!fclose(saved));
     CHECK(!memcmp(unchanged, jobs[0].payload, sizeof unchanged));
 #endif
     snprintf(path, sizeof path, "%s/absent-parent/file.srm", dir);
-    CHECK(!segacd_atomic_file_store(path, "x", 1));
+    CHECK(!genesis_atomic_file_store(path, "x", 1));
 }
 int main(int argc, char **argv)
 {

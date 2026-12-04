@@ -1,5 +1,11 @@
 # Sega CD implementation reuse
 
+The Sega CD machine and device sources described below now live in
+[mstan/segacdrecomp](https://github.com/mstan/segacdrecomp). The `runner/cd/`
+paths in this port record refer to that repository. Genesis retains the
+media/program-area tools used by cartridge donor-content imports, without a
+second Sega CD machine or device build.
+
 The owner requested selective permissive implementation reuse to expedite the
 general backend. Existing qualified memory/media/CPU work remains; further
 device work can adapt suitable licensed implementations. The recompiled main
