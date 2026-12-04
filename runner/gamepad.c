@@ -23,6 +23,7 @@
 static SDL_GameController *s_pad[INPUT_MAX_PLAYERS];
 static SDL_JoystickID s_pad_jid[INPUT_MAX_PLAYERS] = { -1, -1, -1, -1, -1, -1 };
 static unsigned s_player_limit = 2;
+static int s_use_assignments;
 
 /* Edge-triggered shoulder latches (consumed by main loop once per press). */
 static int s_pending_save = 0;
@@ -36,29 +37,110 @@ static int shortcut_button(int configured,int original)
     return configured>=0&&configured<SDL_CONTROLLER_BUTTON_MAX?configured:-1;
 }
 
-static void open_pad_index(int joystick_index)
+static int open_pad_at(int joystick_index, unsigned slot)
 {
-    if (!SDL_IsGameController(joystick_index)) return;
-
-    /* Preserve other assignments on disconnect; fill the first empty slot. */
-    int slot = -1;
-    for (unsigned i = 0; i < s_player_limit; i++) if (!s_pad[i]) { slot = (int)i; break; }
-    if (slot < 0) return;
-
+    if (s_pad[slot] || !SDL_IsGameController(joystick_index)) return 0;
+    const SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(joystick_index);
+    if (jid < 0) return 0;
+    for (int i = 0; i < INPUT_MAX_PLAYERS; ++i)
+        if (s_pad[i] && s_pad_jid[i] == jid) return 0;
     SDL_GameController *c = SDL_GameControllerOpen(joystick_index);
     if (!c) {
         fprintf(stderr, "[gamepad] SDL_GameControllerOpen(%d): %s\n",
                 joystick_index, SDL_GetError());
-        return;
+        return 0;
     }
-    /* Don't open the same physical device twice (event + initial scan race). */
-    SDL_JoystickID jid = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c));
-    for (int i = 0; i < INPUT_MAX_PLAYERS; i++) {
-        if (s_pad[i] && s_pad_jid[i] == jid) { SDL_GameControllerClose(c); return; }
+    if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) != jid) {
+        SDL_GameControllerClose(c);
+        return 0;
     }
     s_pad[slot]     = c;
     s_pad_jid[slot] = jid;
-    fprintf(stderr, "[gamepad] P%d: %s\n", slot + 1, SDL_GameControllerName(c));
+    fprintf(stderr, "[gamepad] P%u: %s\n", slot + 1, SDL_GameControllerName(c));
+    return 1;
+}
+
+static void open_pad_index(int joystick_index)
+{
+    for (unsigned i = 0; i < s_player_limit; ++i) {
+        if (s_pad[i]) continue;
+        open_pad_at(joystick_index, i);
+        return;
+    }
+}
+
+static int model_matches(int index, const char *guid)
+{
+    char text[33];
+    if (!guid || !*guid || !SDL_IsGameController(index)) return 0;
+    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), text, sizeof text);
+    return !SDL_strcasecmp(text, guid);
+}
+
+static uint32_t instance_at(int index)
+{
+    const SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(index);
+    return instance < 0 ? 0 : (uint32_t)instance + 1u;
+}
+
+uint32_t gamepad_instance_for_order(const char *guid, unsigned order)
+{
+    if (!order) order = 1;
+    for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i)
+        if (model_matches(i, guid) && --order == 0) return instance_at(i);
+    return 0;
+}
+
+unsigned gamepad_order_for_instance(const char *guid, uint32_t instance)
+{
+    unsigned order = 0;
+    for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i) {
+        if (!model_matches(i, guid)) continue;
+        ++order;
+        if (instance_at(i) == instance) return order;
+    }
+    return 0;
+}
+
+static void open_assigned_pads(void)
+{
+    const int count = SDL_NumJoysticks();
+    /* Reserve selected physical pads before filling automatic ports. */
+    for (unsigned port = 0; port < s_player_limit; ++port) {
+        PlayerInput *player = &g_input_map.p[port];
+        if (!(player->device & INPUT_DEV_GAMEPAD) || !player->gamepad_guid[0] || s_pad[port])
+            continue;
+        uint32_t choice = player->gamepad_instance;
+        if (!gamepad_order_for_instance(player->gamepad_guid, choice))
+            choice = gamepad_instance_for_order(player->gamepad_guid, player->gamepad_order);
+        for (int i = 0; choice && i < count; ++i) {
+            if (instance_at(i) == choice && open_pad_at(i, port)) {
+                player->gamepad_instance = choice;
+                break;
+            }
+        }
+    }
+    for (unsigned port = 0; port < s_player_limit; ++port) {
+        PlayerInput *player = &g_input_map.p[port];
+        if (!(player->device & INPUT_DEV_GAMEPAD) || !player->gamepad_guid[0] ||
+            !player->gamepad_instance || s_pad[port])
+            continue;
+        /* A reconnected identical pad can have a new index. Leave devices
+         * assigned to the other ports in place and fill the vacancy. */
+        for (int i = 0; i < count; ++i) {
+            if (model_matches(i, player->gamepad_guid) && open_pad_at(i, port)) {
+                player->gamepad_instance = instance_at(i);
+                break;
+            }
+        }
+    }
+    for (unsigned port = 0; port < s_player_limit; ++port) {
+        const PlayerInput *player = &g_input_map.p[port];
+        if (!(player->device & INPUT_DEV_GAMEPAD) || player->gamepad_guid[0] || s_pad[port])
+            continue;
+        for (int i = 0; i < count; ++i)
+            if (open_pad_at(i, port)) break;
+    }
 }
 
 static void close_pad_by_jid(SDL_JoystickID jid)
@@ -82,12 +164,21 @@ void gamepad_init(void)
 
 void gamepad_init_players(unsigned logical_players)
 {
+    s_use_assignments = 0;
     s_player_limit = logical_players ? logical_players : 2;
     if (s_player_limit > INPUT_MAX_PLAYERS) s_player_limit = INPUT_MAX_PLAYERS;
     /* Walk the already-attached joysticks so pads plugged in before the window
      * opened still work without waiting for a re-plug. */
     int n = SDL_NumJoysticks();
     for (int i = 0; i < n; i++) open_pad_index(i);
+}
+
+void gamepad_init_assigned_players(unsigned logical_players)
+{
+    s_use_assignments = 1;
+    s_player_limit = logical_players ? logical_players : 2;
+    if (s_player_limit > INPUT_MAX_PLAYERS) s_player_limit = INPUT_MAX_PLAYERS;
+    open_assigned_pads();
 }
 
 void gamepad_shutdown(void)
@@ -101,6 +192,7 @@ void gamepad_shutdown(void)
     s_pending_load = 0;
     s_pending_rewind=0;
     s_player_limit = 2;
+    s_use_assignments = 0;
 }
 
 void gamepad_handle_event(const SDL_Event *ev)
@@ -110,7 +202,8 @@ void gamepad_handle_event(const SDL_Event *ev)
     switch (ev->type) {
         case SDL_CONTROLLERDEVICEADDED:
             /* cdevice.which is a joystick index here (not an instance id). */
-            open_pad_index(ev->cdevice.which);
+            if (s_use_assignments) open_assigned_pads();
+            else open_pad_index(ev->cdevice.which);
             break;
         case SDL_CONTROLLERDEVICEREMOVED:
             /* cdevice.which is an instance id on REMOVED. */

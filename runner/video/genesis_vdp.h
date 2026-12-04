@@ -21,6 +21,8 @@
 #ifndef GENESIS_VDP_H
 #define GENESIS_VDP_H
 
+#include <stdbool.h>
+
 #include <stdint.h>
 #include <stddef.h>
 
@@ -293,6 +295,27 @@ typedef struct GVDPRasterRow {
     uint32_t host_palette[GVDP_HOST_PALETTE_SIZE];
 } GVDPRasterRow;
 int gvdp_capture_scanline(GVDP *v, int line, GVDPRasterRow *row);
+/* Supply name-table entries for the horizontal extension of each scrolling
+ * plane. Coordinates are in pixels before the hardware name-table wrap.
+ * Returning false leaves that tile transparent. The original view, live
+ * pattern art and palette, and sprite/status evaluation stay native. */
+typedef bool (*GVDPMarginTileSource)(void *user, unsigned plane, int screen_x, int screen_y,
+                                     int plane_x, int plane_y, uint16_t *tile);
+typedef bool (*GVDPSpriteAnchor)(void *user, int x, int y, uint8_t size, uint16_t attributes);
+typedef struct {
+    GVDPMarginTileSource tiles;
+    void *tile_user;
+    GVDPSpriteAnchor sprite_anchor;
+    void *sprite_user;
+    int anchor_shift;
+} GVDPExpandedView;
+int gvdp_capture_wide_scanline(GVDP *v, int line, GVDPRasterRow *row,
+                               GVDPMarginTileSource tiles, void *user);
+/* Capture a host-view slice, with x relative to the original raster. Call the
+ * native path once for guest flags. The slice uses full signed sprite X, and
+ * may be repeated at adjacent x positions without a total-width limit. */
+int gvdp_capture_scanline_slice(GVDP *v, int line, GVDPRasterRow *row, int x, unsigned width,
+                                const GVDPExpandedView *view);
 /* Explicit synchronous presentation capture: private sprite patterns, extra
  * palettes and the presentation-only host callback are consumed exactly once.
  * The row owns their resulting pixels/masks and final host colors; it retains
