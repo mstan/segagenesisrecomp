@@ -1300,6 +1300,10 @@ extern uint8_t  m68k_read8 (uint32_t);
  * ========================================================================= */
 
 #include "state_crc.h"
+/* Captured only from validated on-disk bytes, before loaded-image mods.
+ * Snapshot identity must not change when a valid mod changes cartridge data. */
+static uint32_t s_original_rom_crc;
+static int s_original_rom_identity_valid;
 static uint32_t rom_crc32(const uint8_t *data, size_t len)
 {
     return ~genesis_state_crc32_update(UINT32_MAX, data, len);
@@ -1351,6 +1355,30 @@ static cc_u16l *load_rom(const char *path,
     *raw_len    = (cc_u32l)sz;
     return buf;
 }
+
+#if RECOMP_LAUNCHER && defined(RECOMP_LAUNCHER_HAS_VERIFIED_ROM_CHANGED)
+/* The launcher has already validated this original cartridge. Bind only the
+ * mod target identity here; a mod lookup must never veto base-game Play. */
+static int preloaded_verified_rom_changed(const char *path)
+{
+    uint8_t *raw=NULL, digest[32];
+    cc_u32l words=0, size=0;
+    char hash[65];
+    static const char hex[]="0123456789abcdef";
+    genesis_preloaded_mod_bind_image(NULL);
+    if (!path || !*path) return 1;
+    cc_u16l *converted=load_rom(path,&words,&raw,&size);
+    if (converted && rmod_sha256_bytes(raw,size,digest)) {
+        for (unsigned i=0;i<32;++i) {
+            hash[i*2]=hex[digest[i]>>4];hash[i*2+1]=hex[digest[i]&15];
+        }
+        hash[64]=0;
+        genesis_preloaded_mod_bind_image(hash);
+    }
+    free(converted);free(raw);
+    return 1;
+}
+#endif
 
 /* =========================================================================
  * (legacy note: the old emulator instance lived here)
@@ -2393,6 +2421,9 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
         }
 #endif
         gi.widescreen_supported = !g_game_spec.video && g_game_layout.ws_capable;
+#ifdef RECOMP_LAUNCHER_HAS_VERIFIED_ROM_CHANGED
+        gi.verified_rom_changed_cb = preloaded_verified_rom_changed;
+#endif
         gi.mods = app_config_video_mods(g_game_spec.video,settings_ini);
         if (g_game_spec.mods) gi.mods = g_game_spec.mods(gi.mods);
         gi.num_players = g_game_spec.logical_players ? (int)g_game_spec.logical_players : 2;
@@ -3273,7 +3304,9 @@ int main(int argc, char *argv[])
 #endif
         if(!genesis_replay_mods(p,replay_path)) {fprintf(stderr,"[feedback-replay] cannot restore recorded mods\n");return 1;}
     }
-    uint32_t replay_rom_crc=rom_crc32(rom_raw,rom_raw_len);
+    s_original_rom_crc=rom_crc32(rom_raw,rom_raw_len);
+    s_original_rom_identity_valid=1;
+    uint32_t replay_rom_crc=s_original_rom_crc;
     /* --- Load input script (if requested) before the SDL window opens
      * so any parse error fails fast without a flash of black window. */
     if (input_script_path) input_script_load(input_script_path);

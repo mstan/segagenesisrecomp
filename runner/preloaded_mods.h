@@ -2,16 +2,19 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#ifndef GENESIS_PRELOADED_MODS
-#define GENESIS_PRELOADED_MODS 0
+/* Title libraries use the real API too. Only small engine unit targets
+ * explicitly opt into stubs; an absent runner definition is not an Off mode. */
+#if defined(GENESIS_PRELOADED_MODS_STUBS) && GENESIS_PRELOADED_MODS_STUBS
+#define GENESIS_HAS_PRELOADED_MODS 0
+#else
+#define GENESIS_HAS_PRELOADED_MODS 1
 #endif
-#define GENESIS_HAS_PRELOADED_MODS GENESIS_PRELOADED_MODS
 
 struct RecompLauncherCModProvider;
 #ifdef __cplusplus
 extern "C" {
 #endif
-#if GENESIS_PRELOADED_MODS
+#if GENESIS_HAS_PRELOADED_MODS
 /* Engine-owned catalog/preferences. Called by the shared runner, including
  * standalone starts. Package metadata comes from bundled manifest.toml files. */
 void genesis_preloaded_mod_initialize(const char *settings, const char *game);
@@ -30,8 +33,7 @@ int genesis_preloaded_mod_option(const char *package, const char *feature,
 void genesis_preloaded_mod_report_error(const char *package, const char *feature,
                                       const char *reason);
 #else
-/* Small standalone engine checks that do not use the runner target keep the
- * pre-existing settings contract without adding a launcher dependency. */
+/* Explicit engine-unit isolation; production title code never uses stubs. */
 static inline void genesis_preloaded_mod_initialize(const char *a,const char *b) {(void)a;(void)b;}
 static inline void genesis_preloaded_mod_bind_image(const char *a) {(void)a;}
 static inline void genesis_preloaded_mod_write_settings(FILE *a) {(void)a;}

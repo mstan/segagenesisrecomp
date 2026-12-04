@@ -99,7 +99,8 @@ static int host_state_save_now(const char *path)
     memcpy(h.magic,"GRHOST2",8);
     if (!g_game_spec.state_build_id || strlen(g_game_spec.state_build_id)>=sizeof h.build) return 0;
     strcpy(h.build,g_game_spec.state_build_id);
-    h.rom=rom_crc32(g_rom,g_game_spec.expected_rom_size);
+    if (!s_original_rom_identity_valid) return 0;
+    h.rom=s_original_rom_crc;
     size_t size=g_game_spec.state_size();
     if (!size || size>HOST_STATE_LIMIT) return 0;
     uint8_t *host=malloc(size); if (!host) return 0;
@@ -187,7 +188,7 @@ static int host_state_load(const char *path)
     if (!f) goto done;
     if (fread(&h,sizeof h,1,f)!=1 || memcmp(h.magic,"GRHOST2",8) ||
         !g_game_spec.state_build_id || h.build[64] || strcmp(h.build,g_game_spec.state_build_id) ||
-        h.rom!=rom_crc32(g_rom,g_game_spec.expected_rom_size) ||
+        !s_original_rom_identity_valid || h.rom!=s_original_rom_crc ||
         !h.bytes || h.bytes>HOST_STATE_LIMIT || h.section[0]!=g_game_spec.state_size()) goto done;
     uint64_t total=0; for (unsigned i=0;i<HOST_STATE_SECTIONS;++i) total+=h.section[i];
     if (total!=h.bytes) goto done;

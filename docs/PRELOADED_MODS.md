@@ -15,10 +15,10 @@ Each `[[target]]` names the title's `GameSpec.short_name` and the original
 cartridge's lowercase SHA256. The loader filters by game ID; runtime feature
 queries also require the verified original image hash to match. Failure to
 read a package or match an image leaves the original game available. A package
-that cannot be read is shown on the Mods page at once. The image is verified
-when the game starts, so an enabled feature whose image does not match shows
-its reason only on a Mods page opened after that start; before the first start
-the row reads "Enabled at next game start".
+that cannot be read is shown on the Mods page at once. With verified-cartridge
+notifications, an image mismatch appears as soon as the launcher validates
+the selected original. Older launcher headers bind the hash at game start,
+so they can show a mismatch only on a Mods page opened afterward.
 
 Preferences share `settings.ini` with the common controls:
 
@@ -94,3 +94,21 @@ save stores the feature as off with valid option values.
 
 No title names, preference filenames, language choices or hook implementations
 belong in the engine. The manifest and the title's data/hooks supply them.
+
+## Image identity and linked title hooks
+
+On launcher versions with verified-cartridge notifications, the shared runner
+binds the original image SHA as soon as the launcher validates a selection.
+An unavailable mod never refuses base-game Play. Older launcher headers bind
+the image at game start. Both feature and option queries require the enabled
+feature and compatible original image; a reported failure is also printed to
+stderr for standalone starts.
+
+The C API is external by default, including title libraries. Only isolated
+engine unit targets define `GENESIS_PRELOADED_MODS_STUBS=1`.
+
+Host save envelopes use the CRC captured from the verified original image,
+not the mutable loaded cartridge. A title's save hooks restore its own data
+overlays after loading. Tracked title `.inc` data contributes to the shared
+build identity along with code and metadata, so changed localization content
+rejects older snapshots cleanly without migration.
