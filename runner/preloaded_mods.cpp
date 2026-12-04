@@ -358,12 +358,18 @@ extern "C" int genesis_preloaded_mod_feature_enabled(const char *p,const char *f
 extern "C" int genesis_preloaded_mod_option(const char *p,const char *f,const char *o,char *out,size_t capacity)
 {
     if(out&&capacity)*out=0;
-    std::lock_guard<std::mutex> lock(mutex);auto opt=option(feature(package(p),f),o);
-    if(!opt||!out||opt->value.size()>=capacity)return 0;
+    std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);
+    auto opt=option(ft,o);
+    if(!ft||!ft->enabled||!ft->config_error.empty()||!compatible(*pkg)||
+       !opt||!out||opt->value.size()>=capacity)return 0;
     memcpy(out,opt->value.c_str(),opt->value.size()+1);return 1;
 }
 extern "C" void genesis_preloaded_mod_report_error(const char *p,const char *f,const char *error)
-{std::lock_guard<std::mutex> lock(mutex);auto ft=feature(package(p),f);if(ft)ft->status=error?error:"";}
+{
+    std::lock_guard<std::mutex> lock(mutex);auto ft=feature(package(p),f);
+    if(ft)ft->status=error?error:"";
+    if(error&&*error)fprintf(stderr,"[mods] %s/%s: %s\n",p?p:"",f?f:"",error);
+}
 
 #if RECOMP_LAUNCHER
 namespace {
