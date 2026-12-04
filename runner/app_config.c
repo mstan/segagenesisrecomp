@@ -544,9 +544,14 @@ static int video_mod_commit(void *ctx,const char *image)
 static const char *video_mod_error(void *ctx) { (void)ctx;return s_mod_error; }
 const RecompLauncherCModProvider *app_config_video_mods(const GameVideo *video,const char *path)
 {
+    return app_config_machine_mods(game_video_has_viewport(video),
+        video && video->interpolate && video->presentation_capture && video->presentation_configure, path);
+}
+const RecompLauncherCModProvider *app_config_machine_mods(int widescreen,int interpolation,const char *path)
+{
     static RecompLauncherCModProvider provider;
-    s_mod_video_available=game_video_has_viewport(video);
-    s_mod_interp_available=video && video->interpolate && video->presentation_capture && video->presentation_configure;
+    s_mod_video_available=widescreen;
+    s_mod_interp_available=interpolation;
     s_mod_online_available=s_online_diag_apply!=NULL;
     snprintf(s_mod_settings,sizeof s_mod_settings,"%s",path?path:"");s_mod_error[0]=0;
     memset(&provider,0,sizeof provider);

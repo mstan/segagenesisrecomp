@@ -134,3 +134,52 @@ when `--replace` is requested. Private audit results and checksums stay under
 `build/package-reports`; the archive's `SOURCE.json` contains source identities
 and hashes without build-machine paths. The command creates the package and
 does not publish a GitHub release.
+
+## Companion machine providers
+
+`genesisrecomp_add_title` also hosts engines which reuse Genesis hardware.
+Existing manifests default to `"machine": "genesis"` and keep their current
+source/generation path. A companion title declares an engine-owned CMake
+provider in the top-level `machine_providers` array, its UI dependency in `ui`
+(default `recomp-ui`), and a `machine` name on each program. Providers contain
+mechanism in the companion engine; title repositories declare data and hooks.
+
+For machine `NAME`, the provider registers two functions:
+
+- `genesisrecomp_machine_NAME(program_json original_rom)` returns `runner`,
+  `generated`, `generated_DIR`, `generated_TARGET`, `generated_ROM` and
+  `generated_CODE_MAP` in its parent scope. The last value identifies the
+  machine's input/code description for packaging; its format belongs to the
+  machine's release-image adapter.
+- `genesisrecomp_machine_NAME_target(target program_json)` adds that machine's
+  includes, libraries and source properties. It runs before the shared runner
+  requirements, so a board can declare a Z80 recipe while using its own bus.
+
+The standard function still creates the target, applies the shared build and
+execution profiles, attaches recomp-ui and its Mods page, stages cover/brand
+and declared resources, records source provenance and stages Windows runtime
+libraries. A program may declare `brand` alongside its required `cover`.
+Companion native Z80 catalogs use the existing `CATALOG_ONLY` path; the
+companion bus must supply the runtime ABI and counted fallback. No second
+launcher builder or packaging command is needed.
+
+`build_title.py --input NAME=PATH` passes an original companion input as
+`GENESIS_BUILD_INPUT_NAME`. For example, the 32X provider consumes `BIOS`, a
+directory or archive of original firmware images. Inputs are never modified.
+Machine providers must validate their declared input identities and put all
+splits and generated catalogs in the build tree. `--rom` still selects the
+original cartridge. The quick/release and hle/lle/qa-stop selections remain
+shared engine properties.
+
+`runner/app_launcher.*` is the common settings/bindings bridge used by
+`runner/main.c` and companion applications. Machines supply GameInfo identity,
+input checks and supported capabilities, call the real window launcher, then
+finish preferences after their own Play/session handling. Fixed controller
+capabilities disable the per-player pad selector. `app_config_machine_mods`
+composes the same built-in controls with the preloaded-mod host; callers pass
+only supported widescreen/interpolation capabilities.
+
+Development machines share `runner/frame_history.*` and `FrameRecord`; a board
+fills the common snapshot fields and its CPU data in the existing game-data
+tail. The build profile includes the store in development and leaves it out
+of release builds. Genesis keeps its existing query protocol and snapshots.

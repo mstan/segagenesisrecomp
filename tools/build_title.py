@@ -40,6 +40,8 @@ def main():
     ap.add_argument('--jobs', type=int, default=3)
     ap.add_argument('--cache-dir', type=Path, help='Shared engine/compiler cache (default: sibling engine-cache)')
     ap.add_argument('--engine', type=Path, help='Development engine checkout override')
+    ap.add_argument('--input', action='append', default=[], metavar='NAME=PATH',
+                    help='engine-declared companion input, e.g. BIOS=/path/to/firmware')
     args = ap.parse_args()
     roms = [p.resolve(strict=True) for p in args.rom]
     build = args.build_dir.resolve()
@@ -117,6 +119,11 @@ def main():
         configure += ['-DCMAKE_C_COMPILER=' + cc, '-DCMAKE_CXX_COMPILER=' + cxx]
     if args.engine:
         configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
+    for value in args.input:
+        name, separator, path = value.partition('=')
+        if not separator or not name.replace('_', '').isalnum():
+            ap.error('--input requires NAME=PATH')
+        configure += ['-DGENESIS_BUILD_INPUT_' + name.upper() + '=' + str(Path(path).resolve(strict=True))]
     configure += args.cmake_arg
     run(configure)
     run([cmake, '--build', build, '--target', *args.target, '--parallel', str(args.jobs)])

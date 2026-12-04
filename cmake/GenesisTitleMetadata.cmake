@@ -34,7 +34,7 @@ function(_genesis_title_metadata_finalize)
             "{\"target\":${_target_json},\"executable\":${_exe},\"rom\":${_rom_json},\"code_map\":${_code_json},\"binary_dir\":${_binary_json}}")
     endforeach()
     get_filename_component(_source "${_manifest}" DIRECTORY)
-    set(_ui "${_source}/recomp-ui")
+    set(_ui "${RECOMP_UI_ROOT}")
     foreach(_key source engine ui)
         execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_${_key}}" rev-parse HEAD
             OUTPUT_VARIABLE _${_key}_commit OUTPUT_STRIP_TRAILING_WHITESPACE
