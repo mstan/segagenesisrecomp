@@ -53,6 +53,7 @@ endif()
 
 set(GENESIS_RUNNER_CORE_SOURCES
     main.c
+    app_launcher.c
     android_host.c
     genesis_stage.c
     host_wait.c
@@ -110,6 +111,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
 # and is listed by every consumer; a consumer lacking one of those is a
 # deliberate divergence the reconciler must not paper over.
 set(GENESIS_RUNNER_RECONCILED_SOURCES
+    app_launcher.c
     android_host.c
     rb_capture.c
     genesis_stage.c
@@ -132,6 +134,9 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     replay_writer.c
     console_capture.c
     online_diagnostics.c)
+if(GENESIS_DEBUG_RINGS)
+    list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES frame_history.c)
+endif()
 list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES video/genesis_raster_jobs.c video/genesis_hd_gpu.c sound/clone_driver_runtime.c)
 
 function(genesisrecomp_runner_sources out_var)
@@ -143,7 +148,7 @@ function(genesisrecomp_runner_sources out_var)
         list(APPEND _list "${_root}/${_s}")
     endforeach()
     if(GRS_TRACE)
-        list(APPEND _list "${_root}/cmd_server.c" "${_root}/frame_snapshots.c")
+        list(APPEND _list "${_root}/cmd_server.c" "${_root}/frame_snapshots.c" "${_root}/frame_history.c")
     else()
         list(APPEND _list "${_root}/cmd_server_stub.c")
     endif()
@@ -158,7 +163,12 @@ endfunction()
 
 # Build requirements the runner places on the executable that links it.
 function(genesisrecomp_runner_target target)
-    genesisrecomp_z80_target(${target})
+    get_target_property(_machine ${target} GENESIS_MACHINE)
+    if(_machine AND NOT _machine STREQUAL "genesis")
+        genesisrecomp_z80_target(${target} CATALOG_ONLY)
+    else()
+        genesisrecomp_z80_target(${target})
+    endif()
     target_compile_definitions(${target} PRIVATE
         GENESIS_BUILD_PROFILE="${GENESIS_BUILD_PROFILE}"
         GENESIS_PRELOADED_MODS=1

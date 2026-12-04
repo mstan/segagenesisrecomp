@@ -257,6 +257,7 @@ static int run_picker_cmd(const char *cmd, char *out, size_t max_len)
 #include "input_map.h"
 #include "app_config.h"
 #if RECOMP_LAUNCHER
+#include "app_launcher.h"
 /* Shared recomp-ui launcher C ABI. The header is supplied through the game
  * target's include dirs (recomp-ui/src) via recomp_ui.cmake â€” the engine repo
  * itself does NOT vendor recomp-ui, so this is only reachable when a game opts
@@ -2355,33 +2356,7 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
 #endif
     {
         RecompLauncherCSettings ls;
-        memset(&ls, 0, sizeof ls);
-        ls.output_method    = 2;   /* OpenGL (matches the launcher) */
-        ls.window_scale     = g_app_config.window_scale;
-        ls.fullscreen       = g_app_config.fullscreen;
-        ls.linear_filter    = g_app_config.linear_filter;
-        ls.widescreen       = g_app_config.widescreen;
-        ls.widescreen_cells = g_app_config.widescreen_cells;
-        ls.enable_audio     = 1;
-        ls.audio_freq       = g_app_config.audio_freq;
-        ls.volume           = g_app_config.volume;
-        ls.skip_launcher    = g_app_config.skip_launcher;
-#ifdef RECOMP_LAUNCHER_HAS_REWIND_ENABLED
-        ls.rewind_enabled   = g_app_config.rewind_enabled;
-#endif
-#ifdef RECOMP_LAUNCHER_HAS_REWIND_DEPTH
-        ls.rewind_depth     = g_app_config.rewind_depth;
-#endif
-#ifdef RECOMP_LAUNCHER_HAS_REWIND_INTERVAL
-        ls.rewind_interval  = g_app_config.rewind_interval;
-#endif
-        for (int p = 0; p < INPUT_MAX_PLAYERS; p++) {
-            int dev = g_input_map.p[p].device;
-            ls.player_src[p] = (dev == INPUT_DEV_NONE)    ? 0
-                             : (dev & INPUT_DEV_KEYBOARD) ? 1 : 2;
-            ls.pad_mode[p]   = (g_input_map.p[p].pad_type == PAD_6BUTTON) ? 1 : 0;
-            ls.deadzone[p]   = g_input_map.p[p].deadzone_pct;
-        }
+        genesis_app_launcher_settings(&ls);
 
         RecompLauncherCGameInfo gi;
         memset(&gi, 0, sizeof gi);
@@ -2494,7 +2469,7 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
 #if defined(__ANDROID__)
         genesis_android_register_document_picker();
 #endif
-        lr = recomp_launcher_run_window(ltitle, &ls, &gi, assets_dir,
+        lr = genesis_app_launcher_run(ltitle, &ls, &gi, assets_dir,
                                         initial_rom, picked, picked_cap);
 #ifdef RECOMP_LAUNCHER_HAS_ROM_REVISIONS
         free(rom_aliases);
@@ -2511,46 +2486,7 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
                 fprintf(stderr, "genesis_netplay: launch refused\n");
     #endif
         }
-        if (lr == 0 || lr == 1) { /* Play or close: keep the same preferences. */
-            /* Ordering matters. Re-load settings.ini FIRST so the
-             * key/pad rebinds the launcher just wrote reach
-             * g_input_map; THEN copy this session's display/audio +
-             * device/pad_type/deadzone over the top; THEN persist all
-             * of it together (app_config_save writes g_input_map too). */
-            app_config_reload_preserving_mods(settings_ini);
-            g_app_config.window_scale     = ls.window_scale;
-            g_app_config.fullscreen       = ls.fullscreen;
-            g_app_config.linear_filter    = ls.linear_filter;
-            g_app_config.widescreen       = ls.widescreen;
-            g_app_config.widescreen_cells = ls.widescreen_cells;
-            g_app_config.volume           = ls.volume;
-            g_app_config.audio_freq       = ls.audio_freq;
-            g_app_config.skip_launcher    = ls.skip_launcher;
-#ifdef RECOMP_LAUNCHER_HAS_REWIND_ENABLED
-            g_app_config.rewind_enabled   = ls.rewind_enabled != 0;
-#endif
-#ifdef RECOMP_LAUNCHER_HAS_REWIND_DEPTH
-            g_app_config.rewind_depth     = ls.rewind_depth;
-#endif
-#ifdef RECOMP_LAUNCHER_HAS_REWIND_INTERVAL
-            g_app_config.rewind_interval  = ls.rewind_interval;
-#endif
-            for (int p = 0; p < gi.num_players; p++) {
-                int src = ls.player_src[p];
-                /* The UI's source vocabulary has no combined keyboard/pad
-                 * entry. Keep that native choice when its displayed keyboard
-                 * source was left selected; choosing None/Gamepad still edits it. */
-                if (!(src == 1 && g_input_map.p[p].device ==
-                      (INPUT_DEV_KEYBOARD | INPUT_DEV_GAMEPAD)))
-                    g_input_map.p[p].device = (src == 1) ? INPUT_DEV_KEYBOARD
-                                                : (src == 2) ? INPUT_DEV_GAMEPAD
-                                                : INPUT_DEV_NONE;
-                g_input_map.p[p].pad_type     = (ls.pad_mode[p] == 1) ? PAD_6BUTTON : PAD_3BUTTON;
-                g_input_map.p[p].deadzone_pct = ls.deadzone[p];
-            }
-            app_config_save(settings_ini);
-            if (lr == 0 && *rom_path_io) rom_cfg_write(rom_cfg_path, *rom_path_io);
-        }
+        genesis_app_launcher_finish(lr, &ls, &gi, settings_ini, rom_cfg_path, *rom_path_io);
     }
     return lr;
 }

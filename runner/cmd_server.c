@@ -347,14 +347,14 @@ void cmd_server_mem_write_log_tick(void)
 #include "game_spec.h"
 #include "crash_report.h"
 
-static FrameRecord s_frame_history[FRAME_HISTORY_CAP];
+#include "frame_history.h"
 static uint32_t s_frame_timing[FRAME_HISTORY_CAP][9],s_timing_count;
 void cmd_server_record_timing(uint32_t frame_num,const uint32_t us[8])
 {
     uint32_t *row=s_frame_timing[s_timing_count++%FRAME_HISTORY_CAP];
     row[0]=frame_num; memcpy(row+1,us,8*sizeof *us);
 }
-static uint32_t s_history_count = 0;  /* total frames recorded */
+
 
 /* Watchpoints */
 #define MAX_WATCHPOINTS 8
@@ -747,13 +747,13 @@ static void handle_sonic_history(int id, const char *json)
         if (f > start) buf[pos++] = ',';
 
         bool found = false;
-        if (s_history_count > 0) {
+        if (genesis_frame_history_count > 0) {
             /* Calculate ring buffer position */
-            uint32_t oldest = (s_history_count > FRAME_HISTORY_CAP)
-                ? s_history_count - FRAME_HISTORY_CAP : 0;
-            if ((uint32_t)f >= oldest && (uint32_t)f < s_history_count) {
+            uint32_t oldest = (genesis_frame_history_count > FRAME_HISTORY_CAP)
+                ? genesis_frame_history_count - FRAME_HISTORY_CAP : 0;
+            if ((uint32_t)f >= oldest && (uint32_t)f < genesis_frame_history_count) {
                 uint32_t idx = (uint32_t)f % FRAME_HISTORY_CAP;
-                const FrameRecord *r = &s_frame_history[idx];
+                const FrameRecord *r = &genesis_frame_history[idx];
                 if (r->frame == (uint32_t)f) {
                     char fields[1024];
                     size_t n = game_frame_fields(fields, sizeof fields,
@@ -815,13 +815,13 @@ static void handle_addr_history(int id, const char *json)
 
 static void handle_frame_info(int id)
 {
-    uint32_t oldest = (s_history_count > FRAME_HISTORY_CAP)
-        ? s_history_count - FRAME_HISTORY_CAP : 0;
+    uint32_t oldest = (genesis_frame_history_count > FRAME_HISTORY_CAP)
+        ? genesis_frame_history_count - FRAME_HISTORY_CAP : 0;
     char buf[256];
     snprintf(buf, sizeof(buf),
         "{\"id\":%d,\"ok\":true,\"current_frame\":%u,"
         "\"oldest_frame\":%u,\"capacity\":%u}",
-        id, s_history_count, oldest, (uint32_t)FRAME_HISTORY_CAP);
+        id, genesis_frame_history_count, oldest, (uint32_t)FRAME_HISTORY_CAP);
     send_response(buf);
 }
 
@@ -851,12 +851,12 @@ static void handle_frame_range(int id, const char *json)
         if (f > start) buf[pos++] = ',';
 
         bool found = false;
-        if (s_history_count > 0) {
-            uint32_t oldest = (s_history_count > FRAME_HISTORY_CAP)
-                ? s_history_count - FRAME_HISTORY_CAP : 0;
-            if ((uint32_t)f >= oldest && (uint32_t)f < s_history_count) {
+        if (genesis_frame_history_count > 0) {
+            uint32_t oldest = (genesis_frame_history_count > FRAME_HISTORY_CAP)
+                ? genesis_frame_history_count - FRAME_HISTORY_CAP : 0;
+            if ((uint32_t)f >= oldest && (uint32_t)f < genesis_frame_history_count) {
                 uint32_t idx = (uint32_t)f % FRAME_HISTORY_CAP;
-                const FrameRecord *r = &s_frame_history[idx];
+                const FrameRecord *r = &genesis_frame_history[idx];
                 if (r->frame == (uint32_t)f) {
                     char fields[1024];
                     size_t n = game_frame_fields(fields, sizeof fields,
@@ -1190,13 +1190,7 @@ static int hex_encode(const uint8_t *in, int len, char *out)
 /* Locate a frame in the ring; returns NULL if not present. */
 static const FrameRecord *frame_lookup(uint32_t f)
 {
-    if (s_history_count == 0) return NULL;
-    uint32_t oldest = (s_history_count > FRAME_HISTORY_CAP)
-        ? s_history_count - FRAME_HISTORY_CAP : 0;
-    if (f < oldest || f >= s_history_count) return NULL;
-    const FrameRecord *r = &s_frame_history[f % FRAME_HISTORY_CAP];
-    if (r->frame != f) return NULL;
-    return r;
+    return genesis_frame_history_lookup(f);
 }
 
 /* True if "include" string contains the named field token. The include
@@ -2721,14 +2715,7 @@ void cmd_server_record_frame(uint32_t frame_num)
 {
     s_current_frame = frame_num;
 
-    uint32_t idx = frame_num % FRAME_HISTORY_CAP;
-    FrameRecord *r = &s_frame_history[idx];
-
-    /* Wipe previous occupant fully — verify-mode fields and game_data
-     * tail must not leak across reuse of a ring slot. */
-    memset(r, 0, sizeof(*r));
-    r->frame       = frame_num;
-    r->verify_pass = -1;  /* not run */
+    FrameRecord *r = genesis_frame_history_begin(frame_num);
 
     /* Subsystem snapshots (see frame_snapshots.c). */
     m68k_snapshot(&r->m68k);
@@ -2747,7 +2734,7 @@ void cmd_server_record_frame(uint32_t frame_num)
     else
         memset(r->game_data, 0, sizeof(r->game_data));
 
-    s_history_count = frame_num + 1;
+    genesis_frame_history_count = frame_num + 1;
 }
 
 void cmd_server_shutdown(void)
