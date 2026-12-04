@@ -47,10 +47,16 @@ struct Package {
     std::vector<Feature> features;
     std::vector<Migration> migrations;
 };
+using Ini=std::map<std::string,std::map<std::string,std::string>>;
 std::vector<Package> packages;
 std::mutex mutex;
 std::string settings_path,image_hash,catalog_error,edit_error;
+// Shared-file sections no loaded feature claims (another program of the same
+// title, or a package this build does not bundle), written back verbatim.
+Ini kept;
 bool initialized=false;
+const std::string preloaded_prefix="mods.preloaded/";
+constexpr size_t kept_sections=256,kept_keys=64,kept_text=1024;
 
 std::string text(toml_table_t *t,const char *key,const std::string &fallback={})
 {
@@ -118,9 +124,10 @@ bool compatible(const Package &p)
 {return !image_hash.empty()&&std::find(p.hashes.begin(),p.hashes.end(),image_hash)!=p.hashes.end();}
 
 /* Same INI vocabulary as the common settings file. Used for generic shared
- * selections and one-time package-declared legacy migrations, not new files. */
-using Ini=std::map<std::string,std::map<std::string,std::string>>;
-bool read_ini(const std::filesystem::path &path,Ini &out)
+ * selections and one-time package-declared legacy migrations, not new files.
+ * raw receives preloaded sections' values as written (comment removed, still
+ * quoted), so rewriting them reproduces the same parse. */
+bool read_ini(const std::filesystem::path &path,Ini &out,Ini *raw=nullptr)
 {
     auto utf8=path.u8string();
     SDL_RWops *file=SDL_RWFromFile(reinterpret_cast<const char *>(utf8.c_str()),"rb");
@@ -144,12 +151,32 @@ bool read_ini(const std::filesystem::path &path,Ini &out)
         }
         if(line.front()=='['&&line.back()==']'){section=trim(line.substr(1,line.size()-2));continue;}
         size_t split=line.find('=');if(split==std::string::npos)continue;
-        out[section][trim(line.substr(0,split))]=unquote(trim(line.substr(split+1)));
+        std::string key=trim(line.substr(0,split)),value=trim(line.substr(split+1));
+        if(raw&&section.compare(0,preloaded_prefix.size(),preloaded_prefix)==0)(*raw)[section][key]=value;
+        out[section][key]=unquote(value);
     }
     return true;
 }
 std::string section(const Package &p,const Feature &f)
-{return "mods.preloaded/"+p.id+"/"+f.id;}
+{return preloaded_prefix+p.id+"/"+f.id;}
+// Bounded, because the shared file is user-editable.
+void keep_unclaimed(const Ini &raw)
+{
+    kept.clear();
+    for(const auto &s:raw){
+        if(kept.size()>=kept_sections)break;
+        if(s.first.size()>kept_text)continue;
+        bool claimed=false;
+        for(const auto &p:packages)for(const auto &f:p.features)claimed|=section(p,f)==s.first;
+        if(claimed)continue;
+        auto &out=kept[s.first];
+        for(const auto &v:s.second){
+            if(out.size()>=kept_keys)break;
+            if(!v.first.empty()&&v.first.size()<=kept_text&&v.second.size()<=kept_text)out.insert(v);
+        }
+        if(out.empty())kept.erase(s.first);
+    }
+}
 void load_feature(Feature &f,const std::map<std::string,std::string> &values,
                   const std::string &enabled_key,const std::map<std::string,std::string> *mapping=nullptr)
 {
@@ -267,6 +294,9 @@ const std::string &reason(const Package &p,const Feature &f)
     if(!image_hash.empty()&&!compatible(p))return mismatch;
     static const std::string none;return none;
 }
+// An unusable saved choice turns the feature off, so it shows while off too.
+const std::string &shown(const Package &p,const Feature &f)
+{static const std::string none;return f.enabled||!f.config_error.empty()?reason(p,f):none;}
 } // namespace
 
 extern "C" void genesis_preloaded_mod_initialize(const char *settings,const char *game)
@@ -275,10 +305,12 @@ extern "C" void genesis_preloaded_mod_initialize(const char *settings,const char
     {
       std::lock_guard<std::mutex> lock(mutex);if(initialized)return;initialized=true;
       settings_path=settings?settings:"";
+      Ini raw;bool have_raw=false;
       try{
+        // Read the shared file first: a later catalog failure still keeps it.
+        Ini saved;have_raw=read_ini(std::filesystem::u8path(settings_path),saved,&raw);
         for(auto path:genesis_preloaded_manifests)if(path&&!manifest(path,game?game:""))
             catalog_error="A bundled mod's settings could not be read.";
-        Ini saved;read_ini(std::filesystem::u8path(settings_path),saved);
         for(auto &p:packages){
             for(auto &f:p.features){auto it=saved.find(section(p,f));if(it!=saved.end())load_feature(f,it->second,"enabled");}
             for(auto &m:p.migrations){
@@ -290,6 +322,8 @@ extern "C" void genesis_preloaded_mod_initialize(const char *settings,const char
             }
         }
       }catch(...){packages.clear();catalog_error="Bundled mod settings are unavailable. The original game is selected.";}
+      // After any clear() above, so an unusable catalog keeps every choice.
+      try{if(have_raw)keep_unclaimed(raw);}catch(...){kept.clear();}
     }
     // Initial common settings and controller bindings are already loaded.
     // Save outside the catalog lock: the common serializer appends our state.
@@ -303,9 +337,16 @@ extern "C" void genesis_preloaded_mod_bind_image(const char *digest)
 extern "C" void genesis_preloaded_mod_write_settings(FILE *file)
 {
     std::lock_guard<std::mutex> lock(mutex);if(!file)return;
+    // Only the player's choices: an untouched feature keeps following its manifest default.
     for(const auto &p:packages)for(const auto &f:p.features){
+        if(!f.saved)continue;
         fprintf(file,"[%s]\nenabled = %d\n",section(p,f).c_str(),f.enabled?1:0);
         for(const auto &o:f.options)fprintf(file,"%s = %s\n",o.id.c_str(),quote(o.value).c_str());
+        fputc('\n',file);
+    }
+    for(const auto &s:kept){
+        fprintf(file,"[%s]\n",s.first.c_str());
+        for(const auto &v:s.second)fprintf(file,"%s = %s\n",v.first.c_str(),v.second.c_str());
         fputc('\n',file);
     }
 }
@@ -339,7 +380,7 @@ int package_get(void *,int index,RecompLauncherCModPackage *out)
     if(index>=int(packages.size()))return BASE(package_get,index-int(packages.size()),out);
     if(index<0||!out)return 0;std::lock_guard<std::mutex> lock(mutex);const auto &p=packages[size_t(index)];memset(out,0,sizeof *out);
     copy(out->id,p.id);copy(out->version,p.version);copy(out->name,p.name);copy(out->author,p.author);copy(out->description,p.description);copy(out->license,p.license);copy(out->source_name,p.source_name);copy(out->source_url,p.source_url);
-    for(const auto &f:p.features){out->enabled|=f.enabled;if(f.enabled&&!reason(p,f).empty()){out->has_error=1;copy(out->status,reason(p,f));}}
+    for(const auto &f:p.features){out->enabled|=f.enabled;if(!shown(p,f).empty()){out->has_error=1;copy(out->status,shown(p,f));}}
     return 1;
 }
 int feature_get(void *,int index,RecompLauncherCModFeature *out)
@@ -348,7 +389,7 @@ int feature_get(void *,int index,RecompLauncherCModFeature *out)
     if(index<0||!out)return 0;std::lock_guard<std::mutex> lock(mutex);Package *p;auto f=indexed_feature(index,&p);if(!f)return 0;memset(out,0,sizeof *out);
     copy(out->id,f->id);copy(out->package_id,p->id);copy(out->package_name,p->name);copy(out->package_version,p->version);copy(out->name,f->name);copy(out->author,p->author);copy(out->description,f->description);copy(out->group,f->group);copy(out->source_name,p->source_name);copy(out->source_url,p->source_url);
     out->enabled=f->enabled;out->option_count=int(f->options.size());out->hidden=f->hidden;out->channel=f->channel;
-    const auto &why=reason(*p,*f);out->has_error=f->enabled&&!why.empty();copy(out->status,out->has_error?why:f->enabled?"Enabled at next game start":"Off");return 1;
+    const auto &why=shown(*p,*f);out->has_error=!why.empty();copy(out->status,out->has_error?why:f->enabled?"Enabled at next game start":"Off");return 1;
 }
 int option_get(void *,const char *p,const char *f,int index,RecompLauncherCModOption *out)
 {
@@ -391,13 +432,13 @@ const char *last_error(void *)
 int diagnostics(void *,const char *p,const char *f)
 {
     if(!package(p))return BASE(diagnostic_count,p,f);
-    std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);return ft&&ft->enabled&&!reason(*pkg,*ft).empty();
+    std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);return ft&&!shown(*pkg,*ft).empty();
 }
 int diagnostic_get(void *,const char *p,const char *f,int index,RecompLauncherCModDiagnostic *out)
 {
     if(!package(p))return BASE(diagnostic_get,p,f,index,out);
-    std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);if(index||!out||!ft||!ft->enabled||reason(*pkg,*ft).empty())return 0;
-    memset(out,0,sizeof *out);out->severity=RECOMP_MOD_DIAGNOSTIC_ERROR;copy(out->resource,ft->name);copy(out->message,reason(*pkg,*ft));copy(out->related_package_id,pkg->id);copy(out->related_feature_id,ft->id);return 1;
+    std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);if(index||!out||!ft||shown(*pkg,*ft).empty())return 0;
+    memset(out,0,sizeof *out);out->severity=RECOMP_MOD_DIAGNOSTIC_ERROR;copy(out->resource,ft->name);copy(out->message,shown(*pkg,*ft));copy(out->related_package_id,pkg->id);copy(out->related_feature_id,ft->id);return 1;
 }
 int catalog_count(void *){return (!catalog_error.empty()?1:0)+(base&&base->catalog_diagnostic_count?base->catalog_diagnostic_count(base->ctx):0);}
 int catalog_get(void *,int index,RecompLauncherCModDiagnostic *out)

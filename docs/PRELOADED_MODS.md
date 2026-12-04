@@ -14,8 +14,11 @@ code from a package. A title keeps its own data and statically linked hooks.
 Each `[[target]]` names the title's `GameSpec.short_name` and the original
 cartridge's lowercase SHA256. The loader filters by game ID; runtime feature
 queries also require the verified original image hash to match. Failure to
-read a package or match an image leaves the original game available and is
-shown on the Mods page.
+read a package or match an image leaves the original game available. A package
+that cannot be read is shown on the Mods page at once. The image is verified
+when the game starts, so an enabled feature whose image does not match shows
+its reason only on a Mods page opened after that start; before the first start
+the row reads "Enabled at next game start".
 
 Preferences share `settings.ini` with the common controls:
 
@@ -24,6 +27,15 @@ Preferences share `settings.ini` with the common controls:
 enabled = 1
 language = "en"
 ```
+
+A feature's section is written only once the player has a choice for it:
+one loaded from this file or migrated from a legacy file, or one made on the
+Mods page. An untouched feature is not written and keeps following its
+manifest default, so a later default change reaches existing players. Writing
+a feature's section stores all of its options. Other `[mods.preloaded/...]`
+sections that no bundled feature of this program claims (for example another
+program of the same title sharing this file) are kept and written back
+unchanged, up to 256 sections of 64 keys each.
 
 The ordinary UI-thread commit saves common controls and these choices together.
 This provider performs no background preparation or whole-chain worker commit.
@@ -72,8 +84,13 @@ is optional and defaults to the legacy file's root. An existing shared feature
 section always wins. Otherwise the host reads the declared enabled/option keys,
 validates them against the manifest and saves the selection through the common
 settings writer once. The old file is left intact. A failed save is reported
-and retried on the next launch; an invalid legacy option leaves the feature
-off and asks the player to choose again.
+and retried on the next launch.
+
+When a saved or migrated choice is invalid (an unknown option value or a
+malformed enabled value), the feature is turned off and its Mods row shows
+"The saved mod choice is unavailable. Choose an option again." while it is
+off. Changing the feature or one of its options clears the sentence. The next
+save stores the feature as off with valid option values.
 
 No title names, preference filenames, language choices or hook implementations
 belong in the engine. The manifest and the title's data/hooks supply them.
