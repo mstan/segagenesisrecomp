@@ -320,6 +320,7 @@ def common_notices(stage: Path, roots: dict) -> None:
         'm68k-recomp-core': 'external/m68k-recomp-core/LICENSE',
         'z80-recomp-core': 'external/z80-recomp-core/LICENSE',
         'zlib': 'external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE',
+        'tomlc99': 'tools/release/licenses/tomlc99.txt',
         'SIL-Open-Font-License-1.1': 'tools/release/licenses/OFL-1.1.txt',
         'CC-BY-SA-4.0': 'tools/release/licenses/CC-BY-SA-4.0.txt',
     }.items():

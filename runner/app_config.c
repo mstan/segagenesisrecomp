@@ -4,6 +4,7 @@
 #include "app_config.h"
 #include "input_map.h"
 #include "game_video.h"
+#include "preloaded_mods.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -287,6 +288,7 @@ int app_config_save(const char *path)
         input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct");
 
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
+    genesis_preloaded_mod_write_settings(f);
 
     int ok=!ferror(f);
     if(fclose(f)!=0)ok=0;
@@ -541,7 +543,7 @@ const RecompLauncherCModProvider *app_config_video_mods(const GameVideo *video,c
     provider.feature_enable=video_mod_enable;provider.feature_set_option=video_mod_set;
     provider.commit=video_mod_commit;provider.last_error=video_mod_error;
     provider.archive_extension=".genmod";provider.archive_description="GenesisRecomp mod package";
-    return &provider;
+    return genesis_preloaded_mod_provider(&provider);
 }
 #undef MOD_COPY
 #endif

@@ -1,4 +1,5 @@
 #include "mod_transaction.h"
+#include "preloaded_mods.h"
 #include "android_host.h"
 #include "video/genesis_frame_pixels.h"
 #include "video/genesis_hd_gpu.h"
@@ -2982,6 +2983,7 @@ int main(int argc, char *argv[])
                 g_game_spec.video_default);
     app_config_defaults();
     app_config_load(settings_ini);   /* also seeds g_input_map controller bindings */
+    genesis_preloaded_mod_initialize(settings_ini,g_game_spec.short_name);
     if (g_game_spec.load_settings) g_game_spec.load_settings(settings_ini);
 #if GENESIS_HAS_RECOMP_NET
     /* Offers Mods > Diagnostics > Online diagnostics and, when it is on,

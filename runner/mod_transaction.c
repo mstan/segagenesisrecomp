@@ -1,5 +1,6 @@
 #include "mod_transaction.h"
 #include "genesis_runtime.h"
+#include "preloaded_mods.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,7 +12,8 @@ static void hex(const uint8_t hash[32],char out[65]) {
 }
 int genesis_mod_initialize(const char *game,const void *original,size_t size) {
  uint8_t hash[32];if(!game||!*game||strlen(game)>=sizeof game_id||!original||!size||!rmod_sha256_bytes(original,size,hash))return 0;
- strcpy(game_id,game);hex(hash,image_hash);cartridge_size=size;error[0]=0;return 1;
+ strcpy(game_id,game);hex(hash,image_hash);cartridge_size=size;error[0]=0;
+ genesis_preloaded_mod_bind_image(image_hash);return 1;
 }
 static uint8_t *region(const char *space,uint64_t a,size_t n) {
  if(!space)return NULL;
