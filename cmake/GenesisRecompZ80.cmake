@@ -7,6 +7,9 @@ set(GENESIS_Z80_AOT_SOURCE "" CACHE FILEPATH "Build-generated native Z80 catalog
 set(GENESIS_Z80_AOT_ENTRY "" CACHE STRING "Native Z80 catalog entry")
 
 function(genesisrecomp_z80_target target)
+    # Board consumers can reuse the recipe/compiler with their own counted
+    # bus adapter instead of linking the cartridge runner's adapter as well.
+    cmake_parse_arguments(Z80 "CATALOG_ONLY" "" "" ${ARGN})
     if(NOT GENESIS_Z80_RECOMP)
         return()
     endif()
@@ -113,7 +116,9 @@ function(genesisrecomp_z80_target target)
     if(_entry AND NOT _entry MATCHES "^[A-Za-z_][A-Za-z_0-9]*$")
         message(FATAL_ERROR "Invalid generated Z80 entry symbol")
     endif()
-    target_sources(${target} PRIVATE "${_engine}/runner/z80_recomp.c")
+    if(NOT Z80_CATALOG_ONLY)
+        target_sources(${target} PRIVATE "${_engine}/runner/z80_recomp.c")
+    endif()
     target_include_directories(${target} PRIVATE "${_engine}/external/z80-recomp-core/include")
     target_compile_definitions(${target} PRIVATE GENESIS_Z80_RECOMP=1
         SMS_RUNTIME_NO_CALL_BY_ADDRESS=1)

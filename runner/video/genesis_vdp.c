@@ -716,8 +716,12 @@ static void sprite_render_slice(GVDP *v, int line, int total, int offset, bool e
             int xword = expanded ? (int16_t)raw_x : raw_x & 0x3FF;
             const int original_x = xword - 128;
             int screen_x = original_x + offset;
-            if (view && view->sprite_anchor && view->sprite_anchor(view->sprite_user, original_x, y, sz, attr))
-                screen_x += view->anchor_shift;
+            if (view && view->sprite_anchor && view->sprite_anchor(view->sprite_user, original_x, y, sz, attr)) {
+                int shift = view->anchor_shift;
+                if (shift > GVDP_MAX_WIDTH) shift = GVDP_MAX_WIDTH;
+                if (shift < -GVDP_MAX_WIDTH) shift = -GVDP_MAX_WIDTH;
+                screen_x += shift;
+            }
 
             /* Sprite masking: an x==0 sprite after another on-line sprite
              * masks the rest of the line. */
@@ -942,11 +946,15 @@ static void fetch_plane_span(const GVDP *v, uint8_t *out, uint8_t *private_out, 
     while (count) {
         int fx = px & 7, n = 8 - fx;
         if (n > count) n = count;
-        uint16_t e;
+        uint16_t e = 0;
         if (!tiles)
             e = vram_read_word(v, (uint16_t)(row_base + ((px & mask) >> 3) * 2));
         else if (!tiles->lookup(tiles->user, layer, (int)dest_x - tiles->screen_origin, tiles->line, px, py, &e)) {
             memset(out, 0, (size_t)n);
+            if (private_out) {
+                memset(private_out, 0, (size_t)n);
+                private_out += n;
+            }
             out += n; count -= n; px += n; dest_x += (unsigned)n;
             continue;
         }
