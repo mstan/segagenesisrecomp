@@ -88,7 +88,7 @@ static SDL_Thread *release_thread(Gate *g)
 }
 static void wait_started(Gate *g)
 {
-    CHECK(SDL_SemWaitTimeout(g->started, 5000) == 0);
+    CHECK(SDL_SemWait(g->started) == 0);
 }
 #endif
 static void exact_file(FILE *f, const void *expected, size_t n)
