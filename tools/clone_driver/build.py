@@ -389,14 +389,10 @@ Clone_FMSetRest:
 .nativeRestReady:
 ''', 1)
             text = text[:start] + segment + text[end:]
-            marker = 'SetPSGVolume:\n'
-            assert text.count(marker) == 1, 'Upstream PSG volume decoder changed'
-            text = text.replace(marker, marker + '''\tbtst #0,SMPS_Track.VoicePtr+1(a5)
-\tbeq.s .nativeVolumeReady
-\tbtst #4,SMPS_Track.PlaybackControl(a5)
-\tbne.s locret_7298A
-.nativeVolumeReady:
-''', 1)
+            # Preserve upstream volume updates for sounding tied PSG notes.
+            # PSGDoNext retains the rest flag after an envelope note-off, so
+            # SetPSGVolume's existing rest check keeps those ties silent while
+            # active ties continue to follow their envelope and fades.
             start = text.index('PSGSetFreq:\n')
             end = text.index('; End of function PSGSetFreq', start)
             segment = text[start:end]
