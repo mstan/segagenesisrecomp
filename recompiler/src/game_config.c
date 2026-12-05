@@ -614,6 +614,28 @@ bool game_config_load(GameConfig *cfg, const char *path) {
         }
     }
 
+    /* TRAP return detection (consumed at codegen) is opt-in: [game]
+     * trap_return_detect = true, or any [[trap_inline]] entry (its resume
+     * check needs it). Off, TRAP sites are generated as before. */
+    {
+        toml_datum_t td = game ? toml_bool_in(game, "trap_return_detect") : (toml_datum_t){0};
+        if (game && toml_key_exists(game, "trap_return_detect") && !td.ok) {
+            fprintf(stderr, "[GameConfig] [game] trap_return_detect must be true or false\n");
+            toml_free(root);
+            return false;
+        }
+        if (td.ok && !td.u.b && cfg->trap_inline_count) {
+            fprintf(stderr, "[GameConfig] [game] trap_return_detect = false conflicts with "
+                    "[[trap_inline]] (its resume check needs return detection)\n");
+            toml_free(root);
+            return false;
+        }
+        cfg->trap_return_detect = (td.ok && td.u.b) || cfg->trap_inline_count > 0;
+        if (cfg->trap_return_detect)
+            printf("[GameConfig] trap_return_detect: on (%s)\n",
+                   cfg->trap_inline_count ? "[[trap_inline]]" : "[game] trap_return_detect");
+    }
+
     /* Inline [functions] / [[jump_table]] / [[protected_range]] from
      * the root document — same merge function as the discovery files. */
     bool ok = merge_toml(cfg, root, path);

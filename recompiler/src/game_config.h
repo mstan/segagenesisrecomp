@@ -292,6 +292,10 @@ typedef struct {
      * discovery and codegen time. trap_inline_count = vectors configured. */
     TrapInlineCfg  trap_inline[16];
     int            trap_inline_count;
+    /* TRAP return detection at every generated TRAP site: [game]
+     * trap_return_detect = true, or implied by any [[trap_inline]] entry.
+     * Default false: TRAP sites are generated as before. */
+    bool           trap_return_detect;
 } GameConfig;
 
 /* Returns the widescreen site for `addr`, or NULL if none. */
