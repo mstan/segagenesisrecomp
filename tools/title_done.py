@@ -65,7 +65,11 @@ def check(title, args):
         bool(recipe.get('inputs', {}).get('cartridge')))
         for p, recipe in zip(manifest['programs'], recipes))
     include = re.search(r'include\(["\s]*([^"\s)]+/cmake/GenesisTitle\.cmake)', cmake)
-    engine_path = include[1].replace('${CMAKE_CURRENT_LIST_DIR}/', '') if include else 'segagenesisrecomp/cmake/GenesisTitle.cmake'
+    engine_path = 'segagenesisrecomp/cmake/GenesisTitle.cmake'
+    if include:
+        candidate = re.sub(r'^\$\{CMAKE_CURRENT_(?:LIST|SOURCE)_DIR\}/', '', include[1])
+        if '${' not in candidate:
+            engine_path = candidate
     engine_root = (title / engine_path).parent.parent
     for key, root, reference, ref_repo in (
             ('engine_pin', engine_root, args.engine_ref, args.engine),
