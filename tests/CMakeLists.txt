@@ -82,7 +82,6 @@ else()
         -Wno-missing-field-initializers)
 endif()
 add_test(NAME game_video_frame COMMAND game_video_frame_test)
-add_subdirectory(segacd)
 enable_language(CXX)
 add_executable(sim_step_test runtime/sim_step_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/sim_step.c" "${CMAKE_CURRENT_LIST_DIR}/../runner/genesis_stage.c")
 target_include_directories(sim_step_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/include" "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu" "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon")
@@ -300,6 +299,8 @@ if(Python3_Interpreter_FOUND)
     endif()
     add_test(NAME segacd_owned_extract COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/../tools/segacd/test_sgcd_owned_extract.py")
+    add_test(NAME segacd_disc_converter COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_LIST_DIR}/../tools/segacd/test_disc_image.py")
     add_test(NAME segacd_owned_media COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/../tools/segacd/test_owned_media.py")
     find_package(Git QUIET)

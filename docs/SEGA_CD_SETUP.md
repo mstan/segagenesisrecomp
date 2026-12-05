@@ -201,15 +201,15 @@ gameplay acceptance and do not permit missing executed code to be skipped.
 
 ## Synthetic checks
 
-In a checkout of `feature/segacd-backend`, initialize its two CPU submodules:
+The Sega CD machine and its synthetic checks live in
+[`segacdrecomp`](https://github.com/mstan/segacdrecomp). Run them there:
 
 ```sh
-git clone --branch feature/segacd-backend https://github.com/mstan/segagenesisrecomp.git
-cd segagenesisrecomp
-git submodule update --init external/m68k-recomp-core external/z80-recomp-core
-cmake -S tests/segacd -B build/segacd-tests -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/segacd-tests --config Debug --target segacd_test_suite --parallel 4
-ctest --test-dir build/segacd-tests -C Debug --output-on-failure
+git clone --recurse-submodules https://github.com/mstan/segacdrecomp.git
+cd segacdrecomp
+cmake -S . -B build/segacd-tests -DGENESIS_BUILD_PROFILE=quick -DBUILD_TESTING=ON
+cmake --build build/segacd-tests --target segacd_test_suite --parallel 2
+ctest --test-dir build/segacd-tests --output-on-failure
 ```
 
 Use the same process-local scratch/cache redirection as above. These checks
