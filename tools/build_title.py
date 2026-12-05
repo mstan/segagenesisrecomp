@@ -21,6 +21,26 @@ def run(args):
     subprocess.run([str(a) for a in args], check=True)
 
 
+def compiler_path(build, variable, executable):
+    """Keep an existing compiler spelling when PATH names the same file.
+
+    CMake treats a changed spelling as a toolchain switch and discards cached
+    title inputs, even on Windows where gcc.exe and gcc.EXE are the same file.
+    """
+    compiler = Path(executable).resolve(strict=True)
+    cache = build / 'CMakeCache.txt'
+    if cache.is_file():
+        for line in cache.read_text(encoding='utf-8').splitlines():
+            if line.startswith(variable + ':') and '=' in line:
+                previous = line.split('=', 1)[1]
+                try:
+                    if os.path.samefile(previous, compiler):
+                        return previous
+                except OSError:
+                    pass
+    return compiler.as_posix()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--title', required=True)
@@ -132,7 +152,8 @@ def main():
         cc, cxx = shutil.which('gcc'), shutil.which('g++')
         if not cc or not cxx:
             ap.error('MinGW GCC and G++ must be installed and on PATH')
-        configure += ['-DCMAKE_C_COMPILER=' + cc, '-DCMAKE_CXX_COMPILER=' + cxx]
+        configure += ['-DCMAKE_C_COMPILER=' + compiler_path(build, 'CMAKE_C_COMPILER', cc),
+                      '-DCMAKE_CXX_COMPILER=' + compiler_path(build, 'CMAKE_CXX_COMPILER', cxx)]
     if args.engine:
         configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
     configure += ['-DGENESIS_BUILD_INPUT_' + name + '=' + str(path)
