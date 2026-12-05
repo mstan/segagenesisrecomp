@@ -137,6 +137,27 @@ typedef struct {
 } WsSite;
 
 /*
+ * Inline TRAP arguments, from [[trap_inline]] in game.toml. Some games place
+ * argument bytes after a TRAP and the handler advances the stacked PC past
+ * them, so the bytes after TRAP #n are data, not code. Lengths are TOTAL
+ * inline bytes after the 2-byte TRAP opcode, including any selector word:
+ *   [[trap_inline]] vector = 1, bytes = 2
+ *   [[trap_inline]] vector = 9, selector = "u16", selector_bytes = [2,6,6,6,6]
+ * The selector form reads the big-endian word at TRAP+2 from the ROM at
+ * recompile time (ROM sites only) and indexes selector_bytes with it. A
+ * vector without an entry takes 0 bytes (resume at TRAP+2).
+ */
+#define GAMECFG_TRAP_SELECTOR_MAX 16
+
+typedef struct {
+    bool     present;
+    bool     has_selector;      /* selector = "u16" */
+    uint8_t  bytes;             /* fixed total inline length (no selector) */
+    uint8_t  selector_bytes[GAMECFG_TRAP_SELECTOR_MAX];
+    int      selector_count;    /* selector values 0..count-1 are defined */
+} TrapInlineCfg;
+
+/*
  * Per-game RAM layout, parsed from the [ram_layout] table of game.toml.
  * The recompiler reads these here, then emits <prefix>_layout.c that
  * declares the runtime struct (GameRamLayout in runner/game_layout.h)
@@ -275,6 +296,14 @@ typedef struct {
     int            ws_site_count;
     int            ws_site_cap;
     GameRamLayoutCfg ram_layout;
+    /* [[trap_inline]] per TRAP vector (index = n of TRAP #n). Consumed at
+     * discovery and codegen time. trap_inline_count = vectors configured. */
+    TrapInlineCfg  trap_inline[16];
+    int            trap_inline_count;
+    /* TRAP return detection at every generated TRAP site: [game]
+     * trap_return_detect = true, or implied by any [[trap_inline]] entry.
+     * Default false: TRAP sites are generated as before. */
+    bool           trap_return_detect;
 } GameConfig;
 
 /* Returns the widescreen site for `addr`, or NULL if none. */

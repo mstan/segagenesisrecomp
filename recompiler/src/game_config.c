@@ -559,6 +559,111 @@ bool game_config_load(GameConfig *cfg, const char *path) {
         }
     }
 
+    /* [[trap_inline]] — inline argument lengths after TRAP #n (consumed at
+     * discovery and codegen). Malformed entries fail the load: a wrong
+     * length silently decodes data as code. */
+    {
+        toml_array_t *tis = toml_array_in(root, "trap_inline");
+        if (!tis && toml_key_exists(root, "trap_inline")) {
+            /* e.g. a single [trap_inline] table instead of [[trap_inline]] */
+            fprintf(stderr, "[GameConfig] trap_inline must be an array of tables "
+                    "([[trap_inline]])\n");
+            toml_free(root);
+            return false;
+        }
+        if (tis) {
+            int n = toml_array_nelem(tis);
+            for (int i = 0; i < n; i++) {
+                toml_table_t *t = toml_table_at(tis, i);
+                toml_datum_t vd = t ? toml_int_in(t, "vector") : (toml_datum_t){0};
+                if (!t || !vd.ok || vd.u.i < 0 || vd.u.i > 15) {
+                    fprintf(stderr, "[GameConfig] [[trap_inline]] #%d: 'vector' must be 0..15\n", i);
+                    toml_free(root);
+                    return false;
+                }
+                TrapInlineCfg *ti = &cfg->trap_inline[vd.u.i];
+                if (ti->present) {
+                    fprintf(stderr, "[GameConfig] [[trap_inline]] #%d: vector %d listed twice\n",
+                            i, (int)vd.u.i);
+                    toml_free(root);
+                    return false;
+                }
+                /* An unknown key (a typo, or a form this build does not
+                 * support) fails the load rather than being ignored. */
+                const char *key;
+                for (int k = 0; (key = toml_key_in(t, k)) != NULL; k++) {
+                    if (strcmp(key, "vector") != 0 && strcmp(key, "bytes") != 0 &&
+                        strcmp(key, "selector") != 0 && strcmp(key, "selector_bytes") != 0) {
+                        fprintf(stderr, "[GameConfig] [[trap_inline]] #%d (vector %d): "
+                                "unknown key '%s'\n", i, (int)vd.u.i, key);
+                        toml_free(root);
+                        return false;
+                    }
+                }
+                /* The form is chosen by which keys are present, whatever
+                 * their types, so a wrongly typed key is an error rather
+                 * than a silent fall-back to the other form. */
+                bool sel_key   = toml_key_exists(t, "selector");
+                bool bytes_key = toml_key_exists(t, "bytes");
+                bool sb_key    = toml_key_exists(t, "selector_bytes");
+                char sel[16] = {0};
+                bool has_sel = toml_string_into(t, "selector", sel, sizeof(sel));
+                toml_datum_t bd = toml_int_in(t, "bytes");
+                toml_array_t *sb = toml_array_in(t, "selector_bytes");
+                bool ok = true;
+                if (sel_key) {
+                    if (!has_sel || strcmp(sel, "u16") != 0 || bytes_key || !sb) ok = false;
+                    int m = sb ? toml_array_nelem(sb) : 0;
+                    if (m < 1 || m > GAMECFG_TRAP_SELECTOR_MAX) ok = false;
+                    for (int k = 0; ok && k < m; k++) {
+                        toml_datum_t e = toml_int_at(sb, k);
+                        /* A selector entry counts the selector word itself. */
+                        if (!e.ok || e.u.i < 2 || e.u.i > 64 || (e.u.i & 1)) ok = false;
+                        else ti->selector_bytes[k] = (uint8_t)e.u.i;
+                    }
+                    ti->selector_count = ok ? m : 0;
+                    ti->has_selector = true;
+                } else {
+                    if (!bd.ok || bd.u.i < 0 || bd.u.i > 64 || (bd.u.i & 1) || sb_key) ok = false;
+                    else ti->bytes = (uint8_t)bd.u.i;
+                }
+                if (!ok) {
+                    fprintf(stderr, "[GameConfig] [[trap_inline]] #%d (vector %d): expected "
+                            "'bytes = <even 0..64>' or 'selector = \"u16\", selector_bytes = "
+                            "[<even 2..64>, ...]' (at most %d entries)\n",
+                            i, (int)vd.u.i, GAMECFG_TRAP_SELECTOR_MAX);
+                    toml_free(root);
+                    return false;
+                }
+                ti->present = true;
+                cfg->trap_inline_count++;
+            }
+            printf("[GameConfig] [[trap_inline]] loaded: %d vectors\n", cfg->trap_inline_count);
+        }
+    }
+
+    /* TRAP return detection (consumed at codegen) is opt-in: [game]
+     * trap_return_detect = true, or any [[trap_inline]] entry (its resume
+     * check needs it). Off, TRAP sites are generated as before. */
+    {
+        toml_datum_t td = game ? toml_bool_in(game, "trap_return_detect") : (toml_datum_t){0};
+        if (game && toml_key_exists(game, "trap_return_detect") && !td.ok) {
+            fprintf(stderr, "[GameConfig] [game] trap_return_detect must be true or false\n");
+            toml_free(root);
+            return false;
+        }
+        if (td.ok && !td.u.b && cfg->trap_inline_count) {
+            fprintf(stderr, "[GameConfig] [game] trap_return_detect = false conflicts with "
+                    "[[trap_inline]] (its resume check needs return detection)\n");
+            toml_free(root);
+            return false;
+        }
+        cfg->trap_return_detect = (td.ok && td.u.b) || cfg->trap_inline_count > 0;
+        if (cfg->trap_return_detect)
+            printf("[GameConfig] trap_return_detect: on (%s)\n",
+                   cfg->trap_inline_count ? "[[trap_inline]]" : "[game] trap_return_detect");
+    }
+
     /* Inline [functions] / [[jump_table]] / [[protected_range]] from
      * the root document — same merge function as the discovery files. */
     bool ok = merge_toml(cfg, root, path);
