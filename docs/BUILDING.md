@@ -224,3 +224,9 @@ a map labels them as code. Reports count usable/excluded windows for small
 firmware, and refuse to qualify an input shorter than the scan window.
 The Windows packager strips staged PE images and records both packaged and
 unstripped build hashes; build outputs are not changed by packaging.
+
+Independently distributed launcher assets do not receive the instruction-code
+exemption. One coincident OpenMoji glyph is attributed only after both the full
+upstream font and its complete glyph object match their recorded hashes. The
+report identifies the immutable upstream source and CC BY-SA 4.0 license;
+matches outside that glyph, in a changed font, or in another file still fail.
