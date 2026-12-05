@@ -21,7 +21,8 @@ import tarfile
 import uuid
 import zipfile
 
-from title_resources import digest, safe_name, is_link, resources, resource_path
+from title_resources import (GENESIS_FEEDBACK_ACCESSORIES, digest, feedback_accessories, safe_name,
+                             is_link, resources, resource_path)
 from freeze_title_tools import selected_tools
 from check_embedded_data import ReleaseImageCheck
 from release.source_identity import (assert_clean, default_lineage, git, read_build_info,
@@ -219,6 +220,178 @@ def stage_linux_notices(stage: Path, libraries: list[Path]) -> None:
         shutil.copytree('/usr/share/licenses/common', dest / 'common-licenses')
     else:
         raise ValueError('Cannot attribute bundled Linux libraries; use a supported distribution build host')
+
+
+MSYS2_DATABASE = Path('var/lib/pacman/local')
+# Every MinGW-w64 executable and DLL links this startup code and runtime support
+# statically; its licence requires the notices in binary distributions.
+MINGW_STATIC_RUNTIME = ('crt2.o', 'libmingw32.a', 'libmingwex.a')
+
+
+def msys2_roots(paths: list) -> list[Path]:
+    """MSYS2 installations (roots holding a pacman database) owning the given toolchain paths."""
+    roots = []
+    for value in paths:
+        if not value or str(value).endswith('-NOTFOUND'):
+            continue
+        path = Path(value).resolve()
+        for candidate in (path, *path.parents):
+            if (candidate / MSYS2_DATABASE).is_dir():
+                if candidate not in roots:
+                    roots.append(candidate)
+                break
+    return roots
+
+
+def _pacman_fields(path: Path) -> dict[str, list[str]]:
+    fields, key = {}, None
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if re.fullmatch(r'%[A-Z0-9]+%', line):
+            key = line.strip('%')
+            fields[key] = []
+        elif not line:
+            key = None
+        elif key:
+            fields[key].append(line)
+    return fields
+
+
+class MsysPackages:
+    """Read-only view of the installed packages of one or more MSYS2 roots."""
+
+    def __init__(self, roots: list[Path]):
+        self.roots = list(roots)
+        self.by_name: dict[str, list[tuple[dict, str]]] = {}
+        self.by_path: dict[tuple[Path, str], dict] = {}
+        for root in roots:
+            for entry in sorted((root / MSYS2_DATABASE).iterdir()):
+                if not (entry / 'desc').is_file() or not (entry / 'files').is_file():
+                    continue
+                desc = _pacman_fields(entry / 'desc')
+                files = [f for f in _pacman_fields(entry / 'files').get('FILES', []) if not f.endswith('/')]
+                package = {'root': root, 'name': desc['NAME'][0], 'version': desc['VERSION'][0],
+                           'base': (desc.get('BASE') or desc['NAME'])[0], 'url': (desc.get('URL') or [''])[0],
+                           'license': ' '.join(desc.get('LICENSE', [])), 'files': files}
+                for relative in files:
+                    self.by_name.setdefault(relative.rsplit('/', 1)[-1].casefold(), []).append((package, relative))
+                    self.by_path[(root, relative.casefold())] = package
+
+    def owner_of_copy(self, path: Path) -> dict | None:
+        """The package containing a byte-identical file with this name."""
+        wanted = digest(path)
+        for package, relative in self.by_name.get(path.name.casefold(), []):
+            original = package['root'] / relative
+            if original.is_file() and digest(original) == wanted:
+                return package
+        return None
+
+    def owner_of(self, path: Path) -> dict | None:
+        path = path.resolve()
+        for root in self.roots:
+            if path.is_relative_to(root):
+                return self.by_path.get((root, path.relative_to(root).as_posix().casefold()))
+        return None
+
+
+def package_licences(package: dict) -> list[tuple[Path, str]]:
+    """(installed licence file, licenses/windows/ relative name) for one package."""
+    found = []
+    for relative in package['files']:
+        parts = relative.split('/')
+        if len(parts) >= 5 and parts[1:3] == ['share', 'licenses']:
+            # Stable .txt names open on Windows and avoid release-forbidden
+            # suffixes such as gcc-libs' COPYING.LIB.
+            name = '/'.join(parts[3:])
+            found.append((package['root'] / relative, name if name.lower().endswith('.txt') else name + '.txt'))
+    if not found:
+        raise ValueError(f'MSYS2 package {package["name"]} ships no licence files under share/licenses; '
+                         'cannot attribute its bundled runtime')
+    for path, _ in found:
+        if not path.is_file() or is_link(path):
+            raise ValueError(f'Licence file of MSYS2 package {package["name"]} is missing: {path.name}')
+    return found
+
+
+def stage_windows_notices(stage: Path, cache: dict, runtime_dirs: list[Path],
+                          owned_libraries: dict[str, str]) -> list[dict]:
+    """Stage the owning packages' licence texts for every bundled DLL and the static CRT.
+
+    Fails closed: a DLL that is neither an engine-owned build product with its
+    own notices nor an unmodified file of an installed MSYS2 package stops packaging.
+    Run before stripping, while staged DLLs are still byte-identical to their packages.
+    """
+    toolchain = [cache.get(key) for key in ('CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER', 'GENESIS_MINGW_ROOT',
+                                             'CMAKE_OBJDUMP', 'CMAKE_STRIP')]
+    packages = MsysPackages(msys2_roots(toolchain + list(runtime_dirs)))
+    components = []
+    for library in sorted(stage.rglob('*'), key=lambda p: p.relative_to(stage).as_posix().casefold()):
+        if library.suffix.lower() != '.dll' or not library.is_file():
+            continue
+        name = library.relative_to(stage).as_posix()
+        if name in owned_libraries:
+            if digest(library) != owned_libraries[name]:
+                raise ValueError(f'Engine-owned library differs from its verified build: {name}')
+            continue
+        package = packages.owner_of_copy(library)
+        if package is None:
+            raise ValueError(f'No licence notice mapping for bundled Windows runtime {name}: it is not an '
+                             'unmodified file of an installed MSYS2 toolchain package')
+        components.append({'component': name, 'package': package})
+    compiler = cache.get('CMAKE_C_COMPILER')
+    if not compiler:
+        raise ValueError('Cannot attribute the static MinGW-w64 runtime: the build records no C compiler')
+    prefix = Path(compiler).resolve().parent.parent
+    static = []
+    for name in MINGW_STATIC_RUNTIME:
+        package = packages.owner_of(prefix / 'lib' / name)
+        if package is None or not (prefix / 'lib' / name).is_file():
+            raise ValueError(f'Cannot attribute the static MinGW-w64 runtime ({name}): the compiler is not part '
+                             'of an MSYS2 installation with a package database; package Windows releases '
+                             'with the MSYS2 MinGW toolchain')
+        if package not in static:
+            static.append(package)
+    for package in static:
+        components.append({'component': 'MinGW-w64 runtime (static: ' + ', '.join(MINGW_STATIC_RUNTIME) + ')',
+                           'package': package})
+    dest = stage / 'licenses/windows'
+    staged = {}
+    rows = []
+    for item in components:
+        package = item['package']
+        for source, relative in package_licences(package):
+            name = safe_name('licenses/windows/' + relative)
+            if name in staged and digest(staged[name]) != digest(source):
+                raise ValueError(f'Conflicting Windows runtime licence files: {name}')
+            staged[name] = source
+        rows.append('\t'.join((item['component'], package['name'], package['version'], package['base'],
+                               package['license'], package['url'])))
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, source in staged.items():
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    (dest / 'packages.tsv').write_text('component\tpackage\tversion\tsource_package\tlicense\turl\n' +
+                                       '\n'.join(rows) + '\n', encoding='utf-8')
+    (dest / 'README.txt').write_text(
+        'Windows runtime libraries and the statically linked MinGW-w64 runtime come from the MSYS2 MinGW\n'
+        'toolchain packages listed in packages.tsv. Bundled DLLs are those packages\' files with symbols\n'
+        'stripped. Each folder here holds that package\'s own licence files. Corresponding sources: the\n'
+        'MSYS2 source package named in source_package at the listed version, from\n'
+        'https://github.com/msys2/MINGW-packages and https://repo.msys2.org/mingw/sources/.\n', encoding='utf-8')
+    return [{'component': item['component'], 'package': item['package']['name'],
+             'version': item['package']['version']} for item in components]
+
+
+def check_feedback_accessories(payload: dict[str, Path], accessories: tuple[str, ...], engine: Path) -> None:
+    """A title whose report format the Genesis diagnostic does not handle never ships its files."""
+    if accessories:
+        return
+    genesis_only = {digest(engine / relative) for relative in GENESIS_FEEDBACK_ACCESSORIES
+                    if (engine / relative).is_file()}
+    shipped = sorted(name for name, path in payload.items() if digest(path) in genesis_only)
+    if shipped:
+        raise ValueError('Genesis-format feedback accessories do not fit this title\'s report format: ' +
+                         ', '.join(shipped))
 
 
 def write_archive(stage: Path, output: Path, kind: str) -> None:
@@ -485,7 +658,8 @@ def main() -> int:
         ('assets/consoles/genesis/img', 'assets/img'),
         ('LICENSE', 'licenses/recomp-ui.txt'), ('src/third_party/imgui/LICENSE.txt', 'licenses/Dear-ImGui.txt')]:
         add(roots['ui'] / relative, destination, exclude=excluded_covers)
-    for relative in ('docs/PLAYER_FEEDBACK.md', 'tools/replay_diagnostic.py'):
+    accessories = feedback_accessories(programs)
+    for relative in accessories:
         add(roots['engine'] / relative, relative)
     license = roots['source'] / 'LICENSE.md'
     if not license.is_file():
@@ -516,6 +690,7 @@ def main() -> int:
         add(source, destination)
     if music_identity:
         public['custom_music'] = music_identity
+    check_feedback_accessories(payload, accessories, roots['engine'])
     if any(name.casefold() == 'source.json' for name in payload):
         raise ValueError('SOURCE.json is generated from the checked build, not a title resource')
     documentation = {}
@@ -549,8 +724,10 @@ def main() -> int:
             readme += ' and select your original game image. Use the launcher Mods page for optional features.\n'
             (stage / 'README.txt').write_text(readme, encoding='utf-8')
         runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
+        owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
         if args.platform == 'windows':
             windows_closure(stage, cache, runtime_dirs)
+            stage_windows_notices(stage, cache, runtime_dirs, owned_libraries)
             strip = cache.get('CMAKE_STRIP')
             if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
             for native in stage.rglob('*'):
@@ -558,7 +735,6 @@ def main() -> int:
                     subprocess.run([strip, '--strip-unneeded', str(native)], check=True)
 
         else:
-            owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
             linux_closure(stage, runtime_dirs, owned_libraries)
             if kind != 'appimage':
                 for index, program in enumerate(programs):
