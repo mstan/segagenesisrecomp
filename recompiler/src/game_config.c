@@ -32,6 +32,10 @@
  * into the parent config — only their `[functions].extra`,
  * `[functions].blacklist`, `[[jump_table]]`, and `[[protected_range]]`
  * arrays contribute. A discovery file's `[game]` table is ignored.
+ *
+ * File paths in `[game]` (annotations, code_addrs_file, runtime_exec_file,
+ * discovery_files) are relative to the directory of the TOML file that
+ * names them, unless they are absolute.
  */
 #include "game_config.h"
 #include "toml.h"
@@ -136,8 +140,19 @@ const WsSite *game_config_ws_site(const GameConfig *cfg, uint32_t addr) {
     return NULL;
 }
 
-/* Resolve a relative path against a base file's directory. */
+static bool is_absolute_path(const char *p) {
+    if (p[0] == '/' || p[0] == '\\') return true;
+    return ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+           p[1] == ':' && (p[2] == '/' || p[2] == '\\');
+}
+
+/* Resolve a path from a config file against that file's directory. Absolute
+ * paths are used as given. */
 static void resolve_path(const char *base, const char *rel, char *out, int out_size) {
+    if (is_absolute_path(rel)) {
+        snprintf(out, out_size, "%s", rel);
+        return;
+    }
     const char *slash  = strrchr(base, '/');
     const char *bslash = strrchr(base, '\\');
     const char *sep    = slash > bslash ? slash : bslash;
@@ -148,6 +163,13 @@ static void resolve_path(const char *base, const char *rel, char *out, int out_s
         strncpy(out, rel, out_size - 1);
         out[out_size - 1] = '\0';
     }
+}
+
+static bool file_exists(const char *path) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return false;
+    fclose(fp);
+    return true;
 }
 
 static int cmp_u32(const void *a, const void *b) {
@@ -441,8 +463,25 @@ bool game_config_load(GameConfig *cfg, const char *path) {
     if (game) {
         toml_string_into(game, "output_prefix",
                          cfg->output_prefix, sizeof(cfg->output_prefix));
-        toml_string_into(game, "annotations",
-                         cfg->annotations_path, sizeof(cfg->annotations_path));
+        /* annotations: resolved against the config file's directory, like
+         * the file keys below. A relative path that exists only relative to
+         * the current directory is still used, with a warning. */
+        {
+            char ann[256] = {0};
+            toml_string_into(game, "annotations", ann, sizeof(ann));
+            if (ann[0]) {
+                resolve_path(path, ann, cfg->annotations_path,
+                             sizeof(cfg->annotations_path));
+                if (!file_exists(cfg->annotations_path) && file_exists(ann)) {
+                    fprintf(stderr, "[GameConfig] WARNING: annotations '%s' "
+                            "found relative to the current directory, not to "
+                            "'%s'; config-relative paths are preferred\n",
+                            ann, path);
+                    snprintf(cfg->annotations_path,
+                             sizeof(cfg->annotations_path), "%s", ann);
+                }
+            }
+        }
         cfg->vblank_yield_addr        = toml_u32_or(game, "vblank_yield_addr", 0);
         cfg->allow_68020_branch       = toml_bool_or(game, "allow_68020_branch", false);
         cfg->jump_table_autodiscovery = toml_bool_or(game, "jump_table_autodiscovery", false);
