@@ -208,3 +208,19 @@ they are derived from generated catalogs, never whole image ranges. The shared
 packager scans every original input and keeps case/range evidence privately.
 Static instruction maps do not establish execution: decoded guard bytes may
 include dead mistranslations. Assets receive no instruction exemption.
+
+Generated step modules no longer embed expected instruction words. Call each
+`PREFIX_bind_image(bytes, size)` once with its verified original input slice,
+before applying mods or constructing the first machine. Expected words live in
+independent mutable guard storage; restarts and state loads must not refresh it
+from a patched image. Until binding, a null entry pointer makes nonempty modules invalid.
+Instruction lengths stay in the existing entry metadata, without parallel
+flat arrays. Existing per-step exact-word comparisons remain unchanged.
+
+The release checker independently re-decodes map records with build-host tools,
+scans native/16-bit-swapped/32-bit-swapped byte order, and permits instruction
+matches only in native executable sections. Readable data arrays fail even if
+a map labels them as code. Reports count usable/excluded windows for small
+firmware, and refuse to qualify an input shorter than the scan window.
+The Windows packager strips staged PE images and records both packaged and
+unstripped build hashes; build outputs are not changed by packaging.

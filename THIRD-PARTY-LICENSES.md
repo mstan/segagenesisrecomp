@@ -13,6 +13,7 @@ Those retired oracle components exist only in Git history.
 | **superzazu/z80** (`runner/external/superzazu/`) | Z80 sound-CPU core in native releases | MIT | <https://github.com/superzazu/z80> |
 | **clowncommon** (`runner/external/clowncommon/`) | Integer types and small C helpers | ISC | <https://github.com/Clownacy/clowncommon> |
 | **minicoro** (`runner/external/minicoro/`) | Game-fiber context switch on an engine-owned, snapshottable stack | Unlicense OR MIT-0; its embedded context-switch assembly derives from LuaCoco (MIT, Mike Pall) | <https://github.com/edubart/minicoro> |
+| **GCC runtime libraries** (when bundled with native releases) | Compiler support and C++ standard library; includes the complete `__clz_tab` integer bit-length table | GPL-3.0 with GCC Runtime Library Exception 3.1 | <https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html> |
 | **SDL2** (`runner/external/SDL2/`) | Windowing, input, rendering, and audio delivery | zlib | <https://libsdl.org> |
 | **ares Mega-CD device algorithms** (`runner/cd/stamp.c`, `dma.c`, `cdd.c`) | Stamp graphics, CDC DMA and drive motor/TOC progression in the experimental Sega CD backend | ISC | [Pinned source and port details](docs/SEGA_CD_REUSE.md) |
 | **zlib 1.3.1** (`external/shared-cores/recomp-persistence-core/third_party/zlib/`) | Save-slot snapshot compression; built static when no system zlib is found | zlib | <https://zlib.net> |
