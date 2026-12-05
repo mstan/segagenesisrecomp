@@ -155,25 +155,86 @@ static int cmp_u32(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* Read one whole line into buf (NUL-terminated, line ending stripped).
+ * Characters that do not fit are consumed and dropped, and *truncated is set,
+ * so an over-long line never spills into the next read. Returns false at end
+ * of file when nothing was read. */
+static bool read_whole_line(FILE *fp, char *buf, size_t size, bool *truncated) {
+    size_t n = 0;
+    bool any = false;
+    int c;
+    *truncated = false;
+    while ((c = fgetc(fp)) != EOF) {
+        any = true;
+        if (c == '\n') break;
+        if (n + 1 < size) buf[n++] = (char)c;
+        else *truncated = true;
+    }
+    if (n > 0 && buf[n - 1] == '\r') n--;
+    buf[n] = '\0';
+    return any;
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Parse "[0x]HEX" followed by optional blanks and an optional '#' comment.
+ * Returns false for anything else, including values above 32 bits. Sets
+ * *comment when the line ended in a '#' comment. */
+static bool parse_hex_line(const char *p, uint32_t *out, bool *comment) {
+    uint64_t v = 0;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    if (hex_digit(*p) < 0) return false;
+    for (; hex_digit(*p) >= 0; p++) {
+        v = (v << 4) | (uint64_t)hex_digit(*p);
+        if (v > 0xFFFFFFFFu) return false;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '\0' && *p != '#') return false;
+    *comment = (*p == '#');
+    *out = (uint32_t)v;
+    return true;
+}
+
 /* Load a flat text file of hex instruction-start addresses (one per line, '#'
  * comments allowed) into cfg->code_addrs, then sort for binary search. This
  * is the disasm "is this code?" oracle used to gate boundary-split promotion.
  * Returns the number of addresses loaded. */
 /* Load a flat text file of hex addresses (one per line, '#' comments allowed)
- * into a u32 array, growing as needed, then sort for binary search. */
+ * into a u32 array, growing as needed, then sort for binary search. Lines are
+ * read whole; a line that is not a hex address is reported and ignored. */
 static int load_u32_file(const char *path, uint32_t **arr, int *count, int *cap) {
     FILE *fp = fopen(path, "r");
     if (!fp) return 0;
-    char line[64];
-    while (fgets(line, sizeof(line), fp)) {
+    char line[256];
+    bool truncated;
+    int lineno = 0, rejected = 0;
+    while (read_whole_line(fp, line, sizeof(line), &truncated)) {
+        lineno++;
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
-        if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0') continue;
-        uint32_t a = (uint32_t)strtoul(p, NULL, 16);
+        if (*p == '#' || *p == '\0') continue;
+        uint32_t a;
+        bool comment = false;
+        /* A truncated line is only accepted if its address and the start of
+         * a trailing comment both fit in the buffer. */
+        if (!parse_hex_line(p, &a, &comment) || (truncated && !comment)) {
+            if (++rejected <= 5)
+                fprintf(stderr, "[GameConfig] WARNING: %s:%d: not a hex "
+                        "address; line ignored\n", path, lineno);
+            continue;
+        }
         *arr = grow_to_fit(*arr, cap, *count, sizeof(uint32_t));
         (*arr)[(*count)++] = a;
     }
     fclose(fp);
+    if (rejected > 5)
+        fprintf(stderr, "[GameConfig] WARNING: %s: %d lines ignored in total\n",
+                path, rejected);
     if (*count > 0)
         qsort(*arr, (size_t)*count, sizeof(uint32_t), cmp_u32);
     return *count;
