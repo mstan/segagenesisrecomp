@@ -15,6 +15,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 WINDOW = 16
@@ -27,6 +28,10 @@ WINDOW = 16
 # Keep only code-library / numeric algorithm constants here; game-content
 # tables must still be read from the player's loaded cartridge.
 SOFTWARE_CONSTANTS = (
+    ('gcc-bit-length-table', 256,
+     '14a5d850c255623f9472e3c650abce0c78d32f0276b315b3a276a0462d97a1ac',
+     'GCC __clz_tab complete integer bit-length table; GPL-3.0 with GCC Runtime Library Exception',
+     'https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libgcc/libgcc2.c#L653'),
     ('ymfm-sine-attenuation', 512,
      'a099b16dd3aa2f56cabc1fee590db31ee412ee361da4f0c67497092cf57c4776',
      'YMFM abs_sin_attenuation::s_sin_table; BSD-3-Clause',
@@ -41,6 +46,19 @@ SOFTWARE_CONSTANTS = (
      'Ryu MIN_BLOCK_2 numeric-formatting table; Apache-2.0 OR BSL-1.0',
      'https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/'
      'libstdc++-v3/src/c++17/ryu/d2fixed_full_table.h'),
+    # All 16 complete unsigned-PCM volume ramps, independently reproduced by
+    # int(128 + (sample - 128) * (level / 15)), levels 15..0, samples 0..255.
+    ('megapcm-volume-ramps', 4096,
+     'bed01db07933b666f54a2f9f8dc86d438588e51f2e420d698c8e9d6629d3267a',
+     'MegaPCM unsigned-PCM volume scaling tables; MIT',
+     'https://github.com/vladikcomper/MegaPCM/blob/'
+     'b9403eda88be763e2781113b0dc30bfce4404cee/toolchain/mkvolume.py; '
+     'src/z80/volume-tables.asm'),
+    ('megapcm-dpcm-deltas', 48,
+     '96d1b648f3a93cdd4af262ff491f3752eb2d3ef0f066574e104eb4ea707f8a1c',
+     'MegaPCM complete DPCM_DeltaTable_0/1/2 numeric decoder tables; MIT',
+     'https://github.com/vladikcomper/MegaPCM/blob/'
+     'b9403eda88be763e2781113b0dc30bfce4404cee/src/z80/load-dpcm-table.asm'),
 )
 
 
@@ -51,13 +69,33 @@ class SoftwareConstants:
         self.blob = blob
         self.native = blob.startswith((b'MZ', b'\x7fELF'))
         self.proofs: list[dict] = []
+        # One complete glyph in the independently distributed launcher font
+        # coincides with a swapped cartridge window. Verify the entire upstream
+        # font AND the complete glyf object; never exempt the rest of the font,
+        # an arbitrary matching fragment, or another file carrying the glyph.
+        if (blob.startswith(b'\x00\x01\x00\x00') and len(blob) == 1434276 and
+                hashlib.sha256(blob).hexdigest() ==
+                '1c64be3236fd7a400fb701af4c47210b736b69057ab6fb71182dd6892bde13f7'):
+            start, end = 1060083, 1060413  # loca[10940:10942] + glyf offset
+            expected = '0bfc37c6b8b97a2bc61f069cec1306da4f72cb08ba58381925d792550a1f33b4'
+            if hashlib.sha256(blob[start:end]).hexdigest() == expected:
+                self.proofs.append({
+                    'name': 'openmoji-glyf-10940', 'start': start,
+                    'object_start': start, 'end': end, 'bytes': end - start,
+                    'sha256': expected, 'leading_zero_padding': 0,
+                    'container_sha256': hashlib.sha256(blob).hexdigest(),
+                    'description': 'OpenMoji complete glyph 10940; CC BY-SA 4.0',
+                    'source': 'https://github.com/hfg-gmuend/openmoji/blob/'
+                              '1222c2469c70dac3560f80c57a00e8f62d65337a/'
+                              'font/OpenMoji-black-glyf/OpenMoji-black-glyf.ttf',
+                })
 
     def contains(self, offset: int, size: int) -> bool:
-        if not self.native:
-            return False
         for proof in self.proofs:
             if proof['start'] <= offset and offset + size <= proof['end']:
                 return True
+        if not self.native:
+            return False
         for name, length, expected, description, source in SOFTWARE_CONSTANTS:
             # A linker may precede an aligned object with zero padding. Only
             # zero bytes immediately next to the fully verified object count.
@@ -213,67 +251,94 @@ def pe_relocation_bytes(blob: bytes) -> set[int]:
 
 
 
-def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int, wanted=None,
-             software: SoftwareConstants | None = None) -> list[dict]:
-    # Windows of compiled instruction runs, wherever the image holds them.
-    content = {run[i:i + window] for run in runs for i in range(len(run) - window + 1)}
-    if wanted is None:
-        wanted = wanted_windows(parts, window)
-    relocated = pe_relocation_bytes(blob)
-    present = set()
-    independent = set()
-    trivial_windows = set()
-    for j in range(len(blob) - window + 1):
-        w = blob[j:j + window]
-        if w not in wanted or w in present or w in trivial_windows:
-            continue
-        if trivial(w):
-            trivial_windows.add(w)
-            continue
-        if any(k in relocated for k in range(j, j + window)):
-            continue
-        can_be_data = w not in content and any(
-            (window - sum(parts[index]['code'][i:i + window])) * 2 >= window
-            for index, i in wanted[w])
-        if can_be_data and software is not None and software.contains(j, window):
-            independent.add(w)
-            continue
-        present.add(w)
-    explained = [bytearray(len(p['data'])) for p in parts]
-    data_hit = [bytearray(len(p['data'])) for p in parts]
-    independent_hit = [bytearray(len(p['data'])) for p in parts]
-    for w in independent:
-        for index, i in wanted[w]:
-            independent_hit[index][i:i + window] = b'\x01' * window
-    for w in present | independent:
-        if trivial(w):
-            continue
-        for index, i in wanted[w]:
-            code = parts[index]['code']
-            if w in content or (window - sum(code[i:i + window])) * 2 < window:
-                # Compiled instruction bytes (here or at another copy of the
-                # same instructions), or a code run next to a padding byte.
-                for k in range(i, i + window):
-                    if code[k] or w in content:
-                        explained[index][k] = 1
-            elif w in present:
-                for k in range(i, i + window):
-                    if not code[k]:
-                        data_hit[index][k] = 1
-    report = []
-    for part, seen, bad, known in zip(parts, explained, data_hit, independent_hit):
-        size = len(part['data'])
-        bad = bytearray(1 if b and not e else 0 for b, e in zip(bad, seen))
-        code_found = sum(seen)
-        data_found = sum(bad)
-        report.append({'input': part['name'], 'bytes': size, 'code_positions': sum(part['code']),
-                       'code_bytes_found': code_found, 'data_bytes_found': data_found,
-                       'independent_constant_bytes_found': sum(known),
-                       'code_percent': round(100.0 * code_found / max(size, 1), 2),
-                       'data_percent': round(100.0 * data_found / max(size, 1), 2),
-                       'first_data_offsets': [i for i, b in enumerate(bad) if b][:16]})
-    return report
+def executable_ranges(blob: bytes) -> list[tuple[int, int]]:
+    """Only native executable sections may contain translated instruction bytes."""
+    def uint(at, size, order='little'):
+        if at < 0 or at + size > len(blob): raise ValueError('truncated native image')
+        return int.from_bytes(blob[at:at+size], order)
+    try:
+        if blob.startswith(b'MZ'):
+            pe = uint(0x3c, 4)
+            if blob[pe:pe+4] != b'PE\0\0': return []
+            table = pe + 24 + uint(pe+20, 2)
+            result = []
+            for i in range(uint(pe+6, 2)):
+                at = table+i*40
+                size, start = uint(at+16, 4), uint(at+20, 4)
+                if uint(at+36, 4) & 0x20000000 and start+size <= len(blob):
+                    result.append((start, start+size))
+            return result
+        if blob.startswith(b'\x7fELF'):
+            wide, order = blob[4] == 2, 'little' if blob[5] == 1 else 'big'
+            off = uint(32 if wide else 28, 8 if wide else 4, order)
+            width, count = uint(54 if wide else 42, 2, order), uint(56 if wide else 44, 2, order)
+            result = []
+            for i in range(count):
+                at = off+i*width
+                if uint(at, 4, order) != 1: continue
+                flags = uint(at+4 if wide else at+24, 4, order)
+                start = uint(at+8 if wide else at+4, 8 if wide else 4, order)
+                size = uint(at+32 if wide else at+16, 8 if wide else 4, order)
+                if flags & 1 and start+size <= len(blob): result.append((start, start+size))
+            return result
+    except (ValueError, IndexError):
+        return []
+    return []
 
+
+def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int, wanted=None,
+             software: SoftwareConstants | None = None, *, compiled=False) -> list[dict]:
+    content = {run[i:i+window] for run in runs for i in range(len(run)-window+1)}
+    if wanted is None: wanted = wanted_windows(parts, window)
+    relocated = pe_relocation_bytes(blob)
+    executable = executable_ranges(blob) if compiled else []
+    seen = [bytearray(len(p['data'])) for p in parts]
+    bad = [bytearray(len(p['data'])) for p in parts]
+    known = [bytearray(len(p['data'])) for p in parts]
+    matches = {}
+    examples = []
+    for j in range(len(blob)-window+1):
+        w = blob[j:j+window]
+        if w not in wanted or trivial(w) or any(k in relocated for k in range(j,j+window)): continue
+        if software is not None and software.contains(j,window):
+            case = 'independent_software_constants'
+        elif compiled and w in content and any(start <= j and j+window <= end for start,end in executable):
+            case = 'translated_instruction_bytes'
+        else:
+            # An input-derived table in .rdata/.data is data, even when a map
+            # claims its words decode as instructions. Code elsewhere cannot
+            # erase this distinct data occurrence.
+            case = 'asset_or_data_bytes'
+        marker = (w,case)
+        if marker in matches: continue
+        matches[marker] = j
+        if len(examples) < 32: examples.append({'case':case,'payload_offset':j})
+        target = known if case == 'independent_software_constants' else seen if case == 'translated_instruction_bytes' else bad
+        for index, at in wanted[w]: target[index][at:at+window] = b'\x01'*window
+    report = []
+    for part, code, data, constants in zip(parts,seen,bad,known):
+        cases=[]
+        for case,mask in [('translated_instruction_bytes',code),('asset_or_data_bytes',data),('independent_software_constants',constants)]:
+            start=mask.find(b'\x01')
+            while start>=0:
+                end=mask.find(b'\x00',start)
+                if end<0:end=len(mask)
+                cases.append({'case':case,'offset':start,'length':end-start})
+                start=mask.find(b'\x01',end)
+        size=len(part['data']);total=max(0,size-window+1)
+        # For small firmware report exactly how much the low-information rule
+        # excludes. Large cartridges defer that predicate until a hit occurs.
+        usable=sum(not trivial(part['data'][i:i+window]) for i in range(total)) if size<=4096 else None
+        report.append({'input':part['name'],'bytes':size,'code_positions':sum(part['code']),
+                       'code_bytes_found':sum(code),'data_bytes_found':sum(data),
+                       'independent_constant_bytes_found':sum(constants),
+                       'first_data_offsets':[i for i,b in enumerate(data) if b][:16],
+                       'cases':cases,'payload_examples':examples,'windows_total':total,
+                       'windows_usable':usable,'windows_excluded_low_information':total-usable if usable is not None else None,
+                       'coverage_note':'Input shorter than the scan window; not qualified.' if not total else 'Nontrivial windows; small-input usable/excluded counts are exact.',
+                       'instruction_evidence':part.get('maps',[]),
+                       'execution_evidence':'Independent decode and executable-section classification; execution is not asserted.'})
+    return report
 
 
 def path_hits(blob: bytes, paths: list[Path]) -> list[str]:
@@ -303,48 +368,131 @@ def wanted_windows(parts: list[dict], window: int) -> dict:
 
 
 class ReleaseImageCheck:
-    def __init__(self, images: list[tuple[Path, Path]], paths: list[Path]):
+    def __init__(self, images: list[tuple[Path, Path]], paths: list[Path], decoders: dict | None = None):
         self.paths = paths
+        self.decoders = decoders or {}
         self.parts = []
         self.runs = []
         for image, code_map in images:
-            data = image.read_bytes()
-            if len(data) < 512 or data[0x100:0x104] != b'SEGA':
-                raise ValueError(f'Not an original raw Genesis cartridge: {image}')
-            lines = code_map.read_text(encoding='ascii').splitlines()
-            if not lines or lines[0] != f'# Genesis decoded instruction bytes v1; original_size={len(data)}':
-                raise ValueError(f'Missing or mismatched decoded instruction map: {code_map}')
-            code = bytearray(len(data))
-            for line in lines[1:]:
-                if not line or line.startswith('#'):
-                    continue
-                kind, at, value = line.split()
-                offset, run = int(at, 16), bytes.fromhex(value)
-                if kind != 'rom' or not 2 <= len(run) <= 22 or offset & 1 or data[offset:offset + len(run)] != run:
-                    raise ValueError(f'Instruction map does not match cartridge at {at}: {code_map}')
-                code[offset:offset + len(run)] = b'\x01' * len(run)
-            if not any(code):
-                raise ValueError(f'Instruction map has no decoded cartridge instructions: {code_map}')
-            self.parts.append({'name': image.name, 'data': data, 'code': code})
+            if code_map.suffix.lower() == '.json':
+                self._machine(image, code_map)
+            else:
+                data = image.read_bytes()
+                if len(data) < 512 or data[0x100:0x104] != b'SEGA':
+                    raise ValueError(f'Not an original raw Genesis cartridge: {image}')
+                part = {'name': image.name, 'data': data, 'code': bytearray(len(data)), 'maps': []}
+                self._map(part, code_map, image.name, legacy=True)
+                self._decode(image, code_map, 'rom', self.decoders.get(str(code_map)), 'legacy')
+                self.parts.append(part)
+        for part in self.parts:
+            data, code = part['data'], part['code']
             offset = code.find(b'\x01')
             while offset >= 0:
                 end = code.find(b'\x00', offset)
-                if end < 0:
-                    end = len(code)
+                if end < 0: end = len(code)
                 self.runs.append(data[offset:end])
                 offset = code.find(b'\x01', end)
         self.wanted = wanted_windows(self.parts, WINDOW)
+        self.views = {}
+
+    def _map(self, part: dict, code_map: Path, name: str, *, legacy=False):
+        data, code = part['data'], part['code']
+        lines = code_map.read_text(encoding='ascii').splitlines()
+        expected = (f'# Genesis decoded instruction bytes v1; original_size={len(data)}' if legacy
+                    else '# Machine emitted instruction bytes v1')
+        if not lines or lines[0] != expected:
+            raise ValueError(f'Missing or mismatched decoded instruction map: {code_map}')
+        found = 0
+        for line in lines[1:]:
+            if not line or line.startswith('#'): continue
+            kind, at, value = line.split()
+            if legacy and kind != 'rom':
+                raise ValueError('Unknown legacy instruction-map input: ' + kind)
+            if kind != ('rom' if legacy else name): continue
+            offset, run = int(at, 16), bytes.fromhex(value)
+            if (not 2 <= len(run) <= 22 or offset < 0 or offset & 1 or
+                    offset + len(run) > len(data) or data[offset:offset + len(run)] != run):
+                raise ValueError(f'Instruction map does not match input at {at}: {code_map}')
+            code[offset:offset + len(run)] = b'\x01' * len(run)
+            found += 1
+        if legacy and not found:
+            raise ValueError(f'Instruction map has no decoded cartridge instructions: {code_map}')
+        if found:
+            part['maps'].append({'map': code_map.name, 'sha256': hashlib.sha256(code_map.read_bytes()).hexdigest(),
+                                 'instructions': found})
+
+    def _decode(self, image: Path, code_map: Path, kind: str, decoder, mode: str):
+        if not decoder or not Path(decoder).is_file():
+            raise ValueError('Missing independent instruction decoder for ' + code_map.name)
+        result = subprocess.run([str(decoder), '--validate-map', str(image), str(code_map), kind, mode],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError('Independent instruction decoding rejected map: ' + result.stderr.strip())
+
+    def _machine(self, original: Path, manifest: Path):
+        recipe = json.loads(manifest.read_text(encoding='utf-8'))
+        if recipe.get('format') != 1 or recipe.get('kind') != 'machine-instructions' or not recipe.get('inputs') or not recipe.get('maps'):
+            raise ValueError('Invalid companion instruction-map manifest')
+        names = [item['name'] for item in recipe['inputs']]
+        if len(set(names)) != len(names): raise ValueError('Repeated machine input name')
+        for record in recipe['maps']:
+            if not record.get('processor'): raise ValueError('Missing instruction-map processor')
+            for line in (manifest.parent / record['path']).read_text(encoding='ascii').splitlines()[1:]:
+                if line and not line.startswith('#') and line.split()[0] not in names:
+                    raise ValueError('Unknown machine instruction-map input')
+        originals = 0
+        for item in recipe['inputs']:
+            image = Path(item['path'])
+            if not image.is_absolute(): image = manifest.parent / image
+            data = image.read_bytes()
+            if (len(data) != item['size'] or hashlib.sha256(data).hexdigest() != item['sha256']):
+                raise ValueError('Machine original input identity mismatch: ' + item['name'])
+            if item['role'] == 'cartridge':
+                originals += 1
+                if data != original.read_bytes(): raise ValueError('Machine cartridge differs from build input')
+            elif item['role'] != 'bios':
+                raise ValueError('Unknown machine input role')
+            part = {'name': item['name'], 'data': data, 'code': bytearray(len(data)), 'maps': []}
+            for record in recipe['maps']:
+                path = manifest.parent / record['path']
+                before = len(part['maps'])
+                self._map(part, path, item['name'])
+                self._decode(image, path, item['name'], record.get('decoder'), record.get('mode', 'step'))
+                if len(part['maps']) != before: part['maps'][-1]['processor'] = record['processor']
+            self.parts.append(part)
+            self.paths += [image.resolve(), image.resolve().parent]
+        if originals != 1: raise ValueError('A machine map requires exactly one original cartridge')
+
+    def identities(self):
+        return [{'name': p['name'], 'sha256': hashlib.sha256(p['data']).hexdigest()} for p in self.parts]
 
     def scan(self, file: Path, *, compiled: bool) -> dict:
         blob = file.read_bytes()
-        parts = self.parts if compiled else [dict(p, code=bytearray(len(p['data']))) for p in self.parts]
         software = SoftwareConstants(blob)
-        report = classify(blob, parts, self.runs if compiled else [], WINDOW, self.wanted, software)
-        found_paths = path_hits(blob, self.paths)
-        return {'file': file.name, 'compiled_instruction_exemption': compiled,
-                'inputs': report, 'independent_software_constants': software.proofs,
-                'build_paths': found_paths,
-                'passed': not found_paths and not any(r['data_bytes_found'] for r in report)}
+        report = []
+        for order, group in [('native',1),('swap16',2),('swap32',4)]:
+            def swap(data):
+                return b''.join(data[i:i+group][::-1] for i in range(0,len(data),group)) if group>1 else data
+            if order not in self.views:
+                view = [dict(p,data=swap(p['data']),code=swap(p['code'])) for p in self.parts]
+                self.views[order] = (view, self.wanted if group == 1 else wanted_windows(view, WINDOW))
+            view, wanted = self.views[order]
+            parts = view if compiled else [dict(p,code=bytearray(len(p['data']))) for p in view]
+            runs=[]
+            if compiled:
+                for part in parts:
+                    mask=bytes(part['code']);at=mask.find(b'\x01')
+                    while at>=0:
+                        end=mask.find(b'\x00',at)
+                        if end<0:end=len(mask)
+                        runs.append(part['data'][at:end]);at=mask.find(b'\x01',end)
+            rows=classify(blob,parts,runs,WINDOW,wanted,software,compiled=compiled)
+            for row in rows:row['byte_order']=order
+            report+=rows
+        found_paths=path_hits(blob,self.paths)
+        return {'file':file.name,'compiled_instruction_exemption':compiled,'inputs':report,
+                'independent_software_constants':software.proofs,'build_paths':found_paths,
+                'passed':not found_paths and not any(r['data_bytes_found'] or not r['windows_total'] for r in report)}
 
 
 def main() -> int:
@@ -355,12 +503,13 @@ def main() -> int:
     parser.add_argument('--asset', type=Path, action='append', default=[])
     parser.add_argument('--private-path', type=Path, action='append', default=[])
     parser.add_argument('--json', type=Path)
+    parser.add_argument('--decoder', type=Path, help='Build-host M68kStepRecomp for legacy maps')
     args = parser.parse_args()
     if len(args.image) != len(args.code_map) or not (args.exe or args.asset):
         parser.error('Give matching --image/--code-map pairs and at least one --exe or --asset')
     paths = args.private_path + [p.resolve() for p in args.image]
     paths += [p.parent for p in paths]
-    check = ReleaseImageCheck(list(zip(args.image, args.code_map)), paths)
+    check = ReleaseImageCheck(list(zip(args.image, args.code_map)), paths, {str(p): args.decoder for p in args.code_map})
     report = [check.scan(p, compiled=True) for p in args.exe]
     report += [check.scan(p, compiled=False) for p in args.asset]
     if args.json:

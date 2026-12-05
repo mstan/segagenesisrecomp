@@ -339,10 +339,11 @@ void app_config_apply_video(const GameVideo *video)
  * or game-specific addresses belong in the shared settings bridge. */
 static char s_mod_settings[600],s_mod_error[128];
 static int s_mod_video_available,s_mod_interp_available,s_mod_online_available;
+static int s_mod_audio_available,s_mod_shortcuts_available;
 static int interpolation_identity(const char *p,const char *f)
 { return p && f && !strcmp(p,"high-refresh") && !strcmp(f,"interpolation"); }
 static int audio_identity(const char *p,const char *f)
-{ return p && f && !strcmp(p,"audio-output") && !strcmp(f,"unfiltered"); }
+{ return s_mod_audio_available && p && f && !strcmp(p,"audio-output") && !strcmp(f,"unfiltered"); }
 static const char *const presentation_choices[]={"off","120","144","display"};
 static const char *const presentation_labels[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
 static int diagnostic_identity(const char *package,const char *feature) {
@@ -356,10 +357,12 @@ static int online_identity(const char *p,const char *f)
 { return p && f && !strcmp(p,"online-diagnostics") && !strcmp(f,"online-log"); }
 /* Index layout: [widescreen] replay [interpolation] audio shortcuts [online].
  * Online is last so every existing index is unchanged. */
-static int online_index(void) { return 3+s_mod_video_available+s_mod_interp_available; }
+static int audio_index(void) { return 1+s_mod_video_available+s_mod_interp_available; }
+static int shortcuts_index(void) { return audio_index()+s_mod_audio_available; }
+static int online_index(void) { return shortcuts_index()+s_mod_shortcuts_available; }
 static int video_mod_count(void *ctx) { (void)ctx;return online_index()+s_mod_online_available; }
 static int shortcut_identity(const char *p,const char *f)
-{return p&&f&&!strcmp(p,"controller-shortcuts")&&!strcmp(f,"state-actions");}
+{return s_mod_shortcuts_available&&p&&f&&!strcmp(p,"controller-shortcuts")&&!strcmp(f,"state-actions");}
 static const char *const shortcut_options[]={"save-button","load-button","rewind-button","activation"};
 static const char *const shortcut_option_labels[]={"Save state shortcut","Load state shortcut","Rewind shortcut","Save / load action"};
 static int *shortcut_option_value(int i)
@@ -378,12 +381,12 @@ static int video_mod_package(void *ctx,int i,RecompLauncherCModPackage *out)
         MOD_COPY(out->description,"Record a log of online play to send with a bug report.");
         out->enabled=g_app_config.online_diagnostics;return 1;
     }
-    if(i==2+s_mod_video_available+s_mod_interp_available) {
+    if(s_mod_shortcuts_available && i==shortcuts_index()) {
         MOD_COPY(out->id,"controller-shortcuts");MOD_COPY(out->name,"Controller Shortcuts");MOD_COPY(out->version,"1");
         MOD_COPY(out->description,"Choose, unbind or disable Player 1's controller state shortcuts. Keyboard state controls remain available.");
         out->enabled=g_input_map.shortcuts.enabled;return 1;
     }
-    if(i==1+s_mod_video_available+s_mod_interp_available) {
+    if(s_mod_audio_available && i==audio_index()) {
         MOD_COPY(out->id,"audio-output");MOD_COPY(out->name,"Audio");MOD_COPY(out->version,"1");
         MOD_COPY(out->description,"Native sound output options.");out->enabled=g_app_config.audio_filter_bypass;return 1;
     }
@@ -423,13 +426,13 @@ static int video_mod_feature(void *ctx,int i,RecompLauncherCModFeature *out)
         MOD_COPY(out->status,s_online_diag_status?s_online_diag_status():"Off");
         out->enabled=g_app_config.online_diagnostics;return 1;
     }
-    if(i==2+s_mod_video_available+s_mod_interp_available) {
+    if(s_mod_shortcuts_available && i==shortcuts_index()) {
         MOD_COPY(out->id,"state-actions");MOD_COPY(out->package_id,"controller-shortcuts");MOD_COPY(out->package_name,"Controller Shortcuts");
         MOD_COPY(out->name,"Controller State Shortcuts");MOD_COPY(out->group,"Input");
         MOD_COPY(out->description,"Use Player 1's assigned gamepad. Original retains LB save, hold RB load and Back + right stick rewind; three-button gameplay keeps its original shoulder rules. Choose a button or Unbound for each action. Custom shortcut buttons are reserved for that action. Keyboard F7/F8 remain available when disabled.");
         out->enabled=g_input_map.shortcuts.enabled;out->option_count=4;return 1;
     }
-    if(i==1+s_mod_video_available+s_mod_interp_available) {
+    if(s_mod_audio_available && i==audio_index()) {
         MOD_COPY(out->id,"unfiltered");MOD_COPY(out->package_id,"audio-output");MOD_COPY(out->package_name,"Audio");
         MOD_COPY(out->name,"Unfiltered audio");MOD_COPY(out->group,"Audio");
         MOD_COPY(out->description,"Bypass native hardware low-pass filters. A separate enhanced FM path retains its own sound.");
@@ -544,9 +547,21 @@ static int video_mod_commit(void *ctx,const char *image)
 static const char *video_mod_error(void *ctx) { (void)ctx;return s_mod_error; }
 const RecompLauncherCModProvider *app_config_video_mods(const GameVideo *video,const char *path)
 {
+    return app_config_machine_mods(game_video_has_viewport(video),
+        video && video->interpolate && video->presentation_capture && video->presentation_configure, path);
+}
+const RecompLauncherCModProvider *app_config_machine_mods(int widescreen,int interpolation,const char *path)
+{
+    return app_config_machine_mods_supported(widescreen,interpolation,1,1,path);
+}
+const RecompLauncherCModProvider *app_config_machine_mods_supported(int widescreen,int interpolation,
+    int audio_filters,int controller_states,const char *path)
+{
     static RecompLauncherCModProvider provider;
-    s_mod_video_available=game_video_has_viewport(video);
-    s_mod_interp_available=video && video->interpolate && video->presentation_capture && video->presentation_configure;
+    s_mod_video_available=widescreen;
+    s_mod_interp_available=interpolation;
+    s_mod_audio_available=audio_filters;
+    s_mod_shortcuts_available=controller_states;
     s_mod_online_available=s_online_diag_apply!=NULL;
     snprintf(s_mod_settings,sizeof s_mod_settings,"%s",path?path:"");s_mod_error[0]=0;
     memset(&provider,0,sizeof provider);

@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from release.source_identity import gitlink_chain, default_lineage, assert_clean
 
 
 def command(*argv):
@@ -49,10 +50,39 @@ def check(title, args):
     result['shared_tools'] = not private
     if private:
         notes['shared_tools'] = ', '.join(private)
-    result['mods_data'] = all('mods' in p for p in manifest['programs'])
-    result['accessories'] = all('cartridge' in p for p in manifest['programs'])
-    result['engine_pin'] = ancestor(args.engine, pin(title, 'segagenesisrecomp'), args.engine_ref)
-    result['ui_pin'] = ancestor(args.ui, pin(title, 'recomp-ui'), args.ui_ref)
+    recipes = []
+    for program in manifest['programs']:
+        if program.get('machine', 'genesis') != 'genesis':
+            recipe = title / program.get('machine_recipe', '')
+            recipes.append(json.loads(recipe.read_text(encoding='utf-8')) if recipe.is_file() else {})
+        else:
+            recipes.append(None)
+    result['mods_data'] = all(('mods' in p if recipe is None else
+        all(isinstance(recipe.get(key), bool) for key in ('widescreen', 'interpolation')))
+        for p, recipe in zip(manifest['programs'], recipes))
+    result['accessories'] = all(('cartridge' in p if recipe is None else
+        recipe.get('players') in (1, 2) and recipe.get('pad_buttons') in (3, 6) and
+        bool(recipe.get('inputs', {}).get('cartridge')))
+        for p, recipe in zip(manifest['programs'], recipes))
+    include = re.search(r'include\(["\s]*([^"\s)]+/cmake/GenesisTitle\.cmake)', cmake)
+    engine_path = 'segagenesisrecomp/cmake/GenesisTitle.cmake'
+    if include:
+        candidate = re.sub(r'^\$\{CMAKE_CURRENT_(?:LIST|SOURCE)_DIR\}/', '', include[1])
+        if '${' not in candidate:
+            engine_path = candidate
+    engine_root = (title / engine_path).parent.parent
+    for key, root, reference, ref_repo in (
+            ('engine_pin', engine_root, args.engine_ref, args.engine),
+            ('ui_pin', title / manifest.get('ui', 'recomp-ui'), args.ui_ref, args.ui)):
+        try:
+            chain = gitlink_chain(title, root)
+            result[key] = bool(chain) and ancestor(ref_repo, chain[-1]['commit'], reference)
+            for link in chain:
+                assert_clean(link['root'], link['commit'])
+                if link != chain[-1]: default_lineage(link['root'], link['commit'])
+        except (ValueError, OSError) as error:
+            result[key] = False
+            notes[key] = str(error)
     engine_files = (git(args.engine, 'ls-tree', '-r', '--name-only', args.engine_ref) or '').splitlines()
     result['engine_ownership'] = not any(f.startswith(('sonicthehedgehog/', 'rka/', 'puyo/'))
                                           or f == 'ghidra/annotations/sonic1.annotations.json'

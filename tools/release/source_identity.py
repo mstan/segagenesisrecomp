@@ -142,6 +142,31 @@ def verify_submodules(directory: Path, expected: str, seen: set[Path]) -> list[d
     return result
 
 
+def gitlink_chain(source: Path, destination: Path) -> list[dict]:
+    """Resolve every committed gitlink between recorded checkout roots."""
+    source, destination = source.resolve(), destination.resolve()
+    chain = []
+    while source != destination:
+        if not destination.is_relative_to(source):
+            raise ValueError('Recorded dependency is outside the title source')
+        matches = []
+        for entry in git(source, 'ls-tree', '-r', '-z', 'HEAD').split('\0'):
+            if not entry.startswith('160000 '):
+                continue
+            header, relative = entry.split('\t', 1)
+            child = source / relative
+            if child.resolve() != child.absolute():
+                raise ValueError('Source dependency traverses a link: ' + relative)
+            if destination == child or destination.is_relative_to(child):
+                matches.append((child, relative, header.split()[2]))
+        if len(matches) != 1:
+            raise ValueError('Recorded source root is not reached through a committed gitlink: ' + str(destination))
+        child, relative, commit = matches[0]
+        chain.append({'root': child, 'path': relative, 'commit': commit})
+        source = child
+    return chain
+
+
 def verify_sources(info: dict) -> dict:
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
     source = roots['source']
@@ -158,10 +183,21 @@ def verify_sources(info: dict) -> dict:
         if proofs:
             public[key]['raw_blob_proofs'] = proofs
         if key != 'source':
-            relative = 'segagenesisrecomp' if key == 'engine' else 'recomp-ui'
-            pinned = git(source, 'rev-parse', 'HEAD:' + relative)
-            if pinned != commit:
-                raise ValueError(f'{relative} differs from the title commit\'s pin; commit the default-branch pin first')
+            chain = gitlink_chain(source, directory)
+            if not chain or chain[-1]['commit'] != commit:
+                raise ValueError(f'{key} differs from the title commit\'s pin')
+            public[key]['gitlink_chain'] = []
+            for link in chain:
+                assert_clean(link['root'], link['commit'])
+                identity = default_lineage(link['root'], link['commit'])
+                public[key]['gitlink_chain'].append({**identity, 'path': link['root'].relative_to(source).as_posix()})
+    if info.get('companion_root'):
+        companion = Path(info['companion_root']).resolve()
+        chain = gitlink_chain(source, companion)
+        if not chain or chain[-1]['commit'] != info['companion_commit']:
+            raise ValueError('Companion engine differs from the recorded source pin')
+        assert_clean(companion, info['companion_commit'])
+        public['companion'] = default_lineage(companion, info['companion_commit'])
     public['dependencies'] = verify_submodules(source, info['source_commit'], set())
     return public
 
@@ -189,10 +225,13 @@ def verify_binary_quality(executable: Path) -> None:
 
 
 def verify_binary_stamps(executable: Path, info: dict) -> None:
-    # These are the existing genesis_build_info.h/runtime_evidence.c identities,
-    # refreshed before the runner builds. No second build-stamp scheme.
+    # Preserve the existing plain-runner contract when packaging an older pin.
+    # Companions declare their extra identities and require all four stamps.
     image = executable.read_bytes()
-    for key in ('source_commit', 'engine_commit'):
+    keys = ['source_commit', 'engine_commit']
+    if info.get('companion_root'):
+        keys += ['ui_commit', 'companion_commit']
+    for key in keys:
         stamp = info[key][:10].encode('ascii') + b'\0'
         if stamp not in image:
             raise ValueError(f'{executable.name}: missing clean {key} stamp; rebuild this configured source')

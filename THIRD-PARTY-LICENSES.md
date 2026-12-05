@@ -13,6 +13,8 @@ Those retired oracle components exist only in Git history.
 | **superzazu/z80** (`runner/external/superzazu/`) | Z80 sound-CPU core in native releases | MIT | <https://github.com/superzazu/z80> |
 | **clowncommon** (`runner/external/clowncommon/`) | Integer types and small C helpers | ISC | <https://github.com/Clownacy/clowncommon> |
 | **minicoro** (`runner/external/minicoro/`) | Game-fiber context switch on an engine-owned, snapshottable stack | Unlicense OR MIT-0; its embedded context-switch assembly derives from LuaCoco (MIT, Mike Pall) | <https://github.com/edubart/minicoro> |
+| **GCC runtime libraries** (when bundled with native releases) | Compiler support and C++ standard library; includes the complete `__clz_tab` integer bit-length table | GPL-3.0 with GCC Runtime Library Exception 3.1 | <https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html> |
+| **MinGW-w64 runtime and winpthreads** (Windows releases) | C runtime startup/support linked into every Windows executable and DLL; `libwinpthread-1.dll` threading runtime | MinGW-w64 runtime terms (ZPL-2.1 and notice-preserving permissive licences); winpthreads MIT AND BSD-3-Clause-Clear | <https://www.mingw-w64.org/> |
 | **SDL2** (`runner/external/SDL2/`) | Windowing, input, rendering, and audio delivery | zlib | <https://libsdl.org> |
 | **zlib 1.3.1** (`external/shared-cores/recomp-persistence-core/third_party/zlib/`) | Save-slot snapshot compression; built static when no system zlib is found | zlib | <https://zlib.net> |
 | **tomlc99** (`recompiler/src/toml.{c,h}`) | TOML parsing for game configuration and preloaded mod metadata | MIT | <https://github.com/cktan/tomlc99> |
@@ -36,6 +38,11 @@ The adapted ISC-licensed ares Mega-CD devices now live in
 [segacdrecomp](https://github.com/mstan/segacdrecomp), together with their
 applicable notices. [The port record](docs/SEGA_CD_REUSE.md) retains their
 source attribution; cartridge builds do not compile those device sources.
+
+Windows release packages carry `licenses/windows/`: the licence files of the
+MSYS2 packages that supplied each bundled DLL (SDL2, zlib, GCC runtime,
+winpthreads) and the statically linked MinGW-w64 runtime, with
+`packages.tsv` naming each package, version and source package.
 
 `m68k-recomp-core` and `z80-recomp-core` are project-owned shared components
 and carry their own license and provenance files in their submodules.

@@ -53,6 +53,7 @@ endif()
 
 set(GENESIS_RUNNER_CORE_SOURCES
     main.c
+    app_launcher.c
     android_host.c
     genesis_stage.c
     host_wait.c
@@ -72,6 +73,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     audio.c
     glue.c
     runtime_evidence.c
+    build_quality.c
     diagnostic_replay.c
     replay_writer.c
     console_capture.c
@@ -110,6 +112,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
 # and is listed by every consumer; a consumer lacking one of those is a
 # deliberate divergence the reconciler must not paper over.
 set(GENESIS_RUNNER_RECONCILED_SOURCES
+    app_launcher.c
     android_host.c
     rb_capture.c
     genesis_stage.c
@@ -128,10 +131,14 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     load_hold.c
     overlay_draw.c
     runtime_evidence.c
+    build_quality.c
     diagnostic_replay.c
     replay_writer.c
     console_capture.c
     online_diagnostics.c)
+if(GENESIS_DEBUG_RINGS)
+    list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES frame_history.c)
+endif()
 list(APPEND GENESIS_RUNNER_RECONCILED_SOURCES video/genesis_raster_jobs.c video/genesis_hd_gpu.c sound/clone_driver_runtime.c)
 
 function(genesisrecomp_runner_sources out_var)
@@ -143,7 +150,7 @@ function(genesisrecomp_runner_sources out_var)
         list(APPEND _list "${_root}/${_s}")
     endforeach()
     if(GRS_TRACE)
-        list(APPEND _list "${_root}/cmd_server.c" "${_root}/frame_snapshots.c")
+        list(APPEND _list "${_root}/cmd_server.c" "${_root}/frame_snapshots.c" "${_root}/frame_history.c")
     else()
         list(APPEND _list "${_root}/cmd_server_stub.c")
     endif()
@@ -158,7 +165,12 @@ endfunction()
 
 # Build requirements the runner places on the executable that links it.
 function(genesisrecomp_runner_target target)
-    genesisrecomp_z80_target(${target})
+    get_target_property(_machine ${target} GENESIS_MACHINE)
+    if(_machine AND NOT _machine STREQUAL "genesis")
+        genesisrecomp_z80_target(${target} CATALOG_ONLY)
+    else()
+        genesisrecomp_z80_target(${target})
+    endif()
     target_compile_definitions(${target} PRIVATE
         GENESIS_BUILD_PROFILE="${GENESIS_BUILD_PROFILE}"
         GENESIS_PRELOADED_MODS=1
@@ -196,7 +208,11 @@ function(genesisrecomp_runner_target target)
     set(_mod_include "${CMAKE_CURRENT_BINARY_DIR}/preloaded-mods/${target}")
     file(GENERATE OUTPUT "${_mod_include}/genesis_preloaded_catalog.h" CONTENT "${_mod_catalog}")
     target_include_directories(${target} PRIVATE "${_mod_include}")
-    set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    if(CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+        set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    else()
+        set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    endif()
     target_link_libraries(${target} PRIVATE retcomm_rbengine recomp-audio::core recomp-persistence-core::core recomp-input::core sega-psg::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32)
@@ -255,6 +271,8 @@ function(_genesisrecomp_build_info target)
         "-DOUT=${_hdr}"
         "-DENGINE_DIR=${GENESIS_RUNNER_ENGINE_ROOT}"
         "-DGAME_DIR=${CMAKE_SOURCE_DIR}"
+        "-DUI_DIR=${RECOMP_UI_ROOT}"
+        "-DCOMPANION_DIR=${GENESIS_COMPANION_ROOT}"
         "-DGIT=${GIT_EXECUTABLE}"
         "-DGAME_VERSION=${_version}"
         -P "${GENESIS_RUNNER_ENGINE_ROOT}/cmake/GenesisBuildInfo.cmake")

@@ -10,11 +10,17 @@ the left margin. Each slice fits `GVDP_MAX_WIDTH`; adjacent slices can form a
 wider canvas. Width zero, excessive width, invalid coordinates and invalid
 raster inputs return zero. The caller supplies the row storage.
 
+Callbacks run synchronously on the emulation thread. A slice capture cancels
+the HD-jobs frame for that frame; workers only compose completed rows.
+
 - `tiles` supplies a name-table entry for a scrolling-plane margin. It gets
-  the screen position and unwrapped plane coordinates; returning false makes
-  the span transparent. Pattern pixels and palette entries still come from
+  the screen position and unwrapped plane coordinates. The callback must write
+  `*tile` when returning true; returning false makes the span transparent.
+  Screen Y is an output row (double-resolution in interlace mode 2).
+  Pattern pixels and palette entries still come from
   the live VDP. The hardware viewport keeps its normal name table and window.
 - `sprite_anchor` identifies presentation sprites that need `anchor_shift`.
+  The shift is clamped to plus or minus `GVDP_MAX_WIDTH` (currently 512).
   Expanded slices use signed sprite coordinates without hardware masking or
   sprite limits, so offscreen objects can appear in the added picture.
 - The caller evaluates the hardware row once for guest-visible status. Slice
@@ -22,7 +28,8 @@ raster inputs return zero. The caller supplies the row storage.
   presentation providers whose callback state cannot be captured safely.
 
 `gvdp_capture_wide_scanline` supplies margin tiles for the normal configured
-canvas. Existing capture and rendering functions use no expansion callbacks
+canvas. It currently has no consumer; its HD output for margins is unverified.
+Existing capture and rendering functions use no expansion callbacks
 and retain their hardware sprite rules. Expanded capture introduces no
 serialized device state.
 
@@ -38,6 +45,15 @@ devices before filling automatic seats. Keyboard-only seats take no pad.
 the saved choice and the current device list. Hotplug uses the same assignment
 logic. The existing `gamepad_init_players` plug-order API remains available.
 
-These interfaces reconcile reusable device behavior from the retired 32X
+These interfaces reconcile reusable device behavior from a consumer's retired
 snapshot into the shared components. There is no title-specific policy here;
 board runners and title hooks supply the projection and seat choices.
+
+## Reusing generated Z80 catalogs with a board adapter
+
+`genesisrecomp_z80_target(target CATALOG_ONLY)` uses the same title recipe,
+extraction and native compiler as the cartridge runner. It adds generated
+sources and defines `GENESIS_CONFIGURED_Z80_STEP`, while leaving bus ownership
+and the counted interpreter to the consumer's existing adapter. Consumers
+must link that adapter in every build. The named LLE profile supplies no native
+catalog, so its board adapter continues through its counted interpreter.

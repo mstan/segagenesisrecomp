@@ -134,3 +134,99 @@ when `--replace` is requested. Private audit results and checksums stay under
 `build/package-reports`; the archive's `SOURCE.json` contains source identities
 and hashes without build-machine paths. The command creates the package and
 does not publish a GitHub release.
+
+## Companion machine providers
+
+`genesisrecomp_add_title` also hosts engines which reuse Genesis hardware.
+Existing manifests default to `"machine": "genesis"` and keep their current
+source/generation path. A companion title declares an engine-owned CMake
+provider in the top-level `machine_providers` array, its UI dependency in `ui`
+(default `recomp-ui`), and a `machine` name on each program. Providers contain
+mechanism in the companion engine; title repositories declare data and hooks.
+Providers live in the engine's `cmake` directory. A companion engine must
+contain the configured Genesis checkout and be a pinned title submodule; an
+arbitrary title dependency or a title-owned provider is rejected. Recursive
+Git builds require a tracked provider. Source archives may configure without
+Git metadata, but release packaging requires clean Git checkouts and verifies
+every link from the title through the companion to Genesis on default history.
+The Genesis `state` block is rejected for companion machines, which own their
+build-bound state identity; this also keeps their input scan inside the engine.
+
+For machine `NAME`, the provider registers two functions:
+
+- `genesisrecomp_machine_NAME(program_json original_rom)` returns `runner`,
+  `generated`, `generated_DIR`, `generated_TARGET`, `generated_ROM` and
+  `generated_CODE_MAP` in its parent scope. The last value identifies the
+  machine's input/code description for packaging; its format belongs to the
+  machine's release-image adapter.
+- `genesisrecomp_machine_NAME_target(target program_json)` adds that machine's
+  includes, libraries and source properties. It runs before the shared runner
+  requirements, so a board can declare a Z80 recipe while using its own bus.
+
+The standard function still creates the target, applies the shared build and
+execution profiles, attaches recomp-ui and its Mods page, stages cover/brand
+and declared resources, records source provenance and stages Windows runtime
+libraries. A program may declare `brand` alongside its required `cover`.
+Companion native Z80 catalogs use the existing `CATALOG_ONLY` path; the
+companion bus must supply the runtime ABI and counted fallback. No second
+launcher builder or packaging command is needed.
+
+`build_title.py --input NAME=PATH` passes an original companion input as
+`GENESIS_BUILD_INPUT_NAME`. For example, the 32X provider consumes `BIOS`, a
+directory or archive of original firmware images. Inputs are never modified.
+Machine providers must validate their declared input identities and put all
+splits and generated catalogs in the build tree. `--rom` still selects the
+original cartridge. The quick/release and hle/lle/qa-stop selections remain
+shared engine properties.
+Named `--input` paths are validated before configuration. They are currently
+supported by desktop machine providers only; Android rejects this argument
+instead of silently ignoring it.
+
+`runner/app_launcher.*` is the common settings/bindings bridge used by
+`runner/main.c` and companion applications. Machines supply GameInfo identity,
+input checks and supported capabilities, call the real window launcher, then
+finish preferences after their own Play/session handling. Fixed controller
+capabilities disable the per-player pad selector. `app_config_machine_mods`
+composes the same built-in controls with the preloaded-mod host; callers pass
+only supported widescreen/interpolation capabilities. Companions which lack
+unfiltered output or the controller state-menu flow use
+`app_config_machine_mods_supported` to omit those controls too. Existing Genesis
+callers retain their original controls and order.
+
+Development machines share `runner/frame_history.*` and `FrameRecord`; a board
+fills the common snapshot fields and its CPU data in the existing game-data
+tail. The build profile includes the store in development and leaves it out
+of release builds. Genesis keeps its existing query protocol and snapshots.
+
+`CMAKE_RUNTIME_OUTPUT_DIRECTORY` can select another output folder for incremental review builds while a prior application remains open.
+
+Companion providers emit a build-tree `machine-instructions` JSON manifest as
+`generated_CODE_MAP`: original input paths, sizes, SHA-256 identities and roles
+(cartridge/BIOS), plus emitted per-processor instruction maps. Map lines bind
+an original input name and byte offset to the exact instruction guard bytes;
+they are derived from generated catalogs, never whole image ranges. The shared
+packager scans every original input and keeps case/range evidence privately.
+Static instruction maps do not establish execution: decoded guard bytes may
+include dead mistranslations. Assets receive no instruction exemption.
+
+Generated step modules no longer embed expected instruction words. Call each
+`PREFIX_bind_image(bytes, size)` once with its verified original input slice,
+before applying mods or constructing the first machine. Expected words live in
+independent mutable guard storage; restarts and state loads must not refresh it
+from a patched image. Until binding, a null entry pointer makes nonempty modules invalid.
+Instruction lengths stay in the existing entry metadata, without parallel
+flat arrays. Existing per-step exact-word comparisons remain unchanged.
+
+The release checker independently re-decodes map records with build-host tools,
+scans native/16-bit-swapped/32-bit-swapped byte order, and permits instruction
+matches only in native executable sections. Readable data arrays fail even if
+a map labels them as code. Reports count usable/excluded windows for small
+firmware, and refuse to qualify an input shorter than the scan window.
+The Windows packager strips staged PE images and records both packaged and
+unstripped build hashes; build outputs are not changed by packaging.
+
+Independently distributed launcher assets do not receive the instruction-code
+exemption. One coincident OpenMoji glyph is attributed only after both the full
+upstream font and its complete glyph object match their recorded hashes. The
+report identifies the immutable upstream source and CC BY-SA 4.0 license;
+matches outside that glyph, in a changed font, or in another file still fail.
