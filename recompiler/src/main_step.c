@@ -252,34 +252,32 @@ int main(int argc,char **argv)
     }
     if(probe&&fclose(probe)!=0)fail("cannot close emission buffer");
     if(!emitted && !provided)fail("no compiled operations");
-    if(emitted)fputs("static M68kStepEntry entries[]={\n",module);
+    if(emitted)fprintf(module,"static M68kStepEntry %s_entries[]={\n",prefix);
     for(size_t n=0;n<slots;++n) {
         Operation *o=&ops[n];if(!o->emitted)continue;
-        fprintf(module," {0x%06Xu,{0},0,%u,",o->ins.addr,o->cycles);
+        fprintf(module," {0x%06Xu,{0},%u,%u,",o->ins.addr,(unsigned)o->ins.word_count,o->cycles);
         if(o->illegal)fputs("m68k_step_illegal",module);
         else fprintf(module,"%s_at_%06X",prefix,o->ins.addr);
         fputs("},\n",module);
     }
-    if(emitted) {
-        fputs("};\nstatic const uint8_t guard_lengths[]={",module);
-        for(size_t n=0;n<slots;++n)if(ops[n].emitted)fprintf(module,"%u,",(unsigned)ops[n].ins.word_count);
-        fputs("};\n",module);
-    }
+    if(emitted)fputs("};\n",module);
     fprintf(module,"int %s_bind_image(const uint8_t *bytes,size_t size){\n",prefix);
     fprintf(module," if(!bytes||size!=%uu)return 0;\n",image.size);
     if(emitted) {
-        fprintf(module," for(size_t i=0;i<sizeof entries/sizeof *entries;++i){uint32_t at=entries[i].pc-0x%06Xu;size_t n=(size_t)guard_lengths[i]*2;if(at>size||n>size-at)return 0;}\n",image.base);
-        fprintf(module," for(size_t i=0;i<sizeof entries/sizeof *entries;++i){uint32_t at=entries[i].pc-0x%06Xu;for(unsigned w=0;w<guard_lengths[i];++w)entries[i].words[w]=(uint16_t)(((unsigned)bytes[at+w*2]<<8)|bytes[at+w*2+1]);entries[i].word_count=guard_lengths[i];}\n",image.base);
+        fprintf(module," M68kStepEntry *entries=%s_entries;size_t count=sizeof %s_entries/sizeof *%s_entries;\n",prefix,prefix,prefix);
+        fprintf(module," for(size_t i=0;i<count;++i){uint32_t at=entries[i].pc-0x%06Xu;size_t n=(size_t)entries[i].word_count*2;if(at>size||n>size-at)return 0;}\n",image.base);
+        fprintf(module," for(size_t i=0;i<count;++i){uint32_t at=entries[i].pc-0x%06Xu;for(unsigned w=0;w<entries[i].word_count;++w)entries[i].words[w]=(uint16_t)(((unsigned)bytes[at+w*2]<<8)|bytes[at+w*2+1]);}\n",image.base);
+        fprintf(module," %s_module.entries=entries;\n",prefix);
     }
     fputs(" return 1;\n}\n",module);
     FILE *code=output(argv[2],prefix,"_code.map");
     fprintf(code,"# Genesis decoded instruction bytes v1; original_size=%u\n",image.size);
     for(size_t n=0;n<slots;++n)if(ops[n].emitted){Operation *o=&ops[n];fprintf(code,"rom %06X ",o->ins.addr-image.base);for(unsigned w=0;w<o->ins.word_count;++w)fprintf(code,"%04X",o->ins.words[w]);fputc('\n',code);}
     close_output(code);
-    fprintf(module,"const M68kStepModule %s_module={\"%s\",0x%06Xu,%uu,0x%08Xu,%s};\n",
-            prefix,prefix,image.base,image.size,crc32(&image),emitted?"entries,sizeof entries/sizeof *entries":"NULL,0");
+    fprintf(module,"M68kStepModule %s_module={\"%s\",0x%06Xu,%uu,0x%08Xu,NULL,%zu};\n",
+            prefix,prefix,image.base,image.size,crc32(&image),emitted);
     FILE *header=output(argv[2],prefix,".h");
-    fprintf(header,"#pragma once\n#include \"m68k_step.h\"\nextern const M68kStepModule %s_module;\n",prefix);
+    fprintf(header,"#pragma once\n#include \"m68k_step.h\"\nextern M68kStepModule %s_module;\n",prefix);
     fprintf(header,"int %s_bind_image(const uint8_t *,size_t);\n",prefix);
     close_output(header);close_output(module);close_output(report);
     for(unsigned n=0;n<SHARDS;++n)close_output(parts[n]);
