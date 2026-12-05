@@ -320,11 +320,14 @@ def common_notices(stage: Path, roots: dict) -> None:
         'm68k-recomp-core': 'external/m68k-recomp-core/LICENSE',
         'z80-recomp-core': 'external/z80-recomp-core/LICENSE',
         'zlib': 'external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE',
-        'tomlc99': 'tools/release/licenses/tomlc99.txt',
         'SIL-Open-Font-License-1.1': 'tools/release/licenses/OFL-1.1.txt',
         'CC-BY-SA-4.0': 'tools/release/licenses/CC-BY-SA-4.0.txt',
     }.items():
         shutil.copy2(engine / relative, dest / (name + '.txt'))
+    # The manifest host and its TOML dependency were added together. Newer
+    # packaging tools must also support clean builds pinned before that module.
+    if (engine / 'runner/preloaded_mods.cpp').is_file():
+        shutil.copy2(engine / 'tools/release/licenses/tomlc99.txt', dest / 'tomlc99.txt')
     ui = roots['ui']
     for name in ('stb_image', 'stb_image_write', 'stb_truetype'):
         text = (ui / f'src/third_party/{name}.h').read_text(encoding='utf-8')
