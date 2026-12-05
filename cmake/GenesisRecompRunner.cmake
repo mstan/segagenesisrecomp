@@ -68,6 +68,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     rb_capture.c
     rb_probe.c
     local_states.c
+    local_states_genesis.c
     load_hold.c
     overlay_draw.c
     audio.c
@@ -127,6 +128,7 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     rb_state.c
     rb_probe.c
     local_states.c
+    local_states_genesis.c
     load_hold.c
     overlay_draw.c
     runtime_evidence.c
@@ -206,7 +208,11 @@ function(genesisrecomp_runner_target target)
     set(_mod_include "${CMAKE_CURRENT_BINARY_DIR}/preloaded-mods/${target}")
     file(GENERATE OUTPUT "${_mod_include}/genesis_preloaded_catalog.h" CONTENT "${_mod_catalog}")
     target_include_directories(${target} PRIVATE "${_mod_include}")
-    set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    if(CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+        set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    else()
+        set_property(TARGET ${target} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    endif()
     target_link_libraries(${target} PRIVATE retcomm_rbengine recomp-audio::core recomp-persistence-core::core recomp-input::core sega-psg::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32)

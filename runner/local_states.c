@@ -7,13 +7,10 @@
 #include <string.h>
 #include <ctype.h>
 
-#include "rb_state.h"
-#include "game_spec.h"
 #include "overlay_draw.h"
 #include "retcomm_rbengine/snap_ring.h"
 
-int runner_save_state_file(const char *path);
-int runner_load_state_file(const char *path);
+static GenesisLocalStateHost s_host;
 
 #define THUMB_W 128
 #define THUMB_H 90
@@ -92,6 +89,7 @@ void genesis_local_states_configure(const char *save_dir, int enabled,
 {
     const char *env;
     genesis_local_states_shutdown();
+    s_host = *genesis_local_states_host();
     snprintf(s_dir, sizeof s_dir, "%s", save_dir ? save_dir : "");
     env = getenv("GENESISRECOMP_REWIND");
     if (env && *env == '0') enabled = 0;
@@ -230,18 +228,17 @@ void genesis_local_states_note_frame(const uint32_t *pixels, int stride,
     }
     if(!capture_history)return;
     s_cadence = 0;
-    const GameVideo *video=g_game_spec.video;
-    size_t presentation_size=video && video->presentation_state_save?
-        video->presentation_state_save(NULL,0):0;
+    size_t presentation_size=s_host.presentation_save?
+        s_host.presentation_save(s_host.context,NULL,0):0;
     void *presentation=NULL;
-    if(video && video->presentation_state_save && !presentation_size)return;
+    if(s_host.presentation_save && !presentation_size)return;
     if(presentation_size) {
-        if(!video->presentation_state_load || presentation_size>PRESENTATION_LIMIT)return;
+        if(!s_host.presentation_load || presentation_size>PRESENTATION_LIMIT)return;
         presentation=malloc(presentation_size);
-        if(!presentation || video->presentation_state_save(presentation,presentation_size)!=presentation_size){free(presentation);return;}
+        if(!presentation || s_host.presentation_save(s_host.context,presentation,presentation_size)!=presentation_size){free(presentation);return;}
     }
     uint32_t tick = s_tick + 1u;
-    if (!rbe_snap_ring_capture(s_ring, tick, genesis_rb_capture, NULL)){free(presentation);return;}
+    if (!rbe_snap_ring_capture(s_ring, tick, s_host.capture, s_host.context)){free(presentation);return;}
     s_tick = tick;
     ++s_captures;
     size_t guest_size=0;(void)rbe_snap_ring_peek(s_ring,tick,&guest_size);
@@ -305,13 +302,11 @@ int genesis_local_states_accept(void)
         if (!snap) return 0;
         size_t len = 0;
         const uint8_t *blob = rbe_snap_ring_peek(s_ring, snap->tick, &len);
-        const GameVideo *video=g_game_spec.video;
-        if(snap->presentation_size && (!video || !video->presentation_state_load ||
-            !video->presentation_state_load(snap->presentation,snap->presentation_size,0)))return 0;
-        if (!blob || !genesis_rb_load(blob, len)) return 0;
-        if(g_game_spec.on_state_loaded)g_game_spec.on_state_loaded();
-        if(video && video->presentation_reset)video->presentation_reset();
-        if(snap->presentation_size && !video->presentation_state_load(snap->presentation,snap->presentation_size,1))abort();
+        if(snap->presentation_size && (!s_host.presentation_load ||
+            !s_host.presentation_load(s_host.context,snap->presentation,snap->presentation_size,0)))return 0;
+        if (!blob || !s_host.load(s_host.context,blob,len)) return 0;
+        if(s_host.loaded)s_host.loaded(s_host.context);
+        if(snap->presentation_size && !s_host.presentation_load(s_host.context,snap->presentation,snap->presentation_size,1))abort();
         rbe_snap_ring_drop_after(s_ring, snap->tick);
         for(int i=0;i<s_selected;++i)release_snap(&s_meta[(s_head-1-i+s_depth)%s_depth]);
         s_tick = snap->tick;
@@ -324,7 +319,7 @@ int genesis_local_states_accept(void)
     if (s_mode == 2 && s_slot_exists[s_selected]) {
         char path[640];
         path_for_slot(s_selected + 1, 0, path, sizeof path);
-        if (runner_load_state_file(path)) {
+        if (s_host.load_file(s_host.context,path)) {
             genesis_local_states_cancel();
             return 1;
         }
@@ -338,7 +333,7 @@ int genesis_local_states_save(void)
     if (s_mode != 2) return 0;
     char path[640];
     path_for_slot(s_selected + 1, 0, path, sizeof path);
-    if (!runner_save_state_file(path)) {
+    if (!s_host.save_file(s_host.context,path)) {
         snprintf(s_status, sizeof s_status, "SAVE FAILED");
         return 0;
     }
