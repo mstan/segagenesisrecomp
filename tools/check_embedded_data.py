@@ -41,6 +41,14 @@ SOFTWARE_CONSTANTS = (
      'Ryu MIN_BLOCK_2 numeric-formatting table; Apache-2.0 OR BSL-1.0',
      'https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/'
      'libstdc++-v3/src/c++17/ryu/d2fixed_full_table.h'),
+    # All 16 complete unsigned-PCM volume ramps, independently reproduced by
+    # int(128 + (sample - 128) * (level / 15)), levels 15..0, samples 0..255.
+    ('megapcm-volume-ramps', 4096,
+     'bed01db07933b666f54a2f9f8dc86d438588e51f2e420d698c8e9d6629d3267a',
+     'MegaPCM unsigned-PCM volume scaling tables; MIT',
+     'https://github.com/vladikcomper/MegaPCM/blob/'
+     'b9403eda88be763e2781113b0dc30bfce4404cee/toolchain/mkvolume.py; '
+     'src/z80/volume-tables.asm'),
 )
 
 
