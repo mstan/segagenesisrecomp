@@ -135,8 +135,35 @@ static FILE *output(const char *dir,const char *prefix,const char *suffix)
 }
 static void close_output(FILE *f){if(ferror(f) || fclose(f))fail("output write failed");}
 
+/* Independent packaging-time re-decode; maps are evidence, not authority. */
+static int validate_map(const char *image_path,const char *map_path,const char *kind,int step)
+{
+    FILE *input=fopen(image_path,"rb");if(!input)fail("cannot open map input");
+    if(fseek(input,0,SEEK_END))fail("cannot size map input");long size=ftell(input);
+    if(size<=0||size>0x1000000)fail("invalid map input size");rewind(input);
+    uint8_t *bytes=malloc((size_t)size);if(!bytes||fread(bytes,1,(size_t)size,input)!=(size_t)size||fclose(input))fail("cannot read map input");
+    GenesisRom rom={0};rom.rom_data=bytes;rom.rom_size=(uint32_t)size;
+    FILE *map=fopen(map_path,"r");if(!map)fail("cannot open instruction map");
+    char line[256],name[64],hex[48];unsigned at,found=0;
+    while(fgets(line,sizeof line,map)) {
+        if(line[0]=='#'||line[0]=='\n'||line[0]=='\r')continue;
+        if(sscanf(line,"%63s %x %47s",name,&at,hex)!=3)fail("malformed instruction map");
+        if(strcmp(name,kind))continue;
+        size_t n=strlen(hex);M68KInstr ins;
+        if((at&1u)||n<4||n>44||(n&3u)||at>(unsigned)size||n/2>(unsigned)size-at||!(step?m68k_decode_68000(&rom,at,&ins):m68k_decode(&rom,at,&ins)))fail("invalid decoded instruction boundary");
+        unsigned length=(unsigned)ins.byte_length;
+        if(step&&(m68k_validate(&ins,NULL)!=M68K_LEGAL||ins.mnemonic==MN_ILLEGAL))length=2;
+        if(length!=n/2)fail("map range is not exactly one decoded instruction");
+        for(size_t b=0;b<n/2;++b){unsigned value;if(sscanf(hex+b*2,"%2x",&value)!=1||bytes[at+b]!=value)fail("map instruction bytes differ from input");}
+        ++found;
+    }
+    if(ferror(map)||fclose(map))fail("cannot read instruction map");free(bytes);
+    printf("Decoded map verified: %s instructions=%u\n",kind,found);return 0;
+}
+
 int main(int argc,char **argv)
 {
+    if(argc==6&&!strcmp(argv[1],"--validate-map"))return validate_map(argv[2],argv[3],argv[4],!strcmp(argv[5],"step"));
     if(argc<6){fprintf(stderr,"usage: M68kStepRecomp INPUT OUTPUT_DIR C_IDENTIFIER LOAD_BASE ENTRY... [--entries-file PATH] [--covered-entries-file PATH] | --all\n");return 2;}
     const char *prefix=argv[3];
     if(!(isalpha((unsigned char)*prefix) || *prefix=='_'))fail("invalid C identifier");
@@ -225,21 +252,35 @@ int main(int argc,char **argv)
     }
     if(probe&&fclose(probe)!=0)fail("cannot close emission buffer");
     if(!emitted && !provided)fail("no compiled operations");
-    if(emitted)fputs("static const M68kStepEntry entries[]={\n",module);
+    if(emitted)fputs("static M68kStepEntry entries[]={\n",module);
     for(size_t n=0;n<slots;++n) {
         Operation *o=&ops[n];if(!o->emitted)continue;
-        fprintf(module," {0x%06Xu,{",o->ins.addr);
-        for(int w=0;w<o->ins.word_count;++w)fprintf(module,"%s0x%04X",w?",":"",o->ins.words[w]);
-        fprintf(module,"},%u,%u,",(unsigned)o->ins.word_count,o->cycles);
+        fprintf(module," {0x%06Xu,{0},0,%u,",o->ins.addr,o->cycles);
         if(o->illegal)fputs("m68k_step_illegal",module);
         else fprintf(module,"%s_at_%06X",prefix,o->ins.addr);
         fputs("},\n",module);
     }
-    if(emitted)fputs("};\n",module);
+    if(emitted) {
+        fputs("};\nstatic const uint8_t guard_lengths[]={",module);
+        for(size_t n=0;n<slots;++n)if(ops[n].emitted)fprintf(module,"%u,",(unsigned)ops[n].ins.word_count);
+        fputs("};\n",module);
+    }
+    fprintf(module,"int %s_bind_image(const uint8_t *bytes,size_t size){\n",prefix);
+    fprintf(module," if(!bytes||size!=%uu)return 0;\n",image.size);
+    if(emitted) {
+        fprintf(module," for(size_t i=0;i<sizeof entries/sizeof *entries;++i){uint32_t at=entries[i].pc-0x%06Xu;size_t n=(size_t)guard_lengths[i]*2;if(at>size||n>size-at)return 0;}\n",image.base);
+        fprintf(module," for(size_t i=0;i<sizeof entries/sizeof *entries;++i){uint32_t at=entries[i].pc-0x%06Xu;for(unsigned w=0;w<guard_lengths[i];++w)entries[i].words[w]=(uint16_t)(((unsigned)bytes[at+w*2]<<8)|bytes[at+w*2+1]);entries[i].word_count=guard_lengths[i];}\n",image.base);
+    }
+    fputs(" return 1;\n}\n",module);
+    FILE *code=output(argv[2],prefix,"_code.map");
+    fprintf(code,"# Genesis decoded instruction bytes v1; original_size=%u\n",image.size);
+    for(size_t n=0;n<slots;++n)if(ops[n].emitted){Operation *o=&ops[n];fprintf(code,"rom %06X ",o->ins.addr-image.base);for(unsigned w=0;w<o->ins.word_count;++w)fprintf(code,"%04X",o->ins.words[w]);fputc('\n',code);}
+    close_output(code);
     fprintf(module,"const M68kStepModule %s_module={\"%s\",0x%06Xu,%uu,0x%08Xu,%s};\n",
             prefix,prefix,image.base,image.size,crc32(&image),emitted?"entries,sizeof entries/sizeof *entries":"NULL,0");
     FILE *header=output(argv[2],prefix,".h");
     fprintf(header,"#pragma once\n#include \"m68k_step.h\"\nextern const M68kStepModule %s_module;\n",prefix);
+    fprintf(header,"int %s_bind_image(const uint8_t *,size_t);\n",prefix);
     close_output(header);close_output(module);close_output(report);
     for(unsigned n=0;n<SHARDS;++n)close_output(parts[n]);
     printf("%s: image=%u base=%06X crc32=%08X native=%zu illegal=%zu unsupported=%zu examined=%zu covered=%zu\n",prefix,image.size,image.base,crc32(&image),emitted-illegal,illegal,unsupported,tail,provided);

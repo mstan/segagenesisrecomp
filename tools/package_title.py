@@ -310,6 +310,8 @@ def common_notices(stage: Path, roots: dict) -> None:
     dest.mkdir(exist_ok=True)
     engine = roots['engine']
     for name, relative in {
+        'GCC-GPL-3.0': 'tools/release/licenses/GCC-GPL-3.0.txt',
+        'GCC-Runtime-Exception-3.1': 'tools/release/licenses/GCC-Runtime-Exception-3.1.txt',
         'ymfm': 'runner/external/ymfm/LICENSE',
         'superzazu-z80': 'runner/external/superzazu/LICENSE',
         'clowncommon': 'runner/external/clowncommon/LICENCE.txt',
@@ -549,6 +551,12 @@ def main() -> int:
         runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
         if args.platform == 'windows':
             windows_closure(stage, cache, runtime_dirs)
+            strip = cache.get('CMAKE_STRIP')
+            if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
+            for native in stage.rglob('*'):
+                if native.suffix.lower() in ('.exe', '.dll'):
+                    subprocess.run([strip, '--strip-unneeded', str(native)], check=True)
+
         else:
             owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
             linux_closure(stage, runtime_dirs, owned_libraries)
@@ -563,7 +571,7 @@ def main() -> int:
         private_paths = [build, build.parent, roots['source'], roots['engine'], roots['ui'], Path.home()]
         private_paths += [image.resolve() for image, _ in images]
         private_paths += [image.parent for image, _ in images]
-        check = ReleaseImageCheck(images, private_paths)
+        check = ReleaseImageCheck(images, private_paths, {str(Path(p['code_map'])): p.get('decoder') for p in info['programs']})
         report = []
         for path in sorted(p for p in stage.rglob('*') if p.is_file()):
             safe_name(path.relative_to(stage).as_posix())
@@ -575,7 +583,7 @@ def main() -> int:
             failed = ', '.join(row['file'] for row in report if not row['passed'])
             raise ValueError('Release contains cartridge assets/data or private build paths: ' + failed)
         public['format'] = 1
-        public['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
+        public['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(stage / Path(built[p['target']]['executable']).name), 'build_sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
         public['version'] = info['version']
         public['profile'] = 'release'
         public['inputs'] = check.identities()
