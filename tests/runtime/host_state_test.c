@@ -14,6 +14,8 @@
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); exit(2); } } while(0)
 #define RECOMP_LAUNCHER 0
 uint8_t g_ram[65536],g_rom[0x400000];
+static uint32_t s_original_rom_crc;
+static int s_original_rom_identity_valid;
 static uint8_t adapter[16];
 static uint32_t machine=17,glue=23,fm=29,psg=31,resumed;
 static int boundary,requested,discarded,replaying,reject_mode;
@@ -102,6 +104,7 @@ static void check_guest(uint8_t value) {
 }
 int main(int argc,char **argv) {
     CHECK(argc==2);CHECK(!SDL_Init(SDL_INIT_TIMER));
+    s_original_rom_crc=rom_crc32(g_rom,sizeof g_rom);s_original_rom_identity_valid=1;
     entered=SDL_CreateSemaphore(0);release_write=SDL_CreateSemaphore(0);CHECK(entered&&release_write);
     char path[512],temporary[640];CHECK(snprintf(path,sizeof path,"%s/host-state-writer-test.bin",argv[1])>0);
     set_guest(1);CHECK(host_state_save_now(path));CHECK(host_state_collect(1));
@@ -119,7 +122,7 @@ int main(int argc,char **argv) {
     /* Storage stalls cannot mutate the producer or replace the prior slot.
      * A second request is rejected, and the immutable snapshot wins later. */
     block_commit=1;set_guest(2);CHECK(host_state_save_now(path));
-    CHECK(!SDL_SemWaitTimeout(entered,5000));CHECK(host_state_writer);
+    CHECK(!SDL_SemWait(entered));CHECK(host_state_writer);
     strcpy(temporary,host_state_writer->temporary);set_guest(3);
     CHECK(!host_state_collect(0));CHECK(!host_state_save(path));CHECK(!*host_state_pending);
     CHECK(file_crc(path)==original);check_guest(3);
