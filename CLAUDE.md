@@ -44,8 +44,11 @@ directories are gone. New titles come from the engine template, not copies of
 another title's launcher or build scripts.
 
 The shared CD media/program-area interfaces also serve separately maintained
-CD consumers. Cartridge title integration does not change those consumers'
-pins or their machine implementations.
+CD consumers. The Sega CD machine, its runners and its device checks live only
+in mstan/segacdrecomp, which consumes this engine as a submodule. This repository
+retains the media/program-area tools used by cartridge titles' donor-content
+imports; it does not carry a second Sega CD machine. Cartridge title integration
+does not change those consumers' pins or machine implementations.
 
 The selected engine is the title's pinned submodule or an explicit
 GENESIS_RECOMP_ROOT development override. Confirm it from configured source
