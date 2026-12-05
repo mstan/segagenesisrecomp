@@ -465,6 +465,8 @@ def main() -> int:
         images.append((Path(record['rom']), Path(record['code_map'])))
         cover = resource_path(program['cover'], roots, suffix)
         add(cover, 'assets/img/' + program.get('cover_name', cover.name))
+        if program.get('brand'):
+            add(resource_path(program['brand'], roots, suffix), 'assets/img/brand_game.tga')
     for artifact in frozen_artifacts:
         executable = Path(artifact['executable'])
         if digest(executable) != artifact['sha256']:
@@ -576,7 +578,7 @@ def main() -> int:
         public['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
         public['version'] = info['version']
         public['profile'] = 'release'
-        public['inputs'] = [{'sha256': digest(image)} for image, _ in images]
+        public['inputs'] = check.identities()
         public['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
         (stage / 'SOURCE.json').write_text(json.dumps(public, indent=2) + '\n', encoding='utf-8')
         output.parent.mkdir(parents=True, exist_ok=True)

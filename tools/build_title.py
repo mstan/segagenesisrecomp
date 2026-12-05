@@ -56,7 +56,10 @@ def main():
         named_inputs.append((name.upper(), resolved))
     if args.platform == 'android' and named_inputs:
         ap.exit(2, f'{ap.prog}: --input is supported by desktop machine providers only\n')
-    roms = [p.resolve(strict=True) for p in args.rom]
+    try:
+        roms = [p.resolve(strict=True) for p in args.rom]
+    except (OSError, RuntimeError) as error:
+        ap.exit(2, f'{ap.prog}: ROM: {error}\n')
     build = args.build_dir.resolve()
     if not all(p.is_file() for p in roms) or args.jobs < 1:
         ap.error('Supply an original ROM file and a positive job count')

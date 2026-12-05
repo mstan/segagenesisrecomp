@@ -279,7 +279,18 @@ def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int, wan
         bad = bytearray(1 if b and not e else 0 for b, e in zip(bad, seen))
         code_found = sum(seen)
         data_found = sum(bad)
-        report.append({'input': part['name'], 'bytes': size, 'code_positions': sum(part['code']),
+        cases = []
+        for case, mask in [('translated_instruction_bytes', seen), ('asset_or_data_bytes', bad),
+                           ('independent_software_constants', known)]:
+            start = mask.find(b'\x01')
+            while start >= 0:
+                end = mask.find(b'\x00', start)
+                if end < 0: end = len(mask)
+                cases.append({'case': case, 'offset': start, 'length': end - start})
+                start = mask.find(b'\x01', end)
+        report.append({'cases': cases, 'instruction_evidence': part.get('maps', []),
+                       'execution_evidence': 'Static emitted-instruction map only; may include dead mistranslations; execution is not asserted.',
+                       'input': part['name'], 'bytes': size, 'code_positions': sum(part['code']),
                        'code_bytes_found': code_found, 'data_bytes_found': data_found,
                        'independent_constant_bytes_found': sum(known),
                        'code_percent': round(100.0 * code_found / max(size, 1), 2),
@@ -321,32 +332,86 @@ class ReleaseImageCheck:
         self.parts = []
         self.runs = []
         for image, code_map in images:
-            data = image.read_bytes()
-            if len(data) < 512 or data[0x100:0x104] != b'SEGA':
-                raise ValueError(f'Not an original raw Genesis cartridge: {image}')
-            lines = code_map.read_text(encoding='ascii').splitlines()
-            if not lines or lines[0] != f'# Genesis decoded instruction bytes v1; original_size={len(data)}':
-                raise ValueError(f'Missing or mismatched decoded instruction map: {code_map}')
-            code = bytearray(len(data))
-            for line in lines[1:]:
-                if not line or line.startswith('#'):
-                    continue
-                kind, at, value = line.split()
-                offset, run = int(at, 16), bytes.fromhex(value)
-                if kind != 'rom' or not 2 <= len(run) <= 22 or offset & 1 or data[offset:offset + len(run)] != run:
-                    raise ValueError(f'Instruction map does not match cartridge at {at}: {code_map}')
-                code[offset:offset + len(run)] = b'\x01' * len(run)
-            if not any(code):
-                raise ValueError(f'Instruction map has no decoded cartridge instructions: {code_map}')
-            self.parts.append({'name': image.name, 'data': data, 'code': code})
+            if code_map.suffix.lower() == '.json':
+                self._machine(image, code_map)
+            else:
+                data = image.read_bytes()
+                if len(data) < 512 or data[0x100:0x104] != b'SEGA':
+                    raise ValueError(f'Not an original raw Genesis cartridge: {image}')
+                part = {'name': image.name, 'data': data, 'code': bytearray(len(data)), 'maps': []}
+                self._map(part, code_map, image.name, legacy=True)
+                self.parts.append(part)
+        for part in self.parts:
+            data, code = part['data'], part['code']
             offset = code.find(b'\x01')
             while offset >= 0:
                 end = code.find(b'\x00', offset)
-                if end < 0:
-                    end = len(code)
+                if end < 0: end = len(code)
                 self.runs.append(data[offset:end])
                 offset = code.find(b'\x01', end)
         self.wanted = wanted_windows(self.parts, WINDOW)
+
+    def _map(self, part: dict, code_map: Path, name: str, *, legacy=False):
+        data, code = part['data'], part['code']
+        lines = code_map.read_text(encoding='ascii').splitlines()
+        expected = (f'# Genesis decoded instruction bytes v1; original_size={len(data)}' if legacy
+                    else '# Machine emitted instruction bytes v1')
+        if not lines or lines[0] != expected:
+            raise ValueError(f'Missing or mismatched decoded instruction map: {code_map}')
+        found = 0
+        for line in lines[1:]:
+            if not line or line.startswith('#'): continue
+            kind, at, value = line.split()
+            if legacy and kind != 'rom':
+                raise ValueError('Unknown legacy instruction-map input: ' + kind)
+            if kind != ('rom' if legacy else name): continue
+            offset, run = int(at, 16), bytes.fromhex(value)
+            if (not 2 <= len(run) <= 22 or offset < 0 or offset & 1 or
+                    offset + len(run) > len(data) or data[offset:offset + len(run)] != run):
+                raise ValueError(f'Instruction map does not match input at {at}: {code_map}')
+            code[offset:offset + len(run)] = b'\x01' * len(run)
+            found += 1
+        if legacy and not found:
+            raise ValueError(f'Instruction map has no decoded cartridge instructions: {code_map}')
+        if found:
+            part['maps'].append({'map': code_map.name, 'sha256': hashlib.sha256(code_map.read_bytes()).hexdigest(),
+                                 'instructions': found})
+
+    def _machine(self, original: Path, manifest: Path):
+        recipe = json.loads(manifest.read_text(encoding='utf-8'))
+        if recipe.get('format') != 1 or recipe.get('kind') != 'machine-instructions' or not recipe.get('inputs') or not recipe.get('maps'):
+            raise ValueError('Invalid companion instruction-map manifest')
+        names = [item['name'] for item in recipe['inputs']]
+        if len(set(names)) != len(names): raise ValueError('Repeated machine input name')
+        for record in recipe['maps']:
+            if not record.get('processor'): raise ValueError('Missing instruction-map processor')
+            for line in (manifest.parent / record['path']).read_text(encoding='ascii').splitlines()[1:]:
+                if line and not line.startswith('#') and line.split()[0] not in names:
+                    raise ValueError('Unknown machine instruction-map input')
+        originals = 0
+        for item in recipe['inputs']:
+            image = Path(item['path'])
+            if not image.is_absolute(): image = manifest.parent / image
+            data = image.read_bytes()
+            if (len(data) != item['size'] or hashlib.sha256(data).hexdigest() != item['sha256']):
+                raise ValueError('Machine original input identity mismatch: ' + item['name'])
+            if item['role'] == 'cartridge':
+                originals += 1
+                if data != original.read_bytes(): raise ValueError('Machine cartridge differs from build input')
+            elif item['role'] != 'bios':
+                raise ValueError('Unknown machine input role')
+            part = {'name': item['name'], 'data': data, 'code': bytearray(len(data)), 'maps': []}
+            for record in recipe['maps']:
+                path = manifest.parent / record['path']
+                before = len(part['maps'])
+                self._map(part, path, item['name'])
+                if len(part['maps']) != before: part['maps'][-1]['processor'] = record['processor']
+            self.parts.append(part)
+            self.paths += [image.resolve(), image.resolve().parent]
+        if originals != 1: raise ValueError('A machine map requires exactly one original cartridge')
+
+    def identities(self):
+        return [{'name': p['name'], 'sha256': hashlib.sha256(p['data']).hexdigest()} for p in self.parts]
 
     def scan(self, file: Path, *, compiled: bool) -> dict:
         blob = file.read_bytes()
