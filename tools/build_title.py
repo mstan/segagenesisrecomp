@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -43,6 +44,18 @@ def main():
     ap.add_argument('--input', action='append', default=[], metavar='NAME=PATH',
                     help='engine-declared companion input, e.g. BIOS=/path/to/firmware')
     args = ap.parse_args()
+    named_inputs = []
+    for value in args.input:
+        name, separator, path = value.partition('=')
+        if not separator or not path or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', name):
+            ap.error('--input requires NAME=PATH')
+        try:
+            resolved = Path(path).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            ap.exit(2, f'{ap.prog}: input {name}: {error}\n')
+        named_inputs.append((name.upper(), resolved))
+    if args.platform == 'android' and named_inputs:
+        ap.exit(2, f'{ap.prog}: --input is supported by desktop machine providers only\n')
     roms = [p.resolve(strict=True) for p in args.rom]
     build = args.build_dir.resolve()
     if not all(p.is_file() for p in roms) or args.jobs < 1:
@@ -119,11 +132,8 @@ def main():
         configure += ['-DCMAKE_C_COMPILER=' + cc, '-DCMAKE_CXX_COMPILER=' + cxx]
     if args.engine:
         configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
-    for value in args.input:
-        name, separator, path = value.partition('=')
-        if not separator or not name.replace('_', '').isalnum():
-            ap.error('--input requires NAME=PATH')
-        configure += ['-DGENESIS_BUILD_INPUT_' + name.upper() + '=' + str(Path(path).resolve(strict=True))]
+    configure += ['-DGENESIS_BUILD_INPUT_' + name + '=' + str(path)
+                  for name, path in named_inputs]
     configure += args.cmake_arg
     run(configure)
     run([cmake, '--build', build, '--target', *args.target, '--parallel', str(args.jobs)])

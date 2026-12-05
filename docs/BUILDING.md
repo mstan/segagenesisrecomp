@@ -143,6 +143,10 @@ source/generation path. A companion title declares an engine-owned CMake
 provider in the top-level `machine_providers` array, its UI dependency in `ui`
 (default `recomp-ui`), and a `machine` name on each program. Providers contain
 mechanism in the companion engine; title repositories declare data and hooks.
+The provider must be tracked by the Genesis engine or by a pinned engine
+submodule of the title. A provider owned by the title repository is rejected.
+The Genesis `state` block is rejected for companion machines, which own their
+build-bound state identity; this also keeps their input scan inside the engine.
 
 For machine `NAME`, the provider registers two functions:
 
@@ -170,6 +174,9 @@ Machine providers must validate their declared input identities and put all
 splits and generated catalogs in the build tree. `--rom` still selects the
 original cartridge. The quick/release and hle/lle/qa-stop selections remain
 shared engine properties.
+Named `--input` paths are validated before configuration. They are currently
+supported by desktop machine providers only; Android rejects this argument
+instead of silently ignoring it.
 
 `runner/app_launcher.*` is the common settings/bindings bridge used by
 `runner/main.c` and companion applications. Machines supply GameInfo identity,
@@ -177,7 +184,10 @@ input checks and supported capabilities, call the real window launcher, then
 finish preferences after their own Play/session handling. Fixed controller
 capabilities disable the per-player pad selector. `app_config_machine_mods`
 composes the same built-in controls with the preloaded-mod host; callers pass
-only supported widescreen/interpolation capabilities.
+only supported widescreen/interpolation capabilities. Companions which lack
+unfiltered output or the controller state-menu flow use
+`app_config_machine_mods_supported` to omit those controls too. Existing Genesis
+callers retain their original controls and order.
 
 Development machines share `runner/frame_history.*` and `FrameRecord`; a board
 fills the common snapshot fields and its CPU data in the existing game-data
