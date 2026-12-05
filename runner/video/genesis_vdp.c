@@ -385,7 +385,8 @@ void gvdp_write_data(GVDP *v, uint16_t value)
         case CODE_VRAM_WRITE:  vram_write_word(v, v->address, value); break;
         case CODE_CRAM_WRITE:  cram_write(v, v->address, value);      break;
         case CODE_VSRAM_WRITE: vsram_write(v, v->address, value);     break;
-        default:               vram_write_word(v, v->address, value); break;
+        /* Unsupported destinations advance the address without writing VRAM. */
+        default:               break;
     }
     v->address = (uint16_t)(v->address + REG_AUTOINC(v));
 }

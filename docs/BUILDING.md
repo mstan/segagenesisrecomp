@@ -194,4 +194,4 @@ fills the common snapshot fields and its CPU data in the existing game-data
 tail. The build profile includes the store in development and leaves it out
 of release builds. Genesis keeps its existing query protocol and snapshots.
 
-Companion apps may bind the existing slot browser and rbengine history through `GenesisLocalStateHost` in `runner/local_states.h`; the Genesis adapter retains its ordinary serialization and presentation callbacks. `CMAKE_RUNTIME_OUTPUT_DIRECTORY` can select another output folder for incremental review builds while a prior application remains open.
+`CMAKE_RUNTIME_OUTPUT_DIRECTORY` can select another output folder for incremental review builds while a prior application remains open.

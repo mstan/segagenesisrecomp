@@ -4,20 +4,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* The shared browser and rbengine ring own all state UI/history. Each machine
- * supplies only serialization and persistence callbacks. */
-typedef struct GenesisLocalStateHost {
-    void *context;
-    int (*capture)(void *, uint32_t, uint8_t **, size_t *, size_t *);
-    int (*load)(void *, const void *, size_t);
-    int (*save_file)(void *, const char *);
-    int (*load_file)(void *, const char *);
-    size_t (*presentation_save)(void *, void *, size_t);
-    int (*presentation_load)(void *, const void *, size_t, int apply);
-    void (*loaded)(void *);
-} GenesisLocalStateHost;
-const GenesisLocalStateHost *genesis_local_states_host(void);
-
 /* Local-only rewind and the visual browser for the existing nine save files.
  * All calls are on the runner thread, at guest frame boundaries. */
 void genesis_local_states_configure(const char *save_dir, int enabled,

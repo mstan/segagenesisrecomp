@@ -68,7 +68,6 @@ set(GENESIS_RUNNER_CORE_SOURCES
     rb_capture.c
     rb_probe.c
     local_states.c
-    local_states_genesis.c
     load_hold.c
     overlay_draw.c
     audio.c
@@ -128,7 +127,6 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     rb_state.c
     rb_probe.c
     local_states.c
-    local_states_genesis.c
     load_hold.c
     overlay_draw.c
     runtime_evidence.c
