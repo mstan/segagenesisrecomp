@@ -69,13 +69,33 @@ class SoftwareConstants:
         self.blob = blob
         self.native = blob.startswith((b'MZ', b'\x7fELF'))
         self.proofs: list[dict] = []
+        # One complete glyph in the independently distributed launcher font
+        # coincides with a swapped cartridge window. Verify the entire upstream
+        # font AND the complete glyf object; never exempt the rest of the font,
+        # an arbitrary matching fragment, or another file carrying the glyph.
+        if (blob.startswith(b'\x00\x01\x00\x00') and len(blob) == 1434276 and
+                hashlib.sha256(blob).hexdigest() ==
+                '1c64be3236fd7a400fb701af4c47210b736b69057ab6fb71182dd6892bde13f7'):
+            start, end = 1060083, 1060413  # loca[10940:10942] + glyf offset
+            expected = '0bfc37c6b8b97a2bc61f069cec1306da4f72cb08ba58381925d792550a1f33b4'
+            if hashlib.sha256(blob[start:end]).hexdigest() == expected:
+                self.proofs.append({
+                    'name': 'openmoji-glyf-10940', 'start': start,
+                    'object_start': start, 'end': end, 'bytes': end - start,
+                    'sha256': expected, 'leading_zero_padding': 0,
+                    'container_sha256': hashlib.sha256(blob).hexdigest(),
+                    'description': 'OpenMoji complete glyph 10940; CC BY-SA 4.0',
+                    'source': 'https://github.com/hfg-gmuend/openmoji/blob/'
+                              '1222c2469c70dac3560f80c57a00e8f62d65337a/'
+                              'font/OpenMoji-black-glyf/OpenMoji-black-glyf.ttf',
+                })
 
     def contains(self, offset: int, size: int) -> bool:
-        if not self.native:
-            return False
         for proof in self.proofs:
             if proof['start'] <= offset and offset + size <= proof['end']:
                 return True
+        if not self.native:
+            return False
         for name, length, expected, description, source in SOFTWARE_CONSTANTS:
             # A linker may precede an aligned object with zero padding. Only
             # zero bytes immediately next to the fully verified object count.
