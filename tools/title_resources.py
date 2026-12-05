@@ -16,6 +16,20 @@ FORBIDDEN = ('*.bin', '*.gen', '*.smd', '*.rom', '*.iso', '*.chd', '*.cue', '*.b
              'rka-video.ini', 'rom*.cfg', 'cmakecache.txt', 'genesis-title-build*.json')
 
 
+# The engine's player-feedback guide and replay helper handle only the Genesis
+# runner's report format (GENESISREPLAY with .sav/.config.ini/.mods.txt
+# sidecars). Companion machines (title.json "machine" other than "genesis")
+# record their own format, so these files ship only with Genesis programs.
+GENESIS_FEEDBACK_ACCESSORIES = ('docs/PLAYER_FEEDBACK.md', 'tools/replay_diagnostic.py')
+
+
+def feedback_accessories(programs: list[dict]) -> tuple[str, ...]:
+    """Engine feedback accessories that fit the selected programs' report format."""
+    if any(program.get('machine', 'genesis') == 'genesis' for program in programs):
+        return GENESIS_FEEDBACK_ACCESSORIES
+    return ()
+
+
 def digest(path: Path) -> str:
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()

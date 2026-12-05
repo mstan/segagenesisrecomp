@@ -312,6 +312,8 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_disasm_inline_tables.py")
     add_test(NAME sonic_disassembly_provenance COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_sonic_disassembly.py")
+    add_test(NAME package_title_notices COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_LIST_DIR}/tools/test_package_title.py")
     if(TARGET GenesisRecomp)
         add_test(NAME expansion_generation COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_expansion_generation.py"

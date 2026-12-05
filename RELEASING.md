@@ -38,6 +38,13 @@ harnesses, and recomp-vs-interpreter co-simulation.
    Dear ImGui MIT, stb_image/stb_truetype public-domain, tinyfiledialogs zlib,
    Lato OFL-1.1 — full texts ship with the vendored components). The `assets/`
    folder (fonts/ + img/) ships next to the exe so the launcher can load.
+   Windows packages also carry `licenses/windows/`: for every bundled DLL and
+   the statically linked MinGW-w64 runtime, the owning MSYS2 package's own
+   licence files plus `packages.tsv` (package, version, source package). The
+   packager reads them from the build toolchain's package database and refuses
+   a DLL that is not an unmodified file of an installed MSYS2 package (other
+   than engine-owned build products with their own notices, such as libgme).
+   Package Windows releases with the MSYS2 MinGW toolchain.
 4. **No ROM, no dumps, no junk.** The zip contains **no** `*.bin/*.gen/*.smd`
    (ROM), `ramdump*`, `*_save_*.bin` / `savestate*` / `*.srm` (saves),
    `*.log`, or `*.map`. Users bring their own ROM.
@@ -47,7 +54,12 @@ harnesses, and recomp-vs-interpreter co-simulation.
    optimized/HLE marker with developer tracing, reverse debug and cosim off.
    [Replayable player feedback](docs/PLAYER_FEEDBACK.md) is a production
    feature and stays enabled by default. Never package recordings or their
-   sidecars; the packager rejects `*.replay*` and `*.sav`.
+   sidecars; the packager rejects `*.replay*` and `*.sav`. The guide and
+   `tools/replay_diagnostic.py` handle only the Genesis runner's report format,
+   so they ship only when a selected program is a Genesis machine program
+   (title.json `machine` absent or `genesis`). Companion-machine titles such as
+   32X document their own report format in their README; the packager refuses
+   the engine's Genesis-only copies for them.
 6. **README** states: bring-your-own-ROM, the project license, and where the
    source lives.
 
