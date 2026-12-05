@@ -49,6 +49,11 @@ SOFTWARE_CONSTANTS = (
      'https://github.com/vladikcomper/MegaPCM/blob/'
      'b9403eda88be763e2781113b0dc30bfce4404cee/toolchain/mkvolume.py; '
      'src/z80/volume-tables.asm'),
+    ('megapcm-dpcm-deltas', 48,
+     '96d1b648f3a93cdd4af262ff491f3752eb2d3ef0f066574e104eb4ea707f8a1c',
+     'MegaPCM complete DPCM_DeltaTable_0/1/2 numeric decoder tables; MIT',
+     'https://github.com/vladikcomper/MegaPCM/blob/'
+     'b9403eda88be763e2781113b0dc30bfce4404cee/src/z80/load-dpcm-table.asm'),
 )
 
 
