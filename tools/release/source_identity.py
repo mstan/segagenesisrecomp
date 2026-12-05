@@ -225,12 +225,13 @@ def verify_binary_quality(executable: Path) -> None:
 
 
 def verify_binary_stamps(executable: Path, info: dict) -> None:
-    # These are the existing genesis_build_info.h/runtime_evidence.c identities,
-    # refreshed before the runner builds. No second build-stamp scheme.
+    # Preserve the existing plain-runner contract when packaging an older pin.
+    # Companions declare their extra identities and require all four stamps.
     image = executable.read_bytes()
-    for key in ('source_commit', 'engine_commit', 'ui_commit', 'companion_commit'):
-        if key not in info:
-            continue
+    keys = ['source_commit', 'engine_commit']
+    if info.get('companion_root'):
+        keys += ['ui_commit', 'companion_commit']
+    for key in keys:
         stamp = info[key][:10].encode('ascii') + b'\0'
         if stamp not in image:
             raise ValueError(f'{executable.name}: missing clean {key} stamp; rebuild this configured source')
