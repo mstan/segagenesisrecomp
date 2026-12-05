@@ -47,6 +47,45 @@ function(_genesis_title_paths out)
     set(${out} "${paths}" PARENT_SCOPE)
 endfunction()
 
+# A title declares a dependency's provider; it cannot become a private engine.
+function(_genesis_title_require_engine_provider provider)
+    if(NOT EXISTS "${provider}")
+        message(FATAL_ERROR "Machine provider does not exist: ${provider}")
+    endif()
+    find_package(Git REQUIRED)
+    file(REAL_PATH "${provider}" provider)
+    get_filename_component(directory "${provider}" DIRECTORY)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${directory}" rev-parse --show-toplevel
+        OUTPUT_VARIABLE repository OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE result ERROR_QUIET)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Machine providers must come from a tracked engine checkout: ${provider}")
+    endif()
+    file(REAL_PATH "${repository}" repository)
+    file(REAL_PATH "${_gt_title}" title_root)
+    file(REAL_PATH "${_gt_engine}" engine_root)
+    if(repository STREQUAL title_root)
+        message(FATAL_ERROR "A title cannot carry its own machine provider; move it to the engine: ${provider}")
+    endif()
+    file(RELATIVE_PATH relative "${repository}" "${provider}")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${repository}"
+        ls-files --error-unmatch -- "${relative}"
+        RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Machine provider is not tracked by its engine: ${provider}")
+    endif()
+    if(NOT repository STREQUAL engine_root)
+        file(RELATIVE_PATH dependency "${title_root}" "${repository}")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${title_root}"
+            ls-files --stage -- "${dependency}"
+            OUTPUT_VARIABLE entry OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE result ERROR_QUIET)
+        if(NOT result EQUAL 0 OR NOT entry MATCHES "^160000 [0-9a-f]+ 0\t")
+            message(FATAL_ERROR "Machine provider must belong to the Genesis engine or a pinned engine submodule: ${provider}")
+        endif()
+    endif()
+endfunction()
+
 function(_genesis_title_generators out json)
     _genesis_title_list(generators "${json}" generators)
     set(all_outputs "")
@@ -237,6 +276,9 @@ function(_genesis_title_program program)
     endif()
     _genesis_title_get(state "${program}" "" state)
     if(state)
+        if(NOT machine STREQUAL "genesis")
+            message(FATAL_ERROR "${target}: companion machines own their state identity; omit the Genesis state block")
+        endif()
         # Tracked title inputs exclude every nested source submodule without
         # knowing game or dependency directory names. Declared/generated
         # program inputs are appended below as before.
@@ -470,6 +512,7 @@ macro(genesisrecomp_add_title)
     _genesis_title_list(_gt_providers "${_gt_manifest}" machine_providers)
     foreach(_gt_provider IN LISTS _gt_providers)
         _genesis_title_paths(_gt_provider "${_gt_provider}")
+        _genesis_title_require_engine_provider("${_gt_provider}")
         include("${_gt_provider}")
     endforeach()
     _genesis_title_list(_gt_libraries "${_gt_manifest}" libraries)

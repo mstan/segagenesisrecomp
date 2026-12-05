@@ -82,6 +82,11 @@ void app_config_online_diagnostics_hooks(void (*apply)(void), const char *(*stat
  * Uses the same settings, preloaded-mod catalog and Mods provider. */
 const struct RecompLauncherCModProvider *app_config_machine_mods(
     int widescreen, int interpolation, const char *settings_path);
+/* A companion can omit controls its runtime does not implement. The existing
+ * entry above and the Genesis video provider retain all original controls. */
+const struct RecompLauncherCModProvider *app_config_machine_mods_supported(
+    int widescreen, int interpolation, int audio_filters, int controller_states,
+    const char *settings_path);
 
 /* Built-in recomp-ui provider; available on launcher-enabled targets. */
 const struct RecompLauncherCModProvider *app_config_video_mods(
