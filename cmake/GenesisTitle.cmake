@@ -52,36 +52,59 @@ function(_genesis_title_require_engine_provider provider)
     if(NOT EXISTS "${provider}")
         message(FATAL_ERROR "Machine provider does not exist: ${provider}")
     endif()
-    find_package(Git REQUIRED)
     file(REAL_PATH "${provider}" provider)
-    get_filename_component(directory "${provider}" DIRECTORY)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${directory}" rev-parse --show-toplevel
-        OUTPUT_VARIABLE repository OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE result ERROR_QUIET)
-    if(NOT result EQUAL 0)
-        message(FATAL_ERROR "Machine providers must come from a tracked engine checkout: ${provider}")
-    endif()
-    file(REAL_PATH "${repository}" repository)
     file(REAL_PATH "${_gt_title}" title_root)
     file(REAL_PATH "${_gt_engine}" engine_root)
-    if(repository STREQUAL title_root)
-        message(FATAL_ERROR "A title cannot carry its own machine provider; move it to the engine: ${provider}")
+    get_filename_component(provider_dir "${provider}" DIRECTORY)
+    get_filename_component(provider_root "${provider_dir}" DIRECTORY)
+    # Companion providers live in their engine's cmake directory, and that
+    # engine contains the configured Genesis dependency. This rejects an
+    # arbitrary title submodule (for example the UI) as a machine provider.
+    if(provider_root STREQUAL title_root OR NOT EXISTS "${provider_root}/CMakeLists.txt")
+        message(FATAL_ERROR "Machine provider must belong to an engine: ${provider}")
     endif()
-    file(RELATIVE_PATH relative "${repository}" "${provider}")
-    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${repository}"
-        ls-files --error-unmatch -- "${relative}"
-        RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
-    if(NOT result EQUAL 0)
-        message(FATAL_ERROR "Machine provider is not tracked by its engine: ${provider}")
+    file(RELATIVE_PATH genesis_path "${provider_root}" "${engine_root}")
+    if(NOT provider_root STREQUAL engine_root AND
+       (IS_ABSOLUTE "${genesis_path}" OR genesis_path MATCHES "^\\.\\.(/|$)"))
+        message(FATAL_ERROR "Companion provider's engine must contain the configured Genesis dependency")
     endif()
-    if(NOT repository STREQUAL engine_root)
-        file(RELATIVE_PATH dependency "${title_root}" "${repository}")
-        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${title_root}"
-            ls-files --stage -- "${dependency}"
-            OUTPUT_VARIABLE entry OUTPUT_STRIP_TRAILING_WHITESPACE
+    # Source archives may build without Git metadata. Release packaging still
+    # requires and verifies the clean committed chain from recursive clones.
+    if(EXISTS "${title_root}/.git")
+        find_package(Git REQUIRED)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${provider_root}" rev-parse --show-toplevel
+            OUTPUT_VARIABLE repository OUTPUT_STRIP_TRAILING_WHITESPACE
             RESULT_VARIABLE result ERROR_QUIET)
-        if(NOT result EQUAL 0 OR NOT entry MATCHES "^160000 [0-9a-f]+ 0\t")
-            message(FATAL_ERROR "Machine provider must belong to the Genesis engine or a pinned engine submodule: ${provider}")
+        if(NOT result EQUAL 0)
+            message(FATAL_ERROR "Initialize the machine provider's engine checkout")
+        endif()
+        file(REAL_PATH "${repository}" repository)
+        if(NOT repository STREQUAL provider_root)
+            message(FATAL_ERROR "A title cannot own its machine provider")
+        endif()
+        file(RELATIVE_PATH relative "${provider_root}" "${provider}")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${provider_root}"
+            ls-files --error-unmatch -- "${relative}"
+            RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+        if(NOT result EQUAL 0)
+            message(FATAL_ERROR "Machine provider is not tracked by its engine: ${provider}")
+        endif()
+        if(NOT provider_root STREQUAL engine_root)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${provider_root}"
+                ls-files --stage -- "${genesis_path}"
+                OUTPUT_VARIABLE genesis_entry OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE result ERROR_QUIET)
+            if(NOT result EQUAL 0 OR NOT genesis_entry MATCHES "^160000 [0-9a-f]+ 0\t")
+                message(FATAL_ERROR "Companion engine must pin its Genesis dependency")
+            endif()
+            file(RELATIVE_PATH dependency "${title_root}" "${provider_root}")
+            execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${title_root}"
+                ls-files --stage -- "${dependency}"
+                OUTPUT_VARIABLE entry OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE result ERROR_QUIET)
+            if(NOT result EQUAL 0 OR NOT entry MATCHES "^160000 [0-9a-f]+ 0\t")
+                message(FATAL_ERROR "Companion provider must come from a pinned engine submodule")
+            endif()
         endif()
     endif()
 endfunction()

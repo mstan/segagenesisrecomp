@@ -143,8 +143,12 @@ source/generation path. A companion title declares an engine-owned CMake
 provider in the top-level `machine_providers` array, its UI dependency in `ui`
 (default `recomp-ui`), and a `machine` name on each program. Providers contain
 mechanism in the companion engine; title repositories declare data and hooks.
-The provider must be tracked by the Genesis engine or by a pinned engine
-submodule of the title. A provider owned by the title repository is rejected.
+Providers live in the engine's `cmake` directory. A companion engine must
+contain the configured Genesis checkout and be a pinned title submodule; an
+arbitrary title dependency or a title-owned provider is rejected. Recursive
+Git builds require a tracked provider. Source archives may configure without
+Git metadata, but release packaging requires clean Git checkouts and verifies
+every link from the title through the companion to Genesis on default history.
 The Genesis `state` block is rejected for companion machines, which own their
 build-bound state identity; this also keeps their input scan inside the engine.
 
@@ -195,3 +199,12 @@ tail. The build profile includes the store in development and leaves it out
 of release builds. Genesis keeps its existing query protocol and snapshots.
 
 `CMAKE_RUNTIME_OUTPUT_DIRECTORY` can select another output folder for incremental review builds while a prior application remains open.
+
+Companion providers emit a build-tree `machine-instructions` JSON manifest as
+`generated_CODE_MAP`: original input paths, sizes, SHA-256 identities and roles
+(cartridge/BIOS), plus emitted per-processor instruction maps. Map lines bind
+an original input name and byte offset to the exact instruction guard bytes;
+they are derived from generated catalogs, never whole image ranges. The shared
+packager scans every original input and keeps case/range evidence privately.
+Static instruction maps do not establish execution: decoded guard bytes may
+include dead mistranslations. Assets receive no instruction exemption.

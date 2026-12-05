@@ -73,6 +73,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     audio.c
     glue.c
     runtime_evidence.c
+    build_quality.c
     diagnostic_replay.c
     replay_writer.c
     console_capture.c
@@ -130,6 +131,7 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     load_hold.c
     overlay_draw.c
     runtime_evidence.c
+    build_quality.c
     diagnostic_replay.c
     replay_writer.c
     console_capture.c
@@ -269,6 +271,8 @@ function(_genesisrecomp_build_info target)
         "-DOUT=${_hdr}"
         "-DENGINE_DIR=${GENESIS_RUNNER_ENGINE_ROOT}"
         "-DGAME_DIR=${CMAKE_SOURCE_DIR}"
+        "-DUI_DIR=${RECOMP_UI_ROOT}"
+        "-DCOMPANION_DIR=${GENESIS_COMPANION_ROOT}"
         "-DGIT=${GIT_EXECUTABLE}"
         "-DGAME_VERSION=${_version}"
         -P "${GENESIS_RUNNER_ENGINE_ROOT}/cmake/GenesisBuildInfo.cmake")
