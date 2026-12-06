@@ -329,8 +329,46 @@ def convert(cue, output, overwrite=False):
             'first_lba': FIRST_LBA, 'leadout': tracks[-1].end, 'bytes': output.stat().st_size}
 
 
+def prepare_cached(cue, cache):
+    """Reuse the same content-bound conversion in builders and launchers."""
+    cue=Path(cue).resolve(strict=True);cache=Path(cache).resolve()
+    if cue.suffix.lower()=='.sgcd':return cue
+    if cue.suffix.lower()!='.cue':raise ValueError('Select an SGCD image or an original CUE/BIN set')
+    cache.mkdir(parents=True,exist_ok=True)
+    identity=inspect_cue(cue)
+    key=hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    output=cache/('owned-'+key+'.sgcd');manifest=output.with_suffix('.json')
+    if output.exists() or manifest.exists():
+        if not output.is_file() or not manifest.is_file():raise ValueError('Incomplete converted-disc cache')
+        saved=json.loads(manifest.read_text(encoding='utf-8'))
+        if saved.get('source_identity')!=identity or saved.get('sha256')!=file_sha256(output):
+            raise ValueError('Converted-disc cache identity changed')
+        return output
+    with tempfile.TemporaryDirectory(prefix='.convert-',dir=cache) as pending:
+        converted=Path(pending)/'image.sgcd'
+        convert(cue,converted)
+        if inspect_cue(cue)!=identity:raise ValueError('The original disc files changed during conversion')
+        value=dict(source_identity=identity,sha256=file_sha256(converted))
+        os.replace(converted,output)
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=cache,delete=False,suffix='.json') as stream:
+        temporary=Path(stream.name);json.dump(value,stream);stream.flush();os.fsync(stream.fileno())
+    try:os.replace(temporary,manifest)
+    finally:temporary.unlink(missing_ok=True)
+    return output
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0]=='prepare':
+        parser=argparse.ArgumentParser(description='Prepare a disc in the shared player library.')
+        parser.add_argument('command');parser.add_argument('cue',type=Path)
+        parser.add_argument('cache',type=Path);parser.add_argument('result',type=Path)
+        args=parser.parse_args(argv)
+        try:
+            output=prepare_cached(args.cue,args.cache)
+            args.result.write_text(str(output)+'\n',encoding='utf-8')
+        except (OSError,ValueError) as error:parser.exit(1,f'Sega CD disc: {error}\n')
+        return 0
     if argv and argv[0] == 'inspect-cue':
         parser = argparse.ArgumentParser(description='Inspect and hash a supported CUE and its referenced track files.')
         parser.add_argument('command')

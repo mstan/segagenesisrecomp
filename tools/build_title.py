@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 
 def run(args):
@@ -112,6 +113,8 @@ def main():
         run([git, 'clone', '--recursive', '--filter=blob:none', args.title, title])
     else:
         title = Path(args.title).resolve(strict=True)
+    manifest_path=title/'title.json'
+    manifest_data=json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
     if not args.prefix or not args.target:
         manifest = title / 'title.json'
         if not manifest.is_file():
@@ -158,6 +161,20 @@ def main():
         configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
     configure += ['-DGENESIS_BUILD_INPUT_' + name + '=' + str(path)
                   for name, path in named_inputs]
+    if manifest_data.get('input_preparer'):
+        preparer=(title/manifest_data['input_preparer']).resolve(strict=True)
+        request=build/'companion-input-request.json'
+        result=build/'companion-input-result.json'
+        request.write_text(json.dumps(dict(title=str(title),programs=args.target,
+            roms=[str(p) for p in roms],inputs={name:str(path) for name,path in named_inputs},
+            build_dir=str(build),cache_dir=str(cache),profile=args.profile,execution=args.execution,
+            jobs=args.jobs,cmake=cmake),indent=2)+'\n',encoding='utf-8')
+        run([sys.executable,preparer,'--request',request,'--result',result])
+        prepared=json.loads(result.read_text(encoding='utf-8'))
+        extra=prepared.get('cmake_args',[])
+        if not isinstance(extra,list) or not all(isinstance(v,str) for v in extra):
+            ap.error('The companion input preparer returned invalid CMake arguments')
+        configure+=extra
     configure += args.cmake_arg
     run(configure)
     run([cmake, '--build', build, '--target', *args.target, '--parallel', str(args.jobs)])
