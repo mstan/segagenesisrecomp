@@ -4,6 +4,7 @@
  * Z80, and our VDP, delivering V/H interrupts. Original implementation.
  */
 #include "genesis_machine.h"
+#include "../game_spec.h"   /* local change: console_region */
 #if GENESIS_HD_JOBS
 #include "genesis_raster_jobs.h"
 #endif
@@ -235,6 +236,38 @@ void machine_init(void)
 #endif
     /* Widescreen black-bar pillarbox colour (opaque black). */
     s_cram_argb[GVDP_WS_BAR_INDEX] = 0xFF000000u;
+}
+
+/* Local change: report the console region the cartridge header asks for.
+ * The bus powers up as an overseas NTSC console ($80). A Japan-only cartridge
+ * (header region "J", or new-style hex "1") checks the $A10001 version
+ * register and refuses to run there; Thunder Force IV (Japan) shows its region
+ * lock-out screen. Japan-only carts get a domestic NTSC console ($00). Any
+ * header that allows the US or Europe keeps the default, and PAL is not
+ * selected (the runner models NTSC timing only). Call after g_rom is loaded. */
+extern uint8_t g_rom[0x400000];
+void machine_apply_header_region(void)
+{
+    /* Local change: a region the port names (from the ROM file's region tag,
+     * see dragdrop/genesis_dragdrop.py) wins over the header's. */
+    if (g_game_spec.console_region == 'J') { g_machine.bus.version = 0x00; return; }
+    if (g_game_spec.console_region == 'U') { g_machine.bus.version = 0x80; return; }
+    char r[4];
+    for (int i = 0; i < 3; i++) r[i] = (char)g_rom[0x1F0 + i];
+    r[3] = 0;
+    int japan = 0, overseas = 0;
+    for (int i = 0; i < 3; i++) {
+        char c = r[i];
+        if (c == 'J') japan = 1;
+        else if (c == 'U' || c == 'E' || c == 'A' || c == 'B') overseas = 1;
+    }
+    /* New-style single hex digit: bit0 Japan, bit2 Americas, bit3 Europe. */
+    if (!japan && !overseas && ((r[0] >= '0' && r[0] <= '9') || (r[0] >= 'A' && r[0] <= 'F')) &&
+        (r[1] == ' ' || r[1] == 0)) {
+        int v = (r[0] <= '9') ? r[0] - '0' : r[0] - 'A' + 10;
+        japan = v & 1; overseas = (v & 0xC) != 0;
+    }
+    if (japan && !overseas) g_machine.bus.version = 0x00;
 }
 
 /* ---- Own-backend save states ----------------------------------------------
@@ -683,7 +716,11 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
         s_z80_line_target = Z80_PER_LINE;   /* halted or not, the line's time passed */
 
         /* Deliver interrupts to the 68K (and the Z80 at vblank). */
-        if (irq & GVDP_IRQ_VBLANK) {
+        /* Local change: the Z80's vblank INT does not depend on the 68K's
+         * V-int enable. Battletoads & Double Dragon keeps 68K V-int off
+         * (reg 1 = $44) and its Z80 driver runs entirely from RST $38; tied
+         * to the 68K's interrupt, it never ran and the game was silent. */
+        if (irq & GVDP_IRQ_Z80) {
             /* Assert the Z80 vblank IRQ and LEAVE it pending — the Z80 takes it
              * on a later step_z80 (when IFF1 is enabled) and superzazu clears
              * int_pending on accept. The old code de-asserted immediately with
@@ -710,6 +747,8 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
 #else
             m->z80.int_pending = 1;   /* level-triggered vblank IRQ assert */
 #endif
+        }
+        if (irq & GVDP_IRQ_VBLANK) {
             stage = gstage_enter_fine(GSTAGE_M68K);
             glue_own_interrupt(6, &m->vdp);
             gstage_leave_fine(stage);

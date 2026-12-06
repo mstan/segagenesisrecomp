@@ -720,6 +720,9 @@ static int create_game_fiber(uint32_t resume_pc)
 static MainCpuClock s_main_cpu_clock;
 static uint32_t s_main_cpu_stalls;
 static int s_irq_in_progress = 0; /* also excludes interleaved IRQs from acceleration */
+/* Local change: completed V-int/H-int handler runs; genesis_stop_until_interrupt
+ * waits on it. */
+static uint64_t s_irq_deliveries = 0;
 /* A7 at the start of the interrupt handler body being delivered (floor use). */
 static uint32_t s_irq_entry_sp = 0xFFFFFFFFu;
 static int     s_game_yielded_vblank = 0;
@@ -1033,6 +1036,7 @@ static void own_deliver_vint(GVDP *vdp)
     vdp->in_vblank = saved_vb;
     g_rte_pending_ptr = &s_rte_real; g_rte_pending = 0;
     s_in_vblank_service = 0;
+    s_irq_deliveries++;   /* Local change: wakes STOP */
     uint32_t return_pc=saved.PC;
     uint16_t return_sr=saved.SR;
     if(precise)native_interrupt_frame_read(g_ram,exception_sp,&return_sr,&return_pc);
@@ -1085,6 +1089,7 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     g_cpu = saved;
     recomp_interrupt_context_leave(saved_split_sp_popped);
     s_irq_in_progress = 0;
+    s_irq_deliveries++;   /* Local change: wakes STOP */
     s_game_yielded_vblank = 0;
 }
 
@@ -1185,6 +1190,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         g_rte_pending_ptr = &s_rte_real; g_rte_pending = 0;
         g_68k_stamp_rebase = saved_rebase;
         s_in_vblank_service = 0;
+        s_irq_deliveries++;   /* Local change: wakes STOP */
         for (int i = 0; i < 256; i++) g_ram[(byteoff + i) & 0xFFFFu] = save[i];
         g_cpu = saved;
         recomp_interrupt_context_leave(saved_split_sp_popped);
@@ -1401,6 +1407,27 @@ void glue_yield_for_interrupt_poll(void)
     s_watchdog_counter = 0;
     { char stack_marker; game_stack_note("irq-poll", &stack_marker); }
     yield_to_main(GLUE_YIELD_IRQPOLL);
+}
+
+/* Local change: STOP #imm (emitted by the recompiler, declared in
+ * genesis_runtime.h, not defined upstream). Load SR, then halt until an
+ * interrupt is taken: the game fiber yields scanline by scanline while the
+ * scheduler advances the machine and delivers V-int/H-int as the new mask
+ * permits. Execution resumes after STOP once one handler has completed, which
+ * is where the handler's RTE returns to on hardware. Inside an interrupt
+ * handler a STOP only loads SR (the scheduler cannot run there). With the mask
+ * at 7 it waits forever, as on a Genesis (no NMI source). */
+void genesis_stop_until_interrupt(uint16_t sr_imm)
+{
+    g_cpu.SR = sr_imm;
+    if (s_in_vblank_service || s_irq_in_progress || !s_main_fiber)
+        return;
+    const uint64_t start = s_irq_deliveries;
+    while (s_irq_deliveries == start) {
+        s_watchdog_counter = 0;
+        { char stack_marker; game_stack_note("stop", &stack_marker); }
+        yield_to_main(GLUE_YIELD_IRQPOLL);
+    }
 }
 
 /* Called from main loop: start the game frame. With interleave mode,
@@ -2933,7 +2960,30 @@ uint64_t glue_rb_exec_digest(uint64_t h)
     return h;
 }
 
+/* Local change: 1 when the game fiber's stack is at the fixed mapping, which
+ * makes execution states portable across runs of one build (main.c). */
+int glue_game_fiber_stack_fixed(void)
+{
+    return s_game_fiber && fiber_stack_is_fixed(s_game_fiber);
+}
+
 int glue_rb_fiber_stack_range(uintptr_t *lo, uintptr_t *top)
 {
     return s_game_fiber ? fiber_stack_range(s_game_fiber, lo, top) : -1;
+}
+
+/* Local change: debug helper for the GENESIS_VDP_DEBUG screenshot line. */
+void genesis_dbg_cpu(uint32_t *pc, uint32_t *sp, uint16_t *sr)
+{ *pc = g_cpu.PC; *sp = g_cpu.A[7]; *sr = g_cpu.SR; }
+void genesis_dbg_snd(void)
+{
+    extern unsigned g_snddbg_ym68, g_snddbg_ymz80, g_snddbg_psg;
+    int nz = 0; for (int i = 0; i < 0x2000; i++) nz += g_machine.bus.z80_ram[i] != 0;
+    extern uint32_t machine_z80_pc(void);
+    fprintf(stderr, " | z80pc=%04X", (unsigned)machine_z80_pc());
+    { extern unsigned g_snddbg_68kz; fprintf(stderr, " 68kz=%u", g_snddbg_68kz); }
+    { extern unsigned g_snddbg_psgval[256]; fprintf(stderr, " psgv:"); for (int i = 0; i < 256; i++) if (g_snddbg_psgval[i]) fprintf(stderr, " %02X:%u", i, g_snddbg_psgval[i]); }
+    fprintf(stderr, " | ym68=%u ymz80=%u z80psg=%u z80nz=%d rst_off=%d busreq=%d",
+            g_snddbg_ym68, g_snddbg_ymz80, g_snddbg_psg, nz,
+            g_machine.bus.z80_reset_off, g_machine.bus.z80_busreq);
 }

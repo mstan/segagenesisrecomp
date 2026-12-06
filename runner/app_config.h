@@ -41,6 +41,14 @@ typedef struct AppConfig {
     int rewind_interval;    /* guest frames between snapshots */
     int replay_diagnostics; /* default-on replayable player feedback */
     int online_diagnostics; /* opt-in console/netplay log for player reports */
+    /* Local change: in-game ESC menu (runner/pause_menu.c). integer_scale
+     * above is upstream's own field and serves the menu too. */
+    int audio_enabled;      /* 0 = mute game audio */
+    int menu_dim;           /* 0..100 % game dimming behind the menu */
+    int menu_opacity;       /* 0..100 % menu panel opacity */
+    int pause_in_menu;      /* 1 = hold the game while the menu is open (stub: always held) */
+    int edge_hud;           /* stub: anchor HUD to widescreen edges */
+    int cheats_enabled;     /* master switch for cheats/<game>.cht (runner/cheats.c) */
 } AppConfig;
 
 extern AppConfig g_app_config;

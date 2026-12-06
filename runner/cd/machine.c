@@ -255,7 +255,8 @@ static void host_advance(void *u,uint64_t clock)
         }
         if(!line&&m->line){++m->frames;m->height=(unsigned)gvdp_screen_height(&m->vdp);}
         unsigned irq=gvdp_begin_scanline(&m->vdp,(int)line);
-        if(irq&GVDP_IRQ_VBLANK){m->irq6=1;segacd_z80_irq(&m->z80);}
+        if(irq&GVDP_IRQ_VBLANK)m->irq6=1;
+        if(irq&GVDP_IRQ_Z80)segacd_z80_irq(&m->z80);   /* Local change: see GVDP_IRQ_Z80 */
         if(irq&GVDP_IRQ_HBLANK)m->irq4=1;
         ++m->line;
     }

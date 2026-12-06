@@ -191,8 +191,11 @@ static uint16_t vram_read_word(const GVDP *v, uint16_t addr)
     return (uint16_t)((v->vram[a] << 8) | v->vram[(uint16_t)(a + 1)]);
 }
 
+/* Local change: debug counters for GENESIS_VDP_DEBUG (main.c). */
+unsigned g_vdpdbg_cram_writes = 0, g_vdpdbg_cram_nzw = 0, g_vdpdbg_cmd[64];
 static void cram_write(GVDP *v, uint16_t addr, uint16_t value)
 {
+    g_vdpdbg_cram_writes++; if (value & 0x0EEE) g_vdpdbg_cram_nzw++;
     unsigned idx = (addr >> 1) & (GVDP_CRAM_ENTRIES - 1);
     uint16_t bgr9 = value & 0x0EEE;     /* 3 bits each B,G,R                   */
     v->cram[idx] = bgr9;
@@ -244,11 +247,34 @@ static void dma_run_68k_to_vdp(GVDP *v)
      * V-int handler's big vblank DMAs (sprite table, hscroll, queued art)
      * consume zero raster time and the main loop resumes tens of lines
      * earlier than hardware. */
+    /* The rate is per line, not per transfer: walk the raster from the
+     * current line, so a transfer started in active display speeds up when
+     * the beam enters vblank. Landstalker starts its $D80-word text box DMA
+     * from the line-160 H-int with the display on: at the active rate for the
+     * whole length that is ~192 lines, which ran into line ~90 of the next
+     * frame and held off the V-int that closes the window plane (garbage
+     * band at the top of the screen while text types). Walked, it ends
+     * around line 235 as on hardware. The 68K is frozen meanwhile, so the
+     * display-enable bit cannot change during the walk. */
     {
-        int blanked = v->in_vblank || !MODE2_DISPLAY_ON(v);
-        uint32_t slots = blanked ? (MODE4_H40(v) ? 205u : 166u)
-                                 : (MODE4_H40(v) ? 18u  : 16u);
-        uint32_t charge = (uint32_t)(((uint64_t)len * 488u) / slots);
+        enum { DMA_LINES_TOTAL = 262 };   /* NTSC frame, as the scheduler */
+        int active_h = gvdp_screen_height(v);
+        int display_on = MODE2_DISPLAY_ON(v) ? 1 : 0;
+        int line = (int)v->scanline;
+        int first = 1;
+        uint32_t left = len;
+        uint64_t charge64 = 0;
+        while (left) {
+            int blanked = !display_on || line >= active_h || (first && v->in_vblank);
+            uint32_t slots = blanked ? (MODE4_H40(v) ? 205u : 166u)
+                                     : (MODE4_H40(v) ? 18u  : 16u);
+            if (left <= slots) { charge64 += ((uint64_t)left * 488u) / slots; break; }
+            charge64 += 488u;
+            left -= slots;
+            first = 0;
+            if (++line >= DMA_LINES_TOTAL) line = 0;
+        }
+        uint32_t charge = (uint32_t)charge64;
         s_pending_68k_stall += charge;
 #ifdef GEN_DEV_TRACE
         /* [DMA-STALL] any single 68K->VDP transfer charging more than ~half a
@@ -369,6 +395,7 @@ void gvdp_write_control(GVDP *v, uint16_t value)
         v->address = (uint16_t)((v->address & 0x3FFF) | ((value & 0x0003) << 14));
         v->code = (uint8_t)((v->code & 0x03) | ((value >> 2) & 0x3C));
         v->control_pending = 0;
+        g_vdpdbg_cmd[v->code & 0x3F]++;
         evt_push(v, GVDP_EVT_CMD, v->code, v->address, value, REG_AUTOINC(v), 0, 0, 0);
         maybe_start_dma(v);
     }
@@ -490,6 +517,7 @@ unsigned gvdp_begin_scanline(GVDP *v, int line)
             v->in_vblank = 1;
             v->vint_pending = 1;
             if (MODE2_VINT_ON(v)) irq |= GVDP_IRQ_VBLANK;
+            irq |= GVDP_IRQ_Z80;
         }
     }
     if (line == 0) v->in_vblank = 0;

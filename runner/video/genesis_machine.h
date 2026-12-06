@@ -60,6 +60,8 @@ typedef struct GenesisScanlineProducer {
 } GenesisScanlineProducer;
 
 void machine_init(void);
+/* Local change: set the console region register from the cartridge header (after g_rom is loaded). */
+void machine_apply_header_region(void);
 void machine_set_pad(int port, uint16_t buttons);  /* GPAD_* bits (12)         */
 void machine_set_pad_type(int port, int six_button); /* 0 = 3-btn, 1 = 6-btn  */
 

@@ -1,0 +1,757 @@
+# Local changes to this Genesis Recomp snapshot
+
+## Branch `local-changes`: local work on current upstream (6 Dec 2026)
+
+This branch puts the local snapshot's work on top of upstream
+`mstan/segagenesisrecomp` master `be03bcf` (5 Dec 2026). The snapshot was
+built on the 28 Nov engine. Since then upstream has rewritten interrupt
+delivery, the interpreter fallback ("floor", now always on), the 68K/Z80
+handshakes and the build itself. Where both sides changed the same core code,
+this branch takes upstream's version.
+
+**Kept from the snapshot** (each marked "Local change" in the source):
+
+- in-game ESC menu (`runner/pause_menu.c`), cheats (`runner/cheats.c`), the
+  `[menu]` and audio `enabled` settings in `app_config`
+- the drag-and-drop recompiler (`dragdrop/`), switched to MinGW and Ninja
+- console region from the ROM file name (`GameSpec.console_region`,
+  `machine_apply_header_region`)
+- work RAM mirrors at `$E00000-$FFFFFF` (Alex Kidd in the Enchanted Castle)
+- `$A11100` open-bus bits (Double Dragon)
+- YM2612 reset with the Z80 reset line (Marble Madness's held chord)
+- the Z80's vblank interrupt regardless of the 68K's V-int enable
+  (Battletoads & Double Dragon)
+- the gamepad retry for pads refused at startup, now matched by joystick
+  instance id
+- cursor auto-hide in fullscreen; `GENESIS_VDP_DEBUG` screenshot details
+- portable save states: a fixed image base, now also for MinGW
+  (`-Wl,--disable-dynamicbase`)
+- `genesis_stop_until_interrupt` (the 68000 `STOP` instruction). Upstream's
+  recompiler emits calls to it and `genesis_runtime.h` declares it, but no
+  file defines it, so any port whose code uses `STOP` failed to link
+  (Gunstar Heroes, Thunder Force IV).
+
+**Not carried over yet**: the snapshot's core fixes in `runner/glue.c` and
+`runner/m68k_interp.c`: TRAP as an exception, nested interrupts on the game
+fiber, real exception frames and handler redirects, RTE inside fallback
+runs, stack resets and reloads, user mode, HV counter during interrupt
+service, `MOVEP` in the interpreter, Z80 poll yields, the `force_interp`
+spec flag (upstream has an interpreter-only build profile instead) and the
+related recompiler changes in `external/m68k-recomp-core`. They are listed in
+the sections below, which describe the snapshot, and in
+`dragdrop/engine-changes.patch` (against the 28 Nov engine), and need porting
+to upstream's new design one at a time.
+
+**Building**: Windows builds now require MinGW GCC/G++ and Ninja (upstream
+refuses Visual Studio), plus SDL2 2.28.5 for MinGW; see `dragdrop/README.md`.
+
+**Regression set** (13 generic ports, the scripted boot, screenshot colour
+counts against the snapshot):
+
+| Result | Games |
+|---|---|
+| Same as the snapshot | Sonic 1, Shinobi, Phelios, Target Earth, Gunstar Heroes |
+| Close (small differences) | Golden Axe, Rocket Knight Adventures |
+| Broken | Sonic 3 & Knuckles, Thunder Force II, III and IV (black screen), Marble Madness (black after the second screen), Landstalker (exits after the first screen) |
+
+Each broken game fails the same way on unmodified upstream, so the missing
+core fixes above are the cause, not this merge.
+
+The rest of this file describes the snapshot as it was before this branch.
+
+This folder is a downloaded snapshot of the framework, not a git checkout.
+Changes made locally in Nov 2026:
+
+## Identified engine revision
+
+The snapshot is the engine that `mstan/RocketKnightAdventuresRecomp` pinned on
+28 Nov 2026: `mstan/segagenesisrecomp` commit
+`e906e80953fd`. 478 of 479 files are byte-identical; the extra file is the
+local `backup.bat`.
+
+## Added: submodules (30 Nov 2026)
+
+The five empty `external\` submodules were filled from public GitHub source
+zips, at the commits that engine revision pins:
+
+| Path | Repository | Commit | Zip SHA-256 |
+|---|---|---|---|
+| `external/m68k-recomp-core` | mstan/m68k-recomp-core | `03ba2787da829369bbc2d958621b10330885c8f8` | `8a5286c688ed2ba3064f77704b8efce5f61dd85300711ff4ba348c14af3ce0be` |
+| `external/z80-recomp-core` | mstan/z80-recomp-core | `4dfc5fc29fd67d23714126348e678e45952e9462` | `f4dee6836477bb7793bab7120679e16bd7fa30bc3aaa385ea4c9fd1f7c0def12` |
+| `external/recomp-net` | RetroPortingToolKit/recomp-net | `2103d5eef111ce98846f017fb12d90f5cbe763e6` | `e8335433d774f6b6b8f35c8fd09e2a89a09eb87b519b0798aa8a97b0c8b8412f` |
+| `external/rbengine` | RetroPortingToolKit/rbengine | `b29bdde642bc087f21303b827fadba40496b502d` | `bf499931287d311f9be1e3ee42841db7125d0768830d82243364241c01e5f903` |
+| `external/shared-cores/recomp-presentation-core` | mstan/recomp-presentation-core | `eae407186c43f9a3796f459ad151e33eb128f77f` | `2ecf1a1e42069dc990e22e87ec11409bdba6ead828fefc4bd944fb803bd64899` |
+
+`m68k-recomp-core` was first taken from upstream `b82c38c`'s pin
+(`6f705f2`). That revision emits `glue_sr_written()`, which this snapshot's
+runner lacks, so it was replaced with the engine's own pin above. None of the
+submodules has nested submodules.
+
+## Added: drag-and-drop recompiler (`dragdrop\`)
+
+- `Recompile Genesis ROM.bat`: drop `.bin`/`.md`/`.gen`/`.smd` files on it.
+- `genesis_dragdrop.py`: writes a generic consumer project per ROM (header +
+  vector table → `game.toml`, `GameSpec`, CMake) under `.local\ports\`. It
+  builds with Visual Studio 2022, 16 jobs, and makes a `Play.bat` that saves
+  the game's console output to `b\Release\console.log`. A refine
+  pass then boots the port headless, feeds the runner's executed-code
+  evidence back through `discovery_files`, and rebuilds.
+  Console messages replace characters the console can't show, so a header
+  with unprintable bytes (Golden Axe's) doesn't stop the build.
+- `boot_test.py`: a headless scripted boot check.
+- `README.md`: usage, results, engine limits.
+
+`.gitignore` now also ignores `.local/`.
+
+## Modified: engine (TRAP, STOP, HV counter, interpreter fallback, interrupt registers, YM2612 timers, region, RTE, return addresses, nested V-blanks, DMA timing, SRAM mapping, stack resets, user mode, inline-parameter returns, YM2612 reset)
+
+The full diff is in `dragdrop\engine-changes.patch`. It covers fourteen files:
+
+- `runner/include/genesis_runtime.h`: declares `m68k_trap_exception`,
+  `genesis_rte_signal`, `genesis_skipped_return_slots`,
+  `genesis_rts_to_pushed_code`, `genesis_run_pushed_continuations`,
+  `genesis_sr_changed` and `genesis_sp_reload`.
+- `runner/glue.c`:
+  - models 68000 user mode: the inactive stack pointer is kept in
+    `g_cpu.USP`. A generated `RTE` to an SR without S swaps A7 and USP; in
+    the main program the user-mode code then runs on the interpreter floor
+    (`genesis_log_dispatch_miss`), since it can only leave through an
+    exception whose handler need not `RTE`. Interrupts taken in user mode use
+    the supervisor stack and set S (`irq_delivery_stack`, `irq_push_frame`).
+    The floor reads its expected return and entry level from the supervisor
+    stack. Sol-Deace runs its game task in user mode (`RTE` at `$00082A`,
+    `JSR`-ed from `$002E24`); its `TRAP #0` handler at `$000890` saves the
+    task, drops the frame and `RTS`-es back to `$002E2A`. Before, the
+    user-mode `TRAP` stopped the fallback run and the screen stayed black.
+  - `genesis_sp_reload`: when the main program loads A7 from somewhere other
+    than A7 itself (`LEA`/`MOVEA`) and the new value is at or above the stack
+    base the game fiber started with, the whole stack has been discarded.
+    The fiber restarts at the next instruction with A7 kept exactly (the
+    redirect path, without unwinding). Before, the native call frames of the
+    abandoned code stayed live under the new stack, and a later return
+    popped through them. Landstalker's quit to title (`JMP $4BE(PC)`, then
+    `LEA $0.W,SP`) reloaded the title logo from inside those frames; A7 then
+    jumped from `$FFFFD2` to `$000068` and the game hung on the logo.
+    If the restarted code returns while return addresses are still on the
+    guest stack, it continues at them, as after an interrupt redirect
+    (Landstalker's unrefined first build returns from `$0399CC` with
+    `$039942` pending on a fresh boot).
+    Restarting the fiber now also leaves the floor (`s_in_floor`,
+    `g_m68ki_rte_any_level`), which an abandoned floor run left set.
+  - implements `genesis_stop_until_interrupt` (before, it was declared but
+    never defined)
+  - adds `m68k_trap_exception` and an interrupt-delivery counter
+  - derives HV-counter reads inside atomically delivered interrupt handlers
+    from the handler's elapsed cycles
+  - leaves interrupt handlers like the 68000's `RTE` does (`irq_leave`):
+    restores SR, PC and the stack pointers, and keeps the handler's
+    D0–D7/A0–A6 changes, instead of restoring the whole register file. This
+    fixes Gunstar Heroes' title screen, whose H-int walks a scroll table
+    through A6.
+  - yields once when the 68000 releases the Z80 bus right after repeatedly
+    reading the same Z80 RAM address within a frame, so the Z80 runs. Thunder
+    Force II's sound-driver handshake hung at boot without it.
+  - treats a fallback run that ended in `RTE` at its entry frame like a
+    generated `RTE` (raises `g_rte_pending`), so an interrupt handler reached
+    through a missed dispatch is not skipped. This was Thunder Force II's
+    V-blank handler.
+  - adds `genesis_rte_signal`, called for every `RTE`. Inside an interrupt or
+    `TRAP` it raises `g_rte_pending` as before. In the main program it treats
+    the `RTE` as a return when the popped PC follows a `JSR`/`BSR`, and
+    otherwise as a jump to it. Thunder Force IV's boot uses both forms.
+  - delivers interrupts on the interrupted code's stack (A7), as the 68000
+    does, falling back to `intr_stack` when A7 is outside work RAM
+    (`irq_delivery_stack`). Sonic 3 & Knuckles keeps variables at the top of
+    RAM, where the fixed stack was; its V-blank handler corrupted them and
+    the game hung on the SEGA screen.
+  - compares the 24-bit address in the A7 clamps (`recomp_push_return`,
+    `glue_yield_for_vblank`). Sonic 3 & Knuckles' `LEA $FE00.W,A7` leaves
+    A7 = `$FFFFFE00`; the 32-bit compare moved its stack to `$FFFFFC`, where
+    it writes its lock-on signature, and the entry point returned.
+  - delivers interrupts with a real exception frame below the stack top
+    (status register and a sentinel return address). After the handler's
+    `RTE`, a rewritten return address or a switched stack pointer restarts
+    the main program there (`irq_redirect_check`, applied in
+    `glue_run_game_chunk` through `glue_restart_game_fiber` with the
+    handler's registers and stack). The restarted code continues at the
+    return addresses on the guest stack when it returns. Thunder Force III's
+    title and demo use this on Start; before, Start was ignored.
+  - an interpreter-fallback run started inside an exception handler ends at
+    an `RTE` even after a stack switch (`g_m68ki_rte_any_level` in
+    `m68k_interp.c/.h`).
+  - allows one nested interpreter-fallback run from interrupt context while
+    the main program is inside a fallback run, saving and restoring the
+    interpreter's run state around it. Before, the handler's missed code was
+    skipped (The Revenge of Shinobi's V-blank jump table at `$00C674`).
+  - accepts an interpreter-fallback run that returns at a different stack
+    level than it started, when the address it returns to follows a
+    `JSR`/`BSR`. Before, it was rolled back and skipped.
+    - If the entry stack top was local data (Landstalker's code after a
+      `TRAP #0` with an inline parameter), the run simply continues.
+    - If the entry stack top was a real return address that the run skipped
+      (Phelios), it also raises `g_rte_pending` once per skipped slot.
+
+    Landstalker's new-game screens no longer show garbage or hang, even
+    without refine.
+  - adds `genesis_skipped_return_slots`: for an RTS whose routine popped
+    bytes beyond its frame, the number of native callers to unwind is the
+    number of return addresses in that popped range (falling back to bytes ÷
+    4 if there are none). The fallback rule above counts the same way, but
+    only longwords that still hold what generated code pushed at that
+    address (`recomp_push_return` records each push in `s_native_slot`). A
+    saved register can hold an address that happens to follow a call: the
+    Japanese M.U.S.H.A. Aleste's decompressor saves `$00002400` in its
+    `MOVEM` frame, the fallback run for its `JMP (A3)` target `$00439C` pops
+    that frame, and counting it unwound one native caller too many. The
+    loader at `$000894` restarted forever, the stack grew 4 bytes each time,
+    and the screen stayed black after the SEGA logo. The US release saves
+    other values there and was not affected.
+    Landstalker's `$023080` text exit pops one return address plus 60 bytes of
+    its caller's saved registers; bytes ÷ 4 unwound 16 callers and ended the
+    game.
+  - adds `genesis_rts_to_pushed_code`, for an `RTS` reached while its
+    routine has pushed at least a longword more than it popped: it pops the
+    top longword and tail-jumps there, as the 68000's `RTS` does, if it is an
+    even ROM address that does not follow a `JSR`/`BSR`. Otherwise the `RTS`
+    stays a plain return. Golden Axe's menus push `$3CD8` with `PEA` and
+    leave through `RTS`; as plain returns, `$3CD8` never ran and each frame
+    leaked 4 bytes of stack. By stage 1 the stack was down at `$FFF8F0`
+    (from `$FFFD00`), the V-blank handler's `RTE` returned to garbage
+    (`$002000`), and stage 1 never started.
+  - runs V-blank handlers on the game fiber, in real raster time, whenever
+    the fiber is parked at an ordinary yield (`irq_fiber_can_take`). The
+    handler is queued and runs when the fiber resumes (`yield_to_main`, the
+    V-blank wait). Before, this was opt-in (`GENESIS_INTERLEAVE_IRQ`) and
+    only at a recognised V-blank wait. A V-blank nests when the running
+    handler has lowered its mask, as on a 68000: `s_irq_in_progress` is a
+    depth, and each delivery saves and restores the `RTE` flag pointer it
+    found. The handler sees the VDP's real vblank flag. A handler that
+    redirects the main program yields at once so the restart happens first.
+    H-blank handlers stay atomic. Gunstar Heroes' V-blank handler
+    decompresses a scene's art (about 22 million cycles) with its mask
+    lowered. Atomically, the main program was then frozen for about 300
+    frames of raster debt, and the intro's sky showed stale tiles at about
+    25 s.
+  - reads the Z80 mailbox (`$A01FFD`/`$A01FFF`) without yielding while the
+    68000 holds the Z80 bus, and counts it for the bus-release yield
+    instead. A yield with the bus held cannot let the Z80 clear it, and the
+    bus-request reads in between reset the fallback streak. Gunstar Heroes'
+    V-blank sound update, now on the fiber, hung there.
+- `runner/m68k_interp.h`: declares `g_m68ki_exit_rte`.
+- `runner/m68k_interp.c`:
+  - user mode: `RTE` to an SR without S and `TRAP` from user mode swap A7
+    and USP (`interp_set_sr`); `TRAP` pushes its frame on the supervisor
+    stack instead of stopping. A run's entry level is on the supervisor
+    stack, and its own return, `RTE` exit and call slots are only checked in
+    supervisor mode.
+  - `LEA`/`MOVEA` to A7 from an address not based on A7 call
+    `genesis_sp_reload`, as generated code does (Landstalker's `LEA $0.W,SP`
+    at `$0004BE` runs in the fallback).
+  - executes `MOVEP` (it was decoded and costed only). Fallback runs reaching
+    Landstalker's VDP transfer routine at `$000DEE` were skipped, so the
+    save-select screen never appeared.
+  - ends a fallback run at an `RTE` at its entry stack level, popping SR and
+    PC as generated code does, instead of running past it and halting.
+  - adds `TRAP` and `STOP` to the interpreter fallback
+  - ends a fallback run at the `RTS` that pops its entry stack slot, instead
+    of counting `JSR`/`BSR` against `RTS`. The counter ended Gunstar Heroes'
+    RAM routines early, so the runner skipped the intro's scene setup and
+    the attract sequence stayed black. An `RTS` that pops a return slot the
+    run pushed itself with `JSR`/`BSR` is internal, even at or above the
+    entry level: Landstalker's code at `$007140` (after a `TRAP #0`
+    parameter) pops two saved words and then calls `$10370`, whose slot lands
+    at the entry level. The run ended there and was rolled back.
+  - treats an exception frame the run pushed itself with `TRAP` like its own
+    `JSR` slots: the handler's `RTE` popping it is internal and does not end
+    the run. Phantasy Star IV's battle menu runs `$004974` (a `TRAP #2`
+    jump-table target) in the fallback; its `TRAP #0` handler's `RTE` ended the
+    run as `TRAP #2`'s own, and the game stopped with "returned without RTE".
+  - counts the fallback's runaway guard (50 million instructions) only since
+    the last frame. The Revenge of Shinobi has a missed story-screen routine
+    that waits on the pad for longer than 49 seconds of game time; it was cut
+    off and skipped, which stopped the game.
+- `external/m68k-recomp-core/profiles/genesis/code_generator.c`, in the
+  downloaded submodule:
+  - `TRAP` and `STOP` continue inline, and `STOP` no longer ends a code path.
+  - `LEA`/`MOVEA` to A7 from an address not based on A7 are followed by a
+    call to `genesis_sp_reload` with the next instruction's address.
+  - `RTE` calls `genesis_rte_signal` instead of always unwinding.
+  - after a `JSR`/`BSR` returns, a return slot the callee rewrote (for
+    example, a print routine returning past inline text) is followed as a
+    tail transfer. The check reads the slot with `glue_peek32`, so it does
+    not change scheduling.
+  - an RTS's skip count comes from `genesis_skipped_return_slots` instead of
+    popped bytes ÷ 4.
+  - a call wrapper that passes a skip-return on also adds the popped count of
+    its own function, which it had saved and restored around the call.
+    Before, that count was dropped. Landstalker's glyph decoder skips back
+    into its caller's row loop on blank rows; two in one character restarted
+    the loop with D7 = `$FFFF` and the dialogue box stayed empty.
+  - a read through `-(SP)` (`MOVE`/`MOVEA` source) counts as moving the
+    stack down, like a push.
+  - `PEA label(PC)` followed by `BRA`/`JMP` to a routine outside the
+    function, with the label inside it, is compiled as a call that returns
+    to the label (`pea_call_idiom`). Gunstar Heroes' sprite loop at `$001CB2`
+    calls this way; as a plain jump it left the loop and the stack 4 bytes
+    off, and starting a stage ended the game.
+  - `CLR`, `NEG`, `NEGX`, `NOT`, `TST`, `TAS`, `Scc`, `NBCD` and
+    `MOVE SR`/`CCR` with an `-(SP)` or `(SP)+` operand are counted as pushes
+    and pops. Marble Madness passes an argument with `CLR.L -(SP)` and
+    removes it with `ADDQ.L #4,SP`; only the removal was counted, so its
+    `RTS` unwound the main loop and the game's entry point returned.
+  - a computed `JMP` through a table (`hybrid_jmp_interpret`) carries the
+    function's stack count into the target, as other tail transfers do.
+    Marble Madness's dispatcher at `$0024B0` saves D7, jumps through a table
+    and restores D7 before `RTS`; the lost push made that restore look like
+    a skipped return, a resource table was never registered, and the game
+    aborted through its `TRAP #0` error hook.
+  - an `RTS` whose routine's stack count (`_sp_popped`, plus a count carried
+    in through a split tail call) shows a net push of a longword or more
+    calls `genesis_rts_to_pushed_code`. If that jumps, the rest of the net
+    push is carried to the jumped-to code like a split tail call. This is
+    Golden Axe's `PEA $3CD8.l` … `RTS` (see `runner/glue.c` above).
+  - every call epilogue (`JSR`/`BSR`, and a `PEA` + `BRA`/`JMP` call)
+    calls `genesis_run_pushed_continuations` when the callee returned with
+    A7 neither at nor one longword above its return slot. If every longword
+    between A7 and the slot is an even ROM code address that does not follow
+    a `JSR`/`BSR`, they are run in order (pop, then call), as the 68000's
+    chain of `RTS`es would. The usual return-slot handling follows. Each one
+    runs at once (`recomp_call_addr`); a deferred tail call kept only the
+    last of several and never ran in a caller that does not return:
+    M.U.S.H.A.'s `$004472` takes inline parameters and returns past them to
+    `$0009CA`, the call site at `$0009BE` leaves that to its caller, and the
+    main loop's `JSR` at `$0003AC` (a loop that never returns) re-ran the
+    loader at `$00097E` forever with interrupts off: black screen after the
+    SEGA logo.
+    Golden Axe's player routine at `$7028` stacks continuations with `PEA`
+    (`$7B1E`, `$7570`) on paths that meet at shared `RTS`es; only one was
+    run, `$7B1E` leaked 8 bytes per frame in the attract demo, and the stack
+    overwrote the RAM routine at `$FFF400` that its V-blank handler calls
+    (instruction-watchdog crash at frame 2811, or a black screen).
+  - `ANDI #imm,SR`, `EORI #imm,SR` and `MOVE <ea>,SR` are followed by a
+    call to `genesis_sr_changed` (in `runner/glue.c`). If a V-blank is
+    latched and the new mask allows it, it runs there, on the game fiber,
+    as a 68000 takes a pending interrupt at the next instruction. The
+    scheduler only checked the latch once per scanline. Golden Axe lowers
+    its mask during a scene load with a V-blank pending and streams tiles
+    to the VDP; the handler, taken mid-stream, left the VDP set to CRAM
+    after its palette DMA, the rest of the tiles went into the palette, and
+    the blanked screen showed entry 0 as solid yellow for about a second.
+    Some games' timing moves by about a frame (Thunder Force III's opening
+    accepts Start a frame or two later).
+- `external/m68k-recomp-core/profiles/genesis/return_capture.c`, in the
+  downloaded submodule: a routine that pops its return address counts as
+  capturing it only if no later path takes the slot back with a `-(SP)`
+  read. The Revenge of Shinobi's sound driver pops its return address at
+  `$078BFE` and on one path re-takes it at `$078C4A` (`MOVE.L -(SP),D0`)
+  and returns normally. The call at `$078B32` was compiled as "callee
+  captures return" (never continue after the call) and left a longword on
+  the stack inside the V-blank handler. The handler's register restore then
+  came back shifted by one register, so the intro's scene pointer in A6 was
+  lost and the opening scene restarted every frame.
+- `recompiler/src/rom_parser.c`: accepts the header signature as `SEGA` at
+  `$100` or `" SEGA"` at `$101`, as the console does. Phelios and Target
+  Earth use the second form and were refused before.
+- `runner/video/genesis_bus.h`, `runner/video/genesis_bus.c`:
+  - model the YM2612's Timer A, not just Timer B. Target Earth's Z80 sound
+    driver paces its music on Timer A and was silent without it.
+  - Timer B restarts only when its load bit goes from 0 to 1. Thunder Force
+    II and III rewrite `$27` on every Timer A tick, so their music stopped
+    after a few notes.
+  - battery SRAM that starts at or past the end of the loaded ROM is mapped
+    whether or not the game sets the `$A130F1` enable bit
+    (`gbus_set_rom_length`, called from `runner/main.c`). Before, SRAM was
+    mapped only after that bit was set. Landstalker (2 MB, SRAM
+    `$200001-$203FFF`) and Phantasy Star II never write `$A130F1`, so every
+    save write was dropped and no `.srm` was written: the church save
+    looked successful but the file screen showed "New Game" afterwards.
+    SRAM that overlaps ROM (the S3&K lock-on) still follows the bit.
+  - asserting the Z80 reset line (`$A11200` bit 8 going to 0) resets the
+    YM2612 as well, as on the console, where the same line drives the
+    chip's /IC pin: the timer state on the bus is cleared and a new
+    `AUDIO_PORT_FM_RESET` event (`runner/audio/event_queue.h`) is queued at
+    that cycle. `runner/audio/mixer.c` passes it to `ym2612_write` (and the
+    optional FM shadow), which reset the ymfm chip
+    (`runner/audio/ym2612_ymfm.cpp`, `runner/audio/fm_shadow.cpp`); the
+    queue's state loaders accept the new port. Marble Madness re-uploads
+    its Z80 driver when a scene ends, cutting its 32-frame music fade after
+    26 frames; without the chip reset the last chord kept sounding through
+    the menus and loading (about nine seconds) until the next song started.
+- `runner/video/genesis_machine.h`, `runner/video/genesis_machine.c`,
+  `runner/main.c`: `machine_apply_header_region` sets the version register to
+  a Japanese console when the cartridge header's region field lists only
+  Japan. Thunder Force IV refused to run on the overseas default.
+- `runner/game_spec.h`, `runner/video/genesis_machine.c`,
+  `dragdrop/genesis_dragdrop.py`: `GameSpec.console_region` ('J', 'U' or 0)
+  overrides the header region in `machine_apply_header_region`. The
+  drag-and-drop tool sets it from the ROM file name's region tag
+  (`console_region`: Japan only gives 'J'; USA, Europe, World and similar
+  with no Japan give 'U'; both or none give 0) and prints it as "Console:".
+  Atomic Robo-Kid (Japan) has "U" in its header; on an overseas console its
+  story routine adds two-byte Japanese text to an overseas tile base, so the
+  intro showed the burning city with no text. Alien Soldier (Japan) has the
+  new-style code "B" (Japan and Europe), read as Brazil, and showed its
+  lock-out screen. Both now see a Japanese console.
+- `runner/main.c`: save states for games without a resume point (no
+  `resume_main_loop_pc` / `save_resume_pc`, as in every generic port) are
+  the full rewind image (`genesis_rb_save`, including the game fiber's stack)
+  in a new `GROWNS3` container, tagged with a random per-run token. They load
+  only in the run that saved them; others, and older `GROWNS2` states, are
+  refused with a message. The old container restored CPU, RAM and chips but
+  not the recompiled code's call chain, so a load continued the current
+  native chain with the saved guest state (Landstalker: fallback runs at
+  bogus addresses such as `$017BD4`). Games with a resume point keep
+  `GROWNS2`.
+- Cross-session save states (a feature request): on Windows the token is the
+  executable fingerprint instead of a random value when every host address
+  in the image is the same in each run (`state_layout_portable` in
+  `runner/main.c`):
+  - `cmake/GenesisRecompRunner.cmake` links runner executables with
+    `/DYNAMICBASE:NO` (fixed image base) and compiles them with `/GS-` (no
+    per-process stack cookies in saved frames).
+  - `runner/fiber_compat.c`, `runner/fiber_compat.h`: the first fiber mapping
+    goes to a fixed address (`FIBER_FIXED_BASE`, `0x6E0000000000`) when free,
+    falling back to an OS-chosen one; `fiber_stack_is_fixed` reports it.
+  - `runner/glue.c`: `glue_game_fiber_stack_fixed`; the scheduler section
+    saves `g_rte_pending_ptr` as an offset into the fiber stack when it
+    points at a `TRAP`'s flag there (it was restored as the real or dummy
+    flag, so a state saved inside Phantasy Star IV's battle-menu `TRAP #2`
+    would have stopped the game at its `RTE`), and saves
+    `g_m68ki_rte_any_level`.
+  - A state from another build is still refused.
+- `runner/main.c`: in fullscreen the mouse cursor hides after 8 seconds
+  without mouse motion, button or wheel input (`cursor_autohide_update`,
+  fed each polled event and called once per frame). Mouse input or leaving
+  fullscreen shows it again. A feature request, not a fix.
+- `runner/video/genesis_vdp.c`: `gvdp_write_data` discards a data-port
+  write whose code is not VRAM, CRAM or VSRAM write (only the address
+  advances), as on hardware. Before, the `default` case wrote VRAM. Alien
+  Soldier writes `$8F02` to the data port after register writes (code 0),
+  which put stray pixels in tile 0 and a dot grid over its intro screens.
+- `runner/video/genesis_bus.c`: work RAM answers at `$E00000`-`$FFFFFF`,
+  mirrored every 64 KB (`gbus_read16`, `gbus_peek16`, `gbus_write16`,
+  `gbus_write8`), as on hardware. Alex Kidd in the Enchanted Castle DMAs its
+  title-screen maps from `$FE0000`; the reads returned `$FF`, so both planes
+  filled with `$FFFF` and the screen stayed orange.
+- `runner/video/genesis_vdp.c`: the 68K freeze for a 68K-to-VDP DMA is
+  charged line by line from the current raster line, at the active-display
+  rate (18 words per line in H40) while the beam is in the active area with
+  the display on, and at the blanking rate (205) once it enters vblank.
+  Before, the rate in force when the DMA started applied to the whole
+  transfer. Landstalker's line-160 H-int opens the window plane for the
+  text box and DMAs the $D80-word text box with the display on: charged
+  at the active rate throughout (about 192 lines), the freeze ran into line
+  90 of the next frame and held off the V-blank that closes the window, so
+  a band of window tiles showed at the top of the screen while text typed.
+  Now it ends around line 235, as on hardware.
+- `runner/rb_state.c`: the bus and machine size checks for the rewind state
+  image, which grew by the 16 bytes of Timer A state.
+
+Sonic 1 and Target Earth produced sample-identical audio with these changes up
+to the V-blank-on-fiber one. That change shifts interrupt timing against the
+raster, so audio and later boot-test screens now shift by a few frames in
+most games (same scenes, same music). Phelios differs very slightly: its refine run now handles the
+skip-return above instead of skipping the routine. The boot tests show the
+same screens; Landstalker refines to more functions (2,364, was 2,253) because
+fallback runs that were declined now complete. (The return-slot check adds a
+few lines after every call, so generated C is no longer byte-identical to the
+original generator's output.) The changes let these games build and run:
+- **Gunstar Heroes:** `STOP`, RAM routines in its attract sequence, and
+  register state kept by its title screen's H-int handler; nested V-blanks
+  during its intro's scene loads.
+- **Landstalker:** `TRAP`, and an HV-counter wait inside an interrupt
+  handler; then `MOVEP` in the fallback, fallback exits at another stack
+  level, and skip-return counting for its save menu, opening and dialogue.
+  Then DMA timing that follows the raster, for the garbage band at the top
+  of the screen while dialogue text types.
+  Then save RAM mapped without the `$A130F1` bit, for its church saves,
+  and a restart when it discards its stack, for its quit to title.
+- **M.U.S.H.A.:** continuations run at once, for its loader's
+  inline-parameter return (black screen after the SEGA logo before). The
+  Japanese release (Musha Aleste) also needs the native-slot check when
+  counting skipped returns.
+- **Marble Madness:** the YM2612 reset with the Z80, for the chord left
+  sounding between scenes.
+- **Sol-Deace:** user mode, for its game task (black screen before).
+- **Earthworm Jim, Earthworm Jim 2:** built before the DMA, save RAM and
+  stack-reset changes, they stopped early in boot; with them they reach the
+  SEGA logo and beyond (the stack-reset restart fires early in both boots).
+- **Phelios, Target Earth:** the `" SEGA"` header signature; Target Earth's
+  sound also needs Timer A.
+- **Thunder Force II:** the Z80 bus-release yield and the fallback `RTE`,
+  then Timer B for its music.
+- **Thunder Force III:** Timer B for its music.
+- **Thunder Force IV:** region, main-program `RTE`, and rewritten return
+  addresses.
+- **Golden Axe:** an `RTS` that jumps to an address its routine pushed, for
+  its menus; without it the stack leaked and stage 1 never started. Then
+  stacked `PEA` continuations run in order after a call, for its attract
+  demo, which otherwise leaked the stack into a RAM routine and crashed.
+  And a pending V-blank taken as soon as the mask drops, for the yellow
+  screen between its attract scenes.
+
+`dragdrop\genesis_dragdrop.py` also keeps an initial SSP of `$00000000`
+(Thunder Force III and IV), whose first push wraps to the top of work RAM,
+instead of replacing it with a default stack. It writes `initial_ssp` as
+the top of work RAM, which turns off the runner's clamp of A7 to
+`initial_ssp`. Thunder Force II runs its game on a stack above its initial
+SSP and hung at Start and after attract demos while the clamp applied.
+Its scripted runs (refine, and `boot_test.py`) set
+`SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=0`, so a connected gamepad can't steer
+them.
+
+The fallback-guard change fixes a stop in The Revenge of Shinobi. It was
+verified by replaying the player's recorded session: the routine now
+completes, and the session runs to its end.
+
+Remaining limits:
+- User-mode code runs only on the interpreter; a `TRAP` from generated code
+  in user mode still stops, and `MOVE`/`ANDI`/`EORI` to SR do not switch
+  stacks.
+- `STOP` inside an interrupt handler only loads SR.
+- Outside atomic interrupt service the HV counter is the engine's original
+  approximation.
+
+## Added: in-game ESC menu (5 Dec 2026)
+
+Modelled on the Super Dodge Ball recomp 1.0.0's Escape menu (the recomp-ui
+runtime menu: Display, Graphics, Audio, System, plus Assist Tools / Cheats).
+That build ships no source, so the item list was taken from its executable.
+
+- `runner/pause_menu.c/.h` (new, added to `cmake/GenesisRecompRunner.cmake`):
+  item list, navigation and a software-drawn 640x448 panel (bitmap font of
+  `overlay_draw.c`), so it needs neither ImGui nor recomp-ui.
+- `runner/main.c`: in builds without `RECOMP_LAUNCHER` (the drag-and-drop
+  ports) ESC now opens the menu instead of quitting; Quit game is in the
+  menu (press twice). During netplay ESC still quits, since a held menu would
+  stall the peers. `RECOMP_LAUNCHER` builds keep recomp-ui's own menu.
+  Keyboard: arrows, Enter/Space, Esc/Backspace. Pad (while open): D-pad, A, B.
+  The host side is `pause_menu_host_*` and `pause_menu_modal`.
+- `runner/app_config.c/.h`: new settings.ini keys `[video] integer_scale`,
+  `[audio] enabled`, `[menu] dim / opacity / pause_in_menu / edge_hud`.
+  Settings are saved whenever the menu closes.
+- Working: Fullscreen, Window scale, View mode (Native / 16:9 fixed; Adaptive
+  only for custom-renderer games), Game dimming, Menu opacity, Integer
+  scaling, Linear filter, Resolution scale (next launch), Audio on/off,
+  Volume, Resume, State slot, Save/Load state, Save states... (F7 browser),
+  Rewind... (F8), Reset game (cold reset, press twice), Quit game.
+- Stubs (value kept, nothing acts on it; marked "(STUB)" in the menu):
+  Edge HUD, Color correction, Pause in menu (the game is always held),
+  Return to launcher. (Cheats were stubs at first; see "Cheats from a text
+  file" below.)
+
+
+## Fixed: TRAP handlers that return with RTS (5 Dec 2026)
+
+- `runner/glue.c` (`m68k_trap_exception`): a TRAP handler that drops the
+  saved SR (`ADDQ.L #2,A7`) and ends with RTS now returns to the TRAP's
+  return address, keeping the SR the handler set, as a 68000 does. Before,
+  any handler without RTE aborted with "returned without RTE". Aero Blasters
+  (Japan) uses TRAP #2 (`$07EE0C`: `ANDI #$F8FF,SR; ADDQ.L #2,A7 ... RTS`)
+  as a subroutine call and aborted at boot. Handlers that leave the stack in
+  any other shape still abort.
+
+## Added: Controls section in the ESC menu (5 Dec 2026)
+
+- `runner/pause_menu.c/.h`, `runner/main.c`: a CONTROLS section edits
+  `g_input_map` live for Player 1 or 2: input device (none / keyboard /
+  controller / both), pad type (3/6-button), stick deadzone, one row per
+  Genesis button (Up..Mode) showing "key / pad" bindings, and Reset controls
+  (that player's defaults, press twice). Enter/A on a button row waits for
+  the next key, controller button, or stick/trigger push; Del clears both
+  bindings, Esc cancels. Binding an input takes it off that player's other
+  buttons. Saved to settings.ini `[input.pN]` when the menu closes.
+  Device, pad type and reset are disabled during netplay.
+- PgUp/PgDn jump between menu sections.
+
+## Added: cheats from a text file (5 Dec 2026)
+
+- `runner/cheats.c/.h` (new, in `cmake/GenesisRecompRunner.cmake`): cheats
+  are read at run time from `cheats\<name>.cht` next to the executable,
+  nothing is compiled in. Lookup order: ROM file stem, game name from the
+  header (e.g. `AERO BLASTERS.cht`), `game.cht`. With no file, a commented
+  template named after the game is written there on first launch.
+- Format: RetroArch `.cht` (`cheats = N`, `cheatN_desc`, `cheatN_code`,
+  `cheatN_enable`), so libretro-database Genesis files work unchanged. Codes:
+  `AAAAAA:VV` / `AAAAAA:VVVV` (RAM `$E00000+`: written every frame; ROM
+  `<$400000`: data patch), `AAAAAAVVVV` (Action Replay), `XXXX-XXXX` (Game
+  Genie, decoded as Genesis Plus GX's libretro.c does). Several codes per
+  entry, joined by `+ , ;` or spaces. A ROM patch cannot change recompiled
+  instructions, only data the game reads.
+- ESC menu, Assist tools / cheats: Enable cheats (master switch, settings.ini
+  `[menu] cheats`, default on), Reload cheats, then one `<name>  ON/OFF` row
+  per entry; unusable entries show BAD CODE. The switches are written back
+  to the entries' `cheatN_enable` lines when the menu closes.
+- `runner/main.c`: `genesis_cheats_frame()` runs before every game tick;
+  cheats are off (and ROM patches undone) during netplay. Feedback replays
+  recorded with cheats on do not include them.
+
+
+## Added: custom cheat file and LOCK codes (5 Dec 2026)
+
+- `runner/cheats.c/.h`: two files are read from `cheats\`: the database
+  file `<name>.cht` (as before; a libretro-database file dropped in) and a
+  local custom file `<name>.custom.cht` in the same format, listed after it.
+  The custom file is the one created as a commented template when missing;
+  the database file is no longer created. Each entry's ON/OFF is written
+  back to the file it came from.
+- New code form `AAAAAA:LOCK`: keeps a RAM byte counter at the value it has.
+  When it drops by exactly one (a lost life) the previous value is written
+  back; any other change (new game, extra life, title-screen resets) stands,
+  so a lives counter stays at whatever the game started with.
+- Aero Blasters (Japan): `.local\ports\Aero-Blasters-Japan\b\Release\cheats\
+  AERO BLASTERS.custom.cht` has "P1 ships never run out" (`FFC016:LOCK`) and
+  "P2 ships never run out" (`FFC216:LOCK`), shipped OFF. The counters were
+  found from RAM dumps of scripted runs and the routine at `$02596A`, which
+  points A6 at `$FFC016` for P1 and `$FFC216` for P2. They count the ship in
+  play (3 at the start, HUD shows 2); the HUD has one digit, so values above
+  10 show a blank tile.
+- `runner/cheats.c`: at startup the log shows where the Genesis work RAM is
+  in the process (`[cheats] work RAM $FF0000-$FFFFFF is at ...`, also as
+  `"GenesisPort.exe"+offset`), for finding new cheats with a memory scanner.
+  Aero Blasters' `b\Release\cheats\README.md` explains the cheat files,
+  code types, and how to turn a Cheat Engine hit into a `$FFxxxx` address.
+
+## Fixed: Ristar froze after START on the title screen (5 Dec 2026)
+
+Three engine gaps, all hit by Ristar (USA, Europe):
+
+- **Stack reload to the same value.** Ristar's main loop does
+  `MOVEA.L #$FFFE00,A7` at `$0004EC` on every pass, at its starting stack.
+  `genesis_sp_reload` (the Landstalker fix) took that as "the game discarded
+  its stack" and restarted the game fiber at `$0004F2` every frame, running
+  the loop through the floor interpreter. The generator now emits
+  `genesis_sp_reload_from(next_pc, old_A7)` (`profiles/genesis/code_generator.c`,
+  MOVEA and LEA to A7), and the interpreter does the same
+  (`runner/m68k_interp.c`); `runner/glue.c` ignores a reload to the value A7
+  already had. Landstalker's `LEA $0.W,SP` from deep inside a call chain
+  still restarts.
+- **Returning into a main loop.** On START, Ristar's V-int handler sends the
+  main program to its V-blank wait (`$006C74`) on the same stack. When that
+  wait returns, the runner continues at the return address on the stack,
+  `$000508`, inside the boot function's endless main loop. That was an
+  interior label: the floor interpreter cannot run a loop that never returns,
+  declined it, and the game halted ("resume/dispatch returned
+  unexpectedly"). The generator now finds loop heads that reload A7 from an
+  absolute source (the "reset the stack and run the main loop" idiom) and
+  adds the head and every JSR/BSR return site after it in the same function
+  as entries (`$0004EC`, `$000500`, `$000508`, `$00050E` here). They are always
+  aliases of their host (`s_forced_alias`, applied in `build_entry_owners`
+  even with `function_aliases` off), so the function stays whole and each
+  entry is a `goto` into it.
+- **Preempted background jobs.** Ristar decompresses graphics while waiting
+  for V-blank: `$004C24` queues a job, the wait routine jumps into it, and
+  while `$E5BC` is negative the V-int handler saves the interrupted PC and
+  registers from its frame (`$0042EA`) and sends the main program back to the
+  wait loop; the next wait resumes the job with `JMP (A3)`. The runner pushes
+  a sentinel PC (`$FFFFFF`) because native code has none, so the job jumped
+  to `$FFFFFF`, never finished, and the title stayed up with garbled tiles.
+  Generated code now calls `glue_check_vblank_at(next_pc)` at every
+  fall-through boundary and in-function branch (the interpreter passes its
+  PC too). The frame still holds the sentinel. When a handler redirects
+  the main program, the real PC it interrupted is kept, and a jump to the
+  sentinel resumes there (`recomp_dispatch_ram_stub`). Pushing the real PC
+  in the frame was tried first and broke Aero Blasters: its task scheduler
+  reads frame words and compares them with `$FFFF`.
+- Checked: Ristar boots, the title draws cleanly, and START reaches the first
+  stage, with 101 preemptions handled in the test run. Aero Blasters, Alex Kidd
+  in the Enchanted Castle and Columns III produce screenshots identical to
+  their previous builds at 12 points over 2,400 frames of the same input
+  script.
+
+## Fixed: seven ports that did not boot, showed nothing or played silently (5 Dec 2026)
+
+The ports under `.local/ports/_NO_BOOT`, `_NO_VISUALS`, `_NO_SOUND` and
+`_MISSING_BG`. The new exes are installed in each port's `b/Release`. The
+previous exe is kept beside each one as `GenesisPort.before-fix.exe`
+(Ristar's as `GenesisPort.before-engine-update.exe`).
+
+- **Double Dragon (USA, Europe) (Unl): black screen.** It requests the Z80
+  bus and then loops `TST.B $A11100` / `BEQ` until the byte is non-zero.
+  Only bit 8 of `$A11100` is driven; the other bits are the 68000's open
+  bus (the prefetched `BEQ` opcode), so on hardware the loop ends at once.
+  The bus returned zeros there. `runner/video/genesis_bus.c` now fills the
+  unused bits with `$66` (read and peek).
+- **Alien Storm (World): black screen.** Its V-int calls a DMA routine it
+  copies to work RAM (`JSR $C900.W`), which starts `JSR $1F0E` (stop the Z80),
+  writes the DMA registers and ends `JMP $1F04`.
+  `recomp_resolve_ram_trampoline` (`runner/glue.c`) followed any leading JSR
+  as a trampoline and ran `$1F0E` instead, so no palette, sprite or scroll
+  DMA ever happened. A JSR is now followed only when an RTS comes right after
+  it.
+- **Interpreter handler runs** (`m68k_interp_run_handler`,
+  `runner/m68k_interp.c`, used when the whole game is interpreted). It halted
+  as soon as a handler called code in work RAM (Darius II's `JSR $80(A5)`,
+  Alien Storm's `JSR $C900.W`), and it ended a handler at a JSR/RTS depth of 0,
+  which a handler that switches stacks breaks. Delivery has pushed a real
+  exception frame since the RTE change, so the run now executes the handler's
+  RTE like generated code does and ends at the first RTE not paired with a
+  TRAP taken inside it. Its runaway guard counts per game frame.
+- **Darius II (Japan), DJ Boy (Japan) and DJ Boy (USA): black screen.** The
+  main program is `BRA *`, and the whole game runs in the interrupt handlers.
+  Darius II's V-int is a task scheduler: it saves A7, loads a task's stack and
+  RTSes into the task, and the task switches back the same way. DJ Boy's
+  handlers resume tasks by rewriting the exception frame. Recompiled code
+  keeps its own native call stack and cannot follow either. Both run correctly
+  on the interpreter, so `GameSpec` has a new field, `force_interp`
+  (`runner/game_spec.h`). It does what `GENESIS_FORCE_INTERP=1` does, and the
+  variable still overrides it (`=0` turns it off). The three ports'
+  `game/game_spec.c` set it. `dragdrop/genesis_dragdrop.py` does not write
+  this field: add it by hand when regenerating these ports.
+- **Battletoads & Double Dragon (USA): no sound.** The game keeps the 68K's
+  V-int off (VDP reg 1 = `$44`), and its Z80 driver idles in `JR $` and does
+  all its work from `RST $38`. The engine asserted the Z80's vblank interrupt
+  only together with the 68K's V-int, so the driver never ran. The VDP now
+  reports a separate `GVDP_IRQ_Z80` at every vblank (`runner/video/genesis_vdp.c`
+  and `.h`), and `runner/video/genesis_machine.c` and `runner/cd/machine.c`
+  assert the Z80 interrupt from it. Music starts at the title logo; the
+  Tradewest/Rare intro before it is silent, because the game sends no sound
+  command until then.
+- **Altered Beast (USA, Europe): missing background.** No new change was
+  needed. A build with the current engine draws the graveyard and temple
+  background where the old exe showed a flat blue screen.
+- **Debug aid:** with `GENESIS_VDP_DEBUG=1`, each input-script screenshot also
+  prints the VDP registers, the non-zero CRAM and VRAM counts, the CRAM
+  writes and VDP commands so far, the 68K PC/SP/SR, the number of interrupts
+  delivered, and sound counters: the Z80 PC, 68K writes to Z80 RAM, PSG
+  values, and YM2612 writes from the 68K and the Z80 (`runner/main.c`,
+  `runner/glue.c`, `runner/video/genesis_vdp.c`,
+  `runner/video/genesis_bus.c`).
+- Checked: with the same input script, all seven ports reach gameplay and
+  produce audio. Aero Blasters, Alex Kidd in the Enchanted Castle, Columns III
+  and Ristar produce screenshots identical to their previous builds at 12
+  points.
+
+## Fixed: a gamepad refused at startup stayed dead all session (5 Dec 2026)
+
+- Symptom in `.local\ports\_CONTROLS_NOT_WORKING\Columns-III-USA`: every
+  `b\Release\console.log` begins with
+  `[gamepad] SDL_GameControllerOpen(0): Couldn't setup USB mode` and has no
+  `[gamepad] P1: ...` line, so the Switch Pro Controller never became an input
+  source and only the keyboard worked.
+- Cause: SDL 2.28.5's HIDAPI Switch driver has to write the HID feature report
+  that switches the pad from Bluetooth to USB protocol before
+  `SDL_GameControllerOpen()` can return a controller. That write fails when the
+  pad has just woken up, and `runner/gamepad.c` gave up on the device for the
+  whole session - no retry, no generic-joystick fallback. The same pad opens
+  normally in a later run on the same machine, so the failure is transient.
+- `runner/gamepad.c`: `open_pad_index()` now records the joystick index when
+  `SDL_GameControllerOpen()` fails and prints one hint line ("keyboard input
+  (arrows, Z/X/C, Return) still works. Retrying shortly."). New
+  `gamepad_retry_open()` (declared in `runner/gamepad.h`) re-tries those
+  indexes from the main loop, rate-limited to one pass per 500 ms and capped at
+  12 passes; it drops an index when the device is unplugged or when its GUID
+  already belongs to an assigned pad, so a reshuffled device list is safe.
+  `s_pad_guid[]` is stored on open for that check. `gamepad_init_players()` and
+  `gamepad_shutdown()` clear the retry state.
+- `runner/main.c`: `gamepad_retry_open()` is called once per main-loop
+  iteration, right after the SDL event drain, so a pad that wakes up mid-game
+  becomes usable without restarting the port.
+- Checked: the three hunks appended to `dragdrop\engine-changes.patch` apply
+  cleanly; the runner rebuilds (MSBuild, Release) and the headless per-button
+  test still shows every button at the joypad mirror byte `$E0E00C` (up 01,
+  down 02, left 04, right 08, B 10, C 20, A 40, START 80) with
+  `[gamepad] P1: Nintendo Switch Pro Controller`. The retry path itself cannot
+  be exercised here because the pad opens on the first try in this harness.
+- `.local\` is git-ignored, so the regenerated Columns III executable is not
+  published; the engine fix is the deliverable.

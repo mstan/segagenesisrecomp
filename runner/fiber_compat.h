@@ -146,6 +146,10 @@ int fiber_snapshot_load(fiber_t fiber, const void *src, size_t len);
  * the thread fiber / NULL. Used by rollback diagnostics (stack scans). */
 int fiber_stack_range(fiber_t fiber, uintptr_t *lo, uintptr_t *top);
 
+/* Local change: 1 when the fiber's mapping is at the build-independent fixed
+ * address (the same in every run), 0 otherwise. */
+int fiber_stack_is_fixed(fiber_t fiber);
+
 #ifdef __cplusplus
 }
 #endif

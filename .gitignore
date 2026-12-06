@@ -69,3 +69,6 @@ LICENSING.md
 
 # Local configure transcript for the offline synth parity harness.
 tools/synth_replay/config.log
+
+# Drag-and-drop ports, ROM copies, generated C and test output (private).
+.local/

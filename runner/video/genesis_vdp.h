@@ -334,7 +334,9 @@ const char *gvdp_plane_implementation(void);
 /* Called by the scheduler at the start of each scanline; advances the H-int
  * counter and sets/clears V-int pending at the vblank boundary. Returns a mask
  * of interrupts that should fire this line. */
-enum { GVDP_IRQ_HBLANK = 1, GVDP_IRQ_VBLANK = 2 };
+/* Local change: GVDP_IRQ_Z80 is the Z80's vblank INT, raised at every vblank
+ * whatever reg 1's V-int enable says (that bit gates the 68K's level 6 only). */
+enum { GVDP_IRQ_HBLANK = 1, GVDP_IRQ_VBLANK = 2, GVDP_IRQ_Z80 = 4 };
 unsigned gvdp_begin_scanline(GVDP *v, int line);
 
 #endif /* GENESIS_VDP_H */

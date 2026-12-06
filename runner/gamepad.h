@@ -47,6 +47,11 @@ unsigned gamepad_order_for_instance(const char *guid, uint32_t instance);
 void gamepad_shutdown(void);
 void gamepad_handle_event(const SDL_Event *ev);
 
+/* Local change: re-try joysticks that SDL_GameControllerOpen refused at
+ * startup (Switch Pro Controller: "Couldn't setup USB mode"). Safe to call
+ * every main-loop iteration; it rate-limits itself. */
+void gamepad_retry_open(void);
+
 /* GPAD_* (genesis_bus.h) bit mask of currently-held buttons for player 0..5,
  * resolved via that player's bindings in g_input_map. Returns 0 when no
  * controller is assigned to that player. */

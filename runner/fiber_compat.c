@@ -78,6 +78,7 @@ typedef struct fiber_impl {
     size_t         header_size;   /* bytes before the guard page */
     size_t         page;
     size_t         guard_size;    /* bytes of no-access guard below stack_lo */
+    int            fixed;         /* mapped at FIBER_FIXED_BASE (see os_map) */
     uintptr_t      stack_lo;
     uintptr_t      stack_top;
 } fiber_impl;
@@ -159,15 +160,36 @@ static void fiber_require_no_shadow_stack(void)
 
 /* ---- mapping ------------------------------------------------------------- */
 
-static unsigned char *os_map(size_t size, size_t guard_off, size_t guard_size)
+/* Local change: the first fiber mapping is placed at one fixed address when
+ * it is free, so a snapshot's host addresses into the stack are the same in
+ * every run of a build (with a fixed image base, saved states then load across
+ * sessions; see main.c). Later mappings, and a taken address, fall back to
+ * an OS-chosen one. */
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__))
+#  define FIBER_FIXED_BASE ((uintptr_t)0x00006E0000000000ull)
+#endif
+static int s_fixed_base_used;
+
+static unsigned char *os_map(size_t size, size_t guard_off, size_t guard_size, int *fixed)
 {
+    *fixed = 0;
 #if defined(_WIN32)
-    unsigned char *m = (unsigned char *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT,
-                                                     PAGE_READWRITE);
+    unsigned char *m = NULL;
+#  ifdef FIBER_FIXED_BASE
+    if (!s_fixed_base_used) {
+        m = (unsigned char *)VirtualAlloc((void *)FIBER_FIXED_BASE, size,
+                                          MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (m && (uintptr_t)m != FIBER_FIXED_BASE) { VirtualFree(m, 0, MEM_RELEASE); m = NULL; }
+        if (m) { *fixed = 1; s_fixed_base_used = 1; }
+    }
+#  endif
+    if (!m)
+        m = (unsigned char *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!m) return NULL;
     DWORD old = 0;
     if (!VirtualProtect(m + guard_off, guard_size, PAGE_NOACCESS, &old)) {
         VirtualFree(m, 0, MEM_RELEASE);
+        if (*fixed) { *fixed = 0; s_fixed_base_used = 0; }
         return NULL;
     }
     return m;
@@ -297,12 +319,13 @@ fiber_t fiber_create(size_t commit, size_t reserve, fiber_entry_fn entry, void *
     f->guard_size  = guard;
     f->header_size = header;
     f->map_size    = header + guard + stack_size;
-    f->map         = os_map(f->map_size, header, guard);
+    f->map         = os_map(f->map_size, header, guard, &f->fixed);
     if (!f->map) { free(f); return NULL; }
     f->stack_lo  = (uintptr_t)(f->map + header + guard);
     f->stack_top = (uintptr_t)(f->map + f->map_size);
     if (fiber_init_coro(f) != 0) {
         os_unmap(f->map, f->map_size);
+        if (f->fixed) s_fixed_base_used = 0;
         free(f);
         return NULL;
     }
@@ -344,6 +367,7 @@ void fiber_destroy(fiber_t fiber)
     if (!f) return;
     mco_uninit(f->co);
     os_unmap(f->map, f->map_size);
+    if (f->fixed) s_fixed_base_used = 0;
     f->magic = 0;
     free(f);
 }
@@ -444,6 +468,12 @@ int fiber_snapshot_load(fiber_t fiber, const void *src, size_t len)
     f->co->state   = MCO_SUSPENDED;
     f->co->prev_co = NULL;
     return 0;
+}
+
+int fiber_stack_is_fixed(fiber_t fiber)
+{
+    fiber_impl *f = (fiber_impl *)fiber;
+    return f && f->magic == FIBER_IMPL_MAGIC && !f->is_thread && f->fixed;
 }
 
 int fiber_stack_range(fiber_t fiber, uintptr_t *lo, uintptr_t *top)

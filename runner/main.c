@@ -49,6 +49,8 @@
 #include "local_states.h"
 #include "load_hold.h"
 #include "gamepad.h"
+#include "pause_menu.h"   /* Local change: in-game ESC menu */
+#include "cheats.h"       /* Local change: cheats/<game>.cht */
 #include "diagnostic_replay.h"
 #include "console_capture.h"
 #include "online_diagnostics.h"
@@ -639,6 +641,35 @@ static int display_logical_width(void)
      * Keep screenshots/hashes at 256 pixels; presentation fills the same
      * logical screen as H40. Expanded game-owned canvases retain their width. */
     return s_screen_width == 256 ? 320 : s_screen_width;
+}
+
+/* Local change: in fullscreen, hide the mouse cursor after 8 seconds without
+ * mouse activity; moving the mouse, a button or the wheel shows it again, as
+ * does leaving fullscreen. The runner itself uses no mouse input. Call with
+ * each polled event, and once per frame with ev == NULL. */
+#define CURSOR_AUTOHIDE_MS 8000u
+static void cursor_autohide_update(SDL_Window *window, const SDL_Event *ev)
+{
+    static Uint32 s_last_activity = 0;
+    static int s_hidden = 0;
+    Uint32 now = SDL_GetTicks();
+    if (!s_last_activity) s_last_activity = now;
+    if (ev) {
+        if (ev->type == SDL_MOUSEMOTION || ev->type == SDL_MOUSEBUTTONDOWN ||
+            ev->type == SDL_MOUSEBUTTONUP || ev->type == SDL_MOUSEWHEEL) {
+            s_last_activity = now;
+            if (s_hidden) { SDL_ShowCursor(SDL_ENABLE); s_hidden = 0; }
+        }
+        return;
+    }
+    int fullscreen = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!fullscreen) {
+        if (s_hidden) { SDL_ShowCursor(SDL_ENABLE); s_hidden = 0; }
+        s_last_activity = now;   /* entering fullscreen starts a fresh timeout */
+    } else if (!s_hidden && (Uint32)(now - s_last_activity) >= CURSOR_AUTOHIDE_MS) {
+        SDL_ShowCursor(SDL_DISABLE);
+        s_hidden = 1;
+    }
 }
 
 static void update_render_logical_size(SDL_Renderer *renderer)
@@ -1419,6 +1450,124 @@ static const char OWN_SAVE_MAGIC[8] = "GROWNS4\0";
 #include "host_state.h"
 #include "genesis_stage.h"
 
+/* Local change: same-session exact states for games without a resume point.
+ * The GROWNS2 container restores CPU, RAM and chips but not where the
+ * recompiled code is in its native call chain; a game that maps no resume PC
+ * (every generic drag-and-drop port) then continues the CURRENT native chain
+ * with the saved guest state, and returns land in the wrong places. For those
+ * games a state is the full rewind image instead (genesis_rb_save: machine
+ * plus the game fiber's stack). That image holds host addresses, so it is
+ * valid only in the process that wrote it: a random per-run token is stored
+ * with it, and a state from another run is refused instead of misloaded. */
+static const char OWN_SAVE_MAGIC_EXEC[8] = "GROWNS3\0";
+
+static int state_needs_exec_image(void)
+{
+    if (g_game_spec.resume_main_loop_pc) return 0;
+    if (g_game_spec.save_resume_pc && g_game_layout.game_mode_addr) return 0;
+    return 1;
+}
+
+/* Local change: execution states load across runs when every host address
+ * they hold is the same in each run of this build: the executable at its
+ * fixed image base (linked without ASLR, see cmake/GenesisRecompRunner.cmake,
+ * which also turns off MSVC's per-process stack cookies) and the game fiber's
+ * stack at its fixed mapping (fiber_compat.c). The token is then the build's
+ * executable fingerprint, so a state from another build is still refused;
+ * otherwise it stays a random per-run value. */
+int glue_game_fiber_stack_fixed(void);
+static int state_layout_portable(void)
+{
+#if defined(_WIN32)
+    const unsigned char *m = (const unsigned char *)GetModuleHandleW(NULL);
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)m;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(m + dos->e_lfanew);
+    if (nt->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE)
+        return 0;
+    if ((uintptr_t)m != (uintptr_t)nt->OptionalHeader.ImageBase) return 0;
+    return glue_game_fiber_stack_fixed();
+#else
+    return 0;
+#endif
+}
+
+static uint64_t state_session_token(void)
+{
+    if (state_layout_portable())
+        return 0x504F525400000000ull | genesis_build_exe_fingerprint();
+    static uint64_t token;
+    if (!token) {
+        uint64_t t = SDL_GetPerformanceCounter();
+        t ^= (uint64_t)time(NULL) << 32;
+        t ^= (uint64_t)(uintptr_t)&token;
+        t ^= (uint64_t)SDL_GetTicks64() * 0x9E3779B97F4A7C15ull;
+        token = t ? t : 1;
+    }
+    return token;
+}
+
+static int save_exec_image(const char *resolved)
+{
+    size_t cap = genesis_rb_bound();
+    uint8_t *img = (uint8_t *)malloc(cap);
+    size_t len = img ? genesis_rb_save(img, cap) : 0;
+    if (!len) {
+        free(img);
+        fprintf(stderr, "[SAVE] could not capture the game state for %s\n", resolved);
+        return 0;
+    }
+    FILE *sf = fopen(resolved, "wb");
+    if (!sf) {
+        free(img);
+        fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
+        return 0;
+    }
+    uint64_t token = state_session_token(), n = (uint64_t)len;
+    int ok = fwrite(OWN_SAVE_MAGIC_EXEC, 1, sizeof(OWN_SAVE_MAGIC_EXEC), sf) == sizeof(OWN_SAVE_MAGIC_EXEC);
+    ok = ok && fwrite(&token, 1, sizeof token, sf) == sizeof token;
+    ok = ok && fwrite(&n, 1, sizeof n, sf) == sizeof n;
+    ok = ok && fwrite(img, 1, len, sf) == len;
+    ok = ok && !ferror(sf);
+    fclose(sf);
+    free(img);
+    if (ok)
+        fprintf(stderr, "[SAVE] saved %s\n", resolved);
+    else
+        fprintf(stderr, "[SAVE] failed while writing %s\n", resolved);
+    return ok;
+}
+
+/* Returns 1 loaded, 0 refused or failed (current state untouched). */
+static int load_exec_image(FILE *sf, const char *resolved)
+{
+    uint64_t token = 0, n = 0;
+    if (fread(&token, 1, sizeof token, sf) != sizeof token ||
+        fread(&n, 1, sizeof n, sf) != sizeof n || n == 0 || n > (64u << 20)) {
+        /* (The image's size depends on the game fiber's stack depth when it was
+         * saved, so it is not checked against today's genesis_rb_bound().) */
+        fprintf(stderr, "[LOAD] %s is damaged or truncated\n", resolved);
+        return 0;
+    }
+    if (token != state_session_token()) {
+        fprintf(stderr, "[LOAD] %s was saved by a different build of this port, or in an "
+                "earlier session of a build that can only load states saved since it was "
+                "started (they restore where the recompiled code was). The game's own saves "
+                "are not affected.\n", resolved);
+        return 0;
+    }
+    uint8_t *img = (uint8_t *)malloc((size_t)n);
+    if (!img || fread(img, 1, (size_t)n, sf) != (size_t)n || fgetc(sf) != EOF) {
+        free(img);
+        fprintf(stderr, "[LOAD] %s is damaged or truncated\n", resolved);
+        return 0;
+    }
+    int ok = genesis_rb_load(img, (size_t)n);
+    free(img);
+    if (!ok)
+        fprintf(stderr, "[LOAD] could not restore %s\n", resolved);
+    return ok;
+}
+
 int runner_save_state_file(const char *path)
 {
     const char *reason=g_game_spec.state_unavailable_reason?g_game_spec.state_unavailable_reason():NULL;
@@ -1433,6 +1582,8 @@ int runner_save_state_file(const char *path)
         }
         return ok;
     }
+    if (state_needs_exec_image())
+        return save_exec_image(resolved);
     FILE *sf = fopen(resolved, "wb");
     if (!sf) {
         fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
@@ -1482,6 +1633,26 @@ int runner_load_state_file(const char *path)
     }
 
     char magic[8];
+    if (state_needs_exec_image()) {
+        /* Local change: see OWN_SAVE_MAGIC_EXEC. */
+        int ok = 0;
+        if (fread(magic, 1, sizeof(magic), sf) == sizeof(magic) &&
+            memcmp(magic, OWN_SAVE_MAGIC_EXEC, sizeof(magic)) == 0)
+            ok = load_exec_image(sf, resolved);
+        else
+            fprintf(stderr, "[LOAD] %s is an older save state without the recompiled "
+                    "code's position; this port cannot load it safely\n", resolved);
+        fclose(sf);
+        if (ok) {
+            fprintf(stderr, "[LOAD] loaded %s\n", resolved);
+            audio_event_queue_reset();
+            genesis_local_states_clear();
+            if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
+            audio_discard_playback();
+            genesis_replay_file_loaded(resolved);
+        }
+        return ok;
+    }
     if (fread(magic, 1, sizeof(magic), sf) != sizeof(magic) ||
         memcmp(magic, OWN_SAVE_MAGIC, sizeof(magic)) != 0) {
         fprintf(stderr, "[LOAD] %s is not an own-backend save (old format?)\n", resolved);
@@ -1843,6 +2014,24 @@ int runner_write_screenshot_file(const char *path)
     int ok = png_write_argb(resolved, s_framebuf,
                             s_screen_width, s_screen_height,
                             MAX_SCREEN_WIDTH) == 0;
+    /* Local change: GENESIS_VDP_DEBUG=1 adds the VDP registers, how much of
+     * CRAM/VRAM is non-zero to each script screenshot. */
+    if (getenv("GENESIS_VDP_DEBUG")) {
+        int cram_nz = 0, vram_nz = 0;
+        for (int i = 0; i < GVDP_CRAM_ENTRIES; i++) cram_nz += g_machine.vdp.cram[i] != 0;
+        for (int i = 0; i < 0x10000; i++) vram_nz += g_machine.vdp.vram[i] != 0;
+        fprintf(stderr, "[VDPDBG] regs");
+        for (int i = 0; i < 24; i++) fprintf(stderr, " %02X", g_machine.vdp.reg[i]);
+        extern unsigned g_vdpdbg_cram_writes, g_vdpdbg_cram_nzw, g_vdpdbg_cmd[64];
+        fprintf(stderr, " | cram_nz=%d vram_nz=%d cram_writes=%u nz=%u cmds", cram_nz, vram_nz,
+                g_vdpdbg_cram_writes, g_vdpdbg_cram_nzw);
+        for (int i = 0; i < 64; i++)
+            if (g_vdpdbg_cmd[i]) fprintf(stderr, " %02X:%u", i, g_vdpdbg_cmd[i]);
+        { extern void genesis_dbg_cpu(uint32_t*,uint32_t*,uint16_t*); uint32_t dpc, dsp; uint16_t dsr;
+          genesis_dbg_cpu(&dpc,&dsp,&dsr); fprintf(stderr, " | PC=%06X SP=%06X SR=%04X", dpc, dsp, dsr); }
+        { extern void genesis_dbg_snd(void); genesis_dbg_snd(); }
+        fprintf(stderr, "\n");
+    }
     if (ok)
         fprintf(stderr, "[SCREENSHOT] wrote %s\n", resolved);
     else
@@ -2601,6 +2790,420 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
         }
     }
     audio_set_playback_enabled(!turbo && !cmd_server_is_paused());
+}
+
+/* ---- Local change: in-game ESC menu (runner/pause_menu.c) ----------------
+ * The host side of the menu: settings get/set, actions and the modal loop.
+ * Built in every configuration; RECOMP_LAUNCHER builds keep recomp-ui's own
+ * runtime menu on ESC and do not reach this. */
+static SDL_Window   *s_pm_window;
+static SDL_Renderer *s_pm_renderer;
+static SDL_Texture  *s_pm_texture;
+static const char   *s_pm_rom_path;
+static int s_pm_slot = 1;
+static int s_pm_color_correction;   /* stub: value only */
+static const int s_pm_res_scales[] = {1, 2, 4, 8, 16, 32, 64};
+static int s_pm_player;   /* Controls section: player being edited (0/1) */
+
+/* Short, font-safe names for controller inputs (A-Z, digits, few symbols). */
+static const char *pm_pad_button_name(int b)
+{
+    static const char *const n[] = {"A", "B", "X", "Y", "BACK", "GUIDE", "START",
+        "L3", "R3", "LB", "RB", "DPAD UP", "DPAD DOWN", "DPAD LEFT", "DPAD RIGHT",
+        "MISC", "PADDLE1", "PADDLE2", "PADDLE3", "PADDLE4", "TOUCHPAD"};
+    return (b >= 0 && b < (int)(sizeof n / sizeof n[0])) ? n[b] : "PAD?";
+}
+
+static void pm_pad_bind_name(const GamepadBind *g, char *out, size_t cap)
+{
+    static const char *const ax[] = {"LS X", "LS Y", "RS X", "RS Y", "LT", "RT"};
+    if (g->kind == GP_BIND_BUTTON) snprintf(out, cap, "%s", pm_pad_button_name(g->code));
+    else if (g->kind == GP_BIND_AXIS && g->code >= 0 && g->code < 6) {
+        if (g->code >= 4) snprintf(out, cap, "%s", ax[g->code]);
+        else snprintf(out, cap, "%s%c", ax[g->code], g->axis_dir < 0 ? '-' : '+');
+    } else snprintf(out, cap, "-");
+}
+
+void pause_menu_host_bind_label(PauseMenuId id, char *out, int cap)
+{
+    int b = (int)id - PM_BIND_FIRST;
+    if (b < 0 || b >= GB_COUNT) { snprintf(out, (size_t)cap, "?"); return; }
+    const PlayerInput *pi = &g_input_map.p[s_pm_player];
+    char key[32], pad[24];
+    const char *kn = pi->key[b] ? SDL_GetScancodeName((SDL_Scancode)pi->key[b]) : "";
+    snprintf(key, sizeof key, "%s", (kn && kn[0]) ? kn : "-");
+    pm_pad_bind_name(&pi->pad[b], pad, sizeof pad);
+    snprintf(out, (size_t)cap, "%s / %s", key, pad);
+}
+
+/* Bind a key (scancode) or a pad input to button b of the edited player. The
+ * same input is taken off that player's other buttons so one press never
+ * drives two Genesis buttons. */
+static void pm_bind_key(int b, int scancode)
+{
+    PlayerInput *pi = &g_input_map.p[s_pm_player];
+    for (int i = 0; i < GB_COUNT; ++i) if (pi->key[i] == scancode) pi->key[i] = 0;
+    pi->key[b] = scancode;
+}
+
+static void pm_bind_pad(int b, GamepadBind g)
+{
+    PlayerInput *pi = &g_input_map.p[s_pm_player];
+    for (int i = 0; i < GB_COUNT; ++i)
+        if (pi->pad[i].kind == g.kind && pi->pad[i].code == g.code &&
+            pi->pad[i].axis_dir == g.axis_dir)
+            memset(&pi->pad[i], 0, sizeof pi->pad[i]);
+    pi->pad[b] = g;
+}
+
+static int pm_netplay(void)
+{
+#if GENESIS_HAS_RECOMP_NET
+    return genesis_netplay_active();
+#else
+    return 0;
+#endif
+}
+
+static int pm_states_ok(void)
+{
+    if (pm_netplay() || !g_game_spec.state_size) return 0;
+    return !g_game_spec.state_unavailable_reason || !g_game_spec.state_unavailable_reason();
+}
+
+static void pm_apply_audio(void)
+{
+    audio_set_master_volume(g_app_config.audio_enabled ? g_app_config.volume : 0);
+}
+
+static void pm_apply_window_size(void)
+{
+    if (!s_pm_window || (SDL_GetWindowFlags(s_pm_window) & SDL_WINDOW_FULLSCREEN)) return;
+    int sc = g_app_config.window_scale < 1 ? 1 : g_app_config.window_scale > 8 ? 8 : g_app_config.window_scale;
+    int w = 320 * sc, h = 224 * sc;
+    if (game_video_viewport_enabled(g_game_spec.video)) w = (h * 16 + 4) / 9;
+    else if (ws_armed()) { w = ws_canvas_w() * sc; h = w * WS_ASPECT_H / WS_ASPECT_W; }
+    SDL_SetWindowSize(s_pm_window, w, h);
+}
+
+/* Cheat rows: one id per entry of the cheat files (runner/cheats.c). */
+static int pm_cheat_index(PauseMenuId id)
+{
+    int i = (int)id - PM_CHEAT_FIRST;
+    return (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST && i < genesis_cheats_count()) ? i : -1;
+}
+
+int pause_menu_host_available(PauseMenuId id)
+{
+    if (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST) {
+        int i = pm_cheat_index(id);
+        return i >= 0 && genesis_cheats_valid(i) && !pm_netplay();
+    }
+    switch (id) {
+    case PM_VIEW_MODE: case PM_RESOLUTION_SCALE: return !pm_netplay();
+    case PM_SAVE_STATE: case PM_LOAD_STATE: case PM_STATES_MENU: case PM_STATE_SLOT:
+        return pm_states_ok();
+    case PM_REWIND: return !pm_netplay() && g_app_config.rewind_enabled;
+    case PM_RESET:  return !pm_netplay() && s_cold_len != 0;
+    case PM_CHEATS_ENABLED: case PM_CHEAT_RELOAD: return !pm_netplay();
+    case PM_CTRL_DEVICE: case PM_CTRL_PAD_TYPE: case PM_CTRL_RESET:
+        return !pm_netplay();   /* pad type is session config online */
+    default: return 1;
+    }
+}
+
+int pause_menu_host_get(PauseMenuId id)
+{
+    if (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST) {
+        int i = pm_cheat_index(id);
+        return i >= 0 && genesis_cheats_enabled(i);
+    }
+    switch (id) {
+    case PM_FULLSCREEN: {
+        Uint32 f = s_pm_window ? SDL_GetWindowFlags(s_pm_window) : 0;
+        if ((f & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP) return 1;
+        return (f & SDL_WINDOW_FULLSCREEN) ? 2 : 0;
+    }
+    case PM_WINDOW_SCALE:   return g_app_config.window_scale;
+    case PM_VIEW_MODE:
+        if (game_video_has_viewport(g_game_spec.video)) {
+            if (!game_video_viewport_enabled(g_game_spec.video)) return 0;
+            return g_app_config.custom_aspect == 0 ? 2 : 1;
+        }
+        return s_ws_user_on ? 1 : 0;
+    case PM_EDGE_HUD:       return g_app_config.edge_hud;
+    case PM_MENU_DIM:       return g_app_config.menu_dim;
+    case PM_MENU_OPACITY:   return g_app_config.menu_opacity;
+    case PM_INTEGER_SCALE:  return g_app_config.integer_scale;
+    case PM_LINEAR_FILTER:  return g_app_config.linear_filter;
+    case PM_RESOLUTION_SCALE:
+        for (int n = 0; n < 7; ++n) if (s_pm_res_scales[n] == g_app_config.internal_scale) return n;
+        return 0;
+    case PM_COLOR_CORRECTION: return s_pm_color_correction;
+    case PM_AUDIO_ENABLED:  return g_app_config.audio_enabled;
+    case PM_VOLUME:         return g_app_config.volume;
+    case PM_STATE_SLOT:     return s_pm_slot;
+    case PM_PAUSE_IN_MENU:  return g_app_config.pause_in_menu;
+    case PM_CHEATS_ENABLED: return g_app_config.cheats_enabled;
+    case PM_CTRL_PLAYER:    return s_pm_player;
+    case PM_CTRL_DEVICE:    return g_input_map.p[s_pm_player].device;
+    case PM_CTRL_PAD_TYPE:  return g_input_map.p[s_pm_player].pad_type == PAD_6BUTTON;
+    case PM_CTRL_DEADZONE:  return g_input_map.p[s_pm_player].deadzone_pct;
+    default:                return 0;
+    }
+}
+
+int pause_menu_host_set(PauseMenuId id, int v)
+{
+    if (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST) {
+        int i = pm_cheat_index(id);
+        if (i < 0 || !genesis_cheats_valid(i) || pm_netplay()) return 0;
+        genesis_cheats_set_enabled(i, v != 0);   /* applied from the next frame */
+        return 1;
+    }
+    switch (id) {
+    case PM_FULLSCREEN:
+        if (v < 0 || v > 2 || !s_pm_window) return 0;
+        if (v) g_app_config.fullscreen = v;   /* F11 toggles back to this mode */
+        SDL_SetWindowFullscreen(s_pm_window, v == 2 ? SDL_WINDOW_FULLSCREEN
+                                           : v == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        if (!v) { g_app_config.fullscreen = 0; pm_apply_window_size(); }
+        update_render_logical_size(s_pm_renderer);
+        return 1;
+    case PM_WINDOW_SCALE:
+        if (v < 1 || v > 8) return 0;
+        g_app_config.window_scale = v; pm_apply_window_size(); return 1;
+    case PM_VIEW_MODE:
+        if (pm_netplay() || v < 0 || v > 2) return 0;
+        if (game_video_has_viewport(g_game_spec.video)) {
+            g_app_config.custom_widescreen = v != 0;
+            if (v) g_app_config.custom_aspect = v == 2 ? 0 : 1;   /* adaptive : 16:9 */
+            app_config_apply_video(g_game_spec.video);
+            s_ws_user_on = 0;
+        } else {
+            if (v == 2) return 0;   /* legacy VDP widescreen has no adaptive mode */
+            s_ws_user_on = v;
+            g_app_config.widescreen = v;
+        }
+        update_render_logical_size(s_pm_renderer);
+        pm_apply_window_size();
+        return 1;
+    case PM_EDGE_HUD:      g_app_config.edge_hud = v != 0; return 1;          /* stub */
+    case PM_MENU_DIM:      g_app_config.menu_dim = v; return 1;
+    case PM_MENU_OPACITY:  g_app_config.menu_opacity = v; return 1;
+    case PM_INTEGER_SCALE:
+        g_app_config.integer_scale = v != 0;
+        if (s_pm_renderer) SDL_RenderSetIntegerScale(s_pm_renderer, v ? SDL_TRUE : SDL_FALSE);
+        return 1;
+    case PM_LINEAR_FILTER: {
+        SDL_ScaleMode mode = v ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
+        g_app_config.linear_filter = v != 0;
+        if (s_pm_texture && SDL_SetTextureScaleMode(s_pm_texture, mode) == 0)
+            s_frame_texture_filtered = mode != SDL_ScaleModeNearest;
+        return 1;
+    }
+    case PM_RESOLUTION_SCALE:
+        if (pm_netplay() || v < 0 || v > 6) return 0;
+        g_app_config.internal_scale = s_pm_res_scales[v]; return 1;   /* next launch */
+    case PM_COLOR_CORRECTION: s_pm_color_correction = v != 0; return 1;   /* stub */
+    case PM_AUDIO_ENABLED: g_app_config.audio_enabled = v != 0; pm_apply_audio(); return 1;
+    case PM_VOLUME:        g_app_config.volume = v; pm_apply_audio(); return 1;
+    case PM_STATE_SLOT:    if (v < 1 || v > 9) return 0; s_pm_slot = v; return 1;
+    case PM_PAUSE_IN_MENU: g_app_config.pause_in_menu = v != 0; return 1;    /* stub */
+    case PM_CHEATS_ENABLED: g_app_config.cheats_enabled = v != 0; return 1;
+    case PM_CTRL_PLAYER:   if (v < 0 || v > 1) return 0; s_pm_player = v; return 1;
+    case PM_CTRL_DEVICE:
+        if (pm_netplay() || v < INPUT_DEV_NONE || v > INPUT_DEV_BOTH) return 0;
+        g_input_map.p[s_pm_player].device = v; return 1;
+    case PM_CTRL_PAD_TYPE:
+        if (pm_netplay()) return 0;
+        g_input_map.p[s_pm_player].pad_type = v ? PAD_6BUTTON : PAD_3BUTTON; return 1;
+    case PM_CTRL_DEADZONE:
+        if (v < 0 || v > 90) return 0;
+        g_input_map.p[s_pm_player].deadzone_pct = v; return 1;
+    default: return 0;
+    }
+}
+
+int pause_menu_host_action(PauseMenuId id)
+{
+    char path[48];
+    switch (id) {
+    case PM_SAVE_STATE:
+        if (!pm_states_ok()) return 0;
+        snprintf(path, sizeof path, "native_save_%d.bin", s_pm_slot);
+        if (!runner_save_state_file(path)) return 0;
+        genesis_local_states_slot_saved(s_pm_slot);
+        return 2;
+    case PM_LOAD_STATE:
+        if (!pm_states_ok()) return 0;
+        snprintf(path, sizeof path, "native_save_%d.bin", s_pm_slot);
+        return runner_load_state_file(path) ? 2 : 0;
+    case PM_RESET:
+        if (pm_netplay() || !genesis_session_reset(s_pm_rom_path)) return 0;
+        genesis_local_states_clear();   /* pre-reset rewind history is stale */
+        return 2;
+    case PM_CHEAT_RELOAD:
+        if (pm_netplay()) return 0;
+        genesis_cheats_reload();
+        return genesis_cheats_path()[0] != 0;
+    case PM_CTRL_RESET: {   /* this player's defaults, others untouched */
+        if (pm_netplay()) return 0;
+        InputMap saved = g_input_map;
+        input_map_init_defaults();
+        PlayerInput def = g_input_map.p[s_pm_player];
+        g_input_map = saved;
+        g_input_map.p[s_pm_player] = def;
+        return 1;
+    }
+    case PM_RETURN_TO_LAUNCHER:   /* stub: no in-process launcher in this build */
+    default:
+        return 0;
+    }
+}
+
+void pause_menu_host_save(void)
+{
+    if (!app_config_save(exe_relative("settings.ini")))
+        fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
+    if (!genesis_cheats_save())
+        fprintf(stderr, "[cheats] could not write the on/off switches to %s\n", genesis_cheats_path());
+}
+
+/* Runs the ESC menu over the frozen game. Returns what to do next. */
+static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *game,
+                                        int *running, int turbo)
+{
+    SDL_Texture *panel = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STREAMING, 640, 448);
+    if (!panel) return PM_RESULT_RESUME;
+    s_pm_texture = game;
+    SDL_SetTextureBlendMode(panel, SDL_BLENDMODE_BLEND);
+    pause_menu_open(g_game_spec.display_name);
+    audio_set_playback_enabled(0);
+    uint32_t prev_pad = gamepad_overlay_mask();
+    uint32_t repeat_dir = 0, repeat_at = 0, capture_ended = 0;
+    while (*running && pause_menu_is_open()) {
+        SDL_Event ev;
+        if (SDL_WaitEventTimeout(&ev, 16)) {
+            do {
+                gamepad_handle_event(&ev);
+                cursor_autohide_update(s_pm_window, &ev);
+                if (ev.type == SDL_QUIT) { *running = 0; break; }
+                if (pause_menu_capture_id() >= 0) {   /* binding capture */
+                    int b = pause_menu_capture_id() - PM_BIND_FIRST;
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
+                        else if (sc == SDL_SCANCODE_DELETE) {
+                            g_input_map.p[s_pm_player].key[b] = 0;
+                            memset(&g_input_map.p[s_pm_player].pad[b], 0, sizeof(GamepadBind));
+                            pause_menu_capture_end(PM_CAPTURE_CLEARED);
+                        } else { pm_bind_key(b, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
+                    } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                        GamepadBind g = {GP_BIND_BUTTON, ev.cbutton.button, 0};
+                        pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
+                    } else if (ev.type == SDL_CONTROLLERAXISMOTION &&
+                               (ev.caxis.value > 20000 || ev.caxis.value < -20000)) {
+                        int trigger = ev.caxis.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT;
+                        GamepadBind g = {GP_BIND_AXIS, ev.caxis.axis,
+                                         (trigger || ev.caxis.value > 0) ? +1 : -1};
+                        pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
+                    }
+                    if (pause_menu_capture_id() < 0) {   /* done: don't act on the held input */
+                        prev_pad = gamepad_overlay_mask() | GP_OVERLAY_A | GP_OVERLAY_B;
+                        capture_ended = SDL_GetTicks();
+                    }
+                    continue;
+                }
+                if (ev.type != SDL_KEYDOWN) continue;
+                switch (ev.key.keysym.sym) {
+                case SDLK_PAGEUP:   pause_menu_input(PM_IN_PREV_SECTION); break;
+                case SDLK_PAGEDOWN: pause_menu_input(PM_IN_NEXT_SECTION); break;
+                case SDLK_UP:     pause_menu_input(PM_IN_UP); break;
+                case SDLK_DOWN:   pause_menu_input(PM_IN_DOWN); break;
+                case SDLK_LEFT:   pause_menu_input(PM_IN_LEFT); break;
+                case SDLK_RIGHT:  pause_menu_input(PM_IN_RIGHT); break;
+                case SDLK_RETURN: case SDLK_SPACE: case SDLK_KP_ENTER:
+                    if (!ev.key.repeat) pause_menu_input(PM_IN_ACCEPT);
+                    break;
+                case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                    if (!ev.key.repeat) pause_menu_input(PM_IN_BACK);
+                    break;
+                default: break;
+                }
+            } while (*running && pause_menu_is_open() && SDL_PollEvent(&ev));
+        }
+        if (!*running || !pause_menu_is_open()) break;
+        uint32_t pad = gamepad_overlay_mask();
+        uint32_t press = pad & ~prev_pad;
+        prev_pad = pad;
+        /* While capturing, pad presses belong to the binding; just after it,
+         * swallow the press that made the binding. */
+        if (pause_menu_capture_id() >= 0 || SDL_GetTicks() - capture_ended < 250u) {
+            press = 0; repeat_dir = pad;
+        }
+        if (press & GP_OVERLAY_B) pause_menu_input(PM_IN_BACK);
+        else if (press & GP_OVERLAY_A) pause_menu_input(PM_IN_ACCEPT);
+        else if (press & GP_OVERLAY_UP) pause_menu_input(PM_IN_UP);
+        else if (press & GP_OVERLAY_DOWN) pause_menu_input(PM_IN_DOWN);
+        else if (press & GP_OVERLAY_LEFT) pause_menu_input(PM_IN_LEFT);
+        else if (press & GP_OVERLAY_RIGHT) pause_menu_input(PM_IN_RIGHT);
+        {
+            uint32_t dir = pad & (GP_OVERLAY_LEFT | GP_OVERLAY_RIGHT | GP_OVERLAY_UP | GP_OVERLAY_DOWN);
+            uint32_t now = SDL_GetTicks();
+            if (dir != repeat_dir) { repeat_dir = dir; repeat_at = now + 350; }
+            else if (dir && (int32_t)(now - repeat_at) >= 0) {
+                pause_menu_input(dir & GP_OVERLAY_UP ? PM_IN_UP : dir & GP_OVERLAY_DOWN ? PM_IN_DOWN
+                                 : dir & GP_OVERLAY_LEFT ? PM_IN_LEFT : PM_IN_RIGHT);
+                repeat_at = now + 90;
+            }
+        }
+        if (!pause_menu_is_open()) break;
+        cursor_autohide_update(s_pm_window, NULL);
+        int pw, ph;
+        const uint32_t *pixels = pause_menu_render(&pw, &ph);
+        SDL_UpdateTexture(panel, NULL, pixels, pw * (int)sizeof(uint32_t));
+        SDL_Rect src = {0, 0, s_screen_width, s_screen_height};
+        int lw = 0, lh = 0;
+        SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+        if (lw <= 0 || lh <= 0) { lw = s_screen_width; lh = s_screen_height; }
+        int dw = lh * pw / ph;
+        if (dw > lw) dw = lw;
+        SDL_Rect dst = {(lw - dw) / 2, 0, dw, lh};
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_RenderCopy(renderer, game, &src, NULL);
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)(g_app_config.menu_dim * 255 / 100));
+        SDL_RenderFillRect(renderer, NULL);
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+        SDL_RenderCopy(renderer, panel, NULL, &dst);
+        SDL_RenderPresent(renderer);
+    }
+    SDL_DestroyTexture(panel);
+    PauseMenuResult result = pause_menu_take_result();
+    if (pause_menu_is_open()) { pause_menu_input(PM_IN_BACK); (void)pause_menu_take_result(); }
+    if (!*running) result = PM_RESULT_QUIT;
+    (void)gamepad_consume_quicksave();
+    (void)gamepad_consume_quickload();
+    /* Do not forward a held accept/cancel key into the resumed guest. */
+    while (*running && result != PM_RESULT_QUIT) {
+        SDL_PumpEvents();
+        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        int key_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] ||
+                       keys[SDL_SCANCODE_ESCAPE] || keys[SDL_SCANCODE_BACKSPACE] ||
+                       keys[SDL_SCANCODE_KP_ENTER];
+        int pad_held = gamepad_overlay_mask() & (GP_OVERLAY_A | GP_OVERLAY_B);
+        if (!key_held && !pad_held) break;
+        SDL_Event ev;
+        if (SDL_WaitEventTimeout(&ev, 16)) {
+            gamepad_handle_event(&ev);
+            if (ev.type == SDL_QUIT) { *running = 0; result = PM_RESULT_QUIT; }
+        }
+    }
+    audio_set_playback_enabled(!turbo);
+    return result;
 }
 
 static void replay_view(GenesisReplayView *v,int apply)
@@ -3391,6 +3994,8 @@ int main(int argc, char *argv[])
                 (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0);
     }
     update_render_logical_size(renderer);
+    if (g_app_config.integer_scale) SDL_RenderSetIntegerScale(renderer, SDL_TRUE);   /* Local change */
+    s_pm_window = window; s_pm_renderer = renderer;   /* Local change: ESC menu */
 
     SDL_Texture *texture = SDL_CreateTexture(
         renderer,
@@ -3429,7 +4034,7 @@ int main(int argc, char *argv[])
             free(rom_buf);
             return 2;
         }
-        audio_set_master_volume(g_app_config.volume); /* settings.ini / launcher */
+        pm_apply_audio(); /* settings.ini / launcher; Local change: honours audio_enabled */
     }
 #if RECOMP_LAUNCHER
     {
@@ -3491,6 +4096,7 @@ int main(int argc, char *argv[])
     /* Include ordinary window closes and script exits, even when the detailed
      * frame timing report is not requested. Telemetry outlives SDL teardown. */
     atexit(report_native_instruction_share);
+    machine_apply_header_region();   /* local change: Japan-only carts see a Japanese console */
     gvdp_hd_enable(s_hd_requested);
 
     /* Audio arch overhaul: initialise our cycle-stamped YM2612 + PSG
@@ -3717,6 +4323,9 @@ int main(int argc, char *argv[])
         free(s_sram_boot_image);s_sram_boot_image=NULL;
     }
     genesis_session_capture_cold();
+    s_pm_rom_path = rom_path;   /* Local change: ESC menu Reset game */
+    if (!benchmark_frames && !runtime_measure_frames)   /* Local change: cheats */
+        genesis_cheats_load(exe_relative(""), rom_path, g_game_spec.display_name);
     int session_round = 1;
 session_begin:;
 #if GENESIS_HAS_RECOMP_NET
@@ -3882,6 +4491,7 @@ session_begin:;
         }
 
         int overlay_request = 0;
+        int pause_request = 0;   /* Local change: ESC menu */
         SDL_Event ev;
         while (window_poll_event(&ev)) {
             if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
@@ -3889,6 +4499,7 @@ session_begin:;
                 SDL_DestroyTexture(s_load_hold_texture);s_load_hold_texture=NULL;
             }
             load_hold_event(&ev, window);
+            cursor_autohide_update(window, &ev);   /* Local change */
 #if RECOMP_LAUNCHER && defined(RECOMP_RUNTIME_UI_HAS_POINTER)
             if (runtime_ui_pointer_event(renderer,&ev,s_screen_width==256?320:s_screen_width,s_screen_height)) continue;
 #endif
@@ -3915,7 +4526,14 @@ session_begin:;
                     overlay_request = 1; continue;
                 }
 #if !RECOMP_LAUNCHER
-                if (ev.key.keysym.sym == SDLK_ESCAPE) { running = 0; window_close_requested = 1; break; }
+                /* Local change: ESC opens the in-game menu (pause_menu.c)
+                 * instead of quitting; Quit game is in the menu. Online the
+                 * menu would stall the peers, so ESC still quits there. */
+                if (ev.key.keysym.sym == SDLK_ESCAPE) {
+                    if (!ev.key.repeat && !pm_netplay()) { pause_request = 1; continue; }
+                    if (pm_netplay()) { running = 0; window_close_requested = 1; break; }
+                    continue;
+                }
 #endif
 
                 /* Fullscreen toggle: F11, Alt+Enter, or Cmd/Ctrl+F.
@@ -3986,6 +4604,8 @@ session_begin:;
         }
 
         if (!running) break; /* Close must not execute another game/render tick. */
+        gamepad_retry_open();   /* Local change: pads refused at startup */
+        cursor_autohide_update(window, NULL);   /* Local change */
         {
             uint32_t pad = gamepad_overlay_mask();
             uint32_t menu = GP_OVERLAY_BACK | GP_OVERLAY_RB;
@@ -4008,6 +4628,14 @@ session_begin:;
                 if(rewind_press)overlay_request=1;
                 else if(state_press)overlay_request=2;
             }
+        }
+        if (pause_request) {   /* Local change: in-game ESC menu */
+            PauseMenuResult pr = pause_menu_modal(renderer, texture, &running, turbo);
+            prev_overlay_pad = gamepad_overlay_mask();
+            if (pr == PM_RESULT_QUIT) { running = 0; window_close_requested = 1; break; }
+            if (pr == PM_RESULT_OPEN_REWIND) overlay_request = 1;
+            else if (pr == PM_RESULT_OPEN_STATES) overlay_request = 2;
+            else continue;
         }
         if (overlay_request) {
 #if GENESIS_HAS_RECOMP_NET
@@ -4160,6 +4788,7 @@ session_begin:;
          * DoCycles switches to game fiber for each scanline's worth of
          * cycles. Game code and VDP rendering interleave naturally. */
         s_current_frame_for_input = frame_num;
+        genesis_cheats_frame(g_app_config.cheats_enabled && !pm_netplay());   /* Local change */
         {
           GenesisSimInput sim_in;
 #if GENESIS_HAS_RECOMP_NET
