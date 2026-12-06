@@ -14,11 +14,32 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 
 def run(args):
     print(subprocess.list2cmdline([str(a) for a in args]), flush=True)
     subprocess.run([str(a) for a in args], check=True)
+
+
+def compiler_path(build, variable, executable):
+    """Keep an existing compiler spelling when PATH names the same file.
+
+    CMake treats a changed spelling as a toolchain switch and discards cached
+    title inputs, even on Windows where gcc.exe and gcc.EXE are the same file.
+    """
+    compiler = Path(executable).resolve(strict=True)
+    cache = build / 'CMakeCache.txt'
+    if cache.is_file():
+        for line in cache.read_text(encoding='utf-8').splitlines():
+            if line.startswith(variable + ':') and '=' in line:
+                previous = line.split('=', 1)[1]
+                try:
+                    if os.path.samefile(previous, compiler):
+                        return previous
+                except OSError:
+                    pass
+    return compiler.as_posix()
 
 
 def main():
@@ -92,6 +113,8 @@ def main():
         run([git, 'clone', '--recursive', '--filter=blob:none', args.title, title])
     else:
         title = Path(args.title).resolve(strict=True)
+    manifest_path=title/'title.json'
+    manifest_data=json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
     if not args.prefix or not args.target:
         manifest = title / 'title.json'
         if not manifest.is_file():
@@ -132,11 +155,26 @@ def main():
         cc, cxx = shutil.which('gcc'), shutil.which('g++')
         if not cc or not cxx:
             ap.error('MinGW GCC and G++ must be installed and on PATH')
-        configure += ['-DCMAKE_C_COMPILER=' + cc, '-DCMAKE_CXX_COMPILER=' + cxx]
+        configure += ['-DCMAKE_C_COMPILER=' + compiler_path(build, 'CMAKE_C_COMPILER', cc),
+                      '-DCMAKE_CXX_COMPILER=' + compiler_path(build, 'CMAKE_CXX_COMPILER', cxx)]
     if args.engine:
         configure += ['-DGENESIS_RECOMP_ROOT=' + str(args.engine.resolve(strict=True))]
     configure += ['-DGENESIS_BUILD_INPUT_' + name + '=' + str(path)
                   for name, path in named_inputs]
+    if manifest_data.get('input_preparer'):
+        preparer=(title/manifest_data['input_preparer']).resolve(strict=True)
+        request=build/'companion-input-request.json'
+        result=build/'companion-input-result.json'
+        request.write_text(json.dumps(dict(title=str(title),programs=args.target,
+            roms=[str(p) for p in roms],inputs={name:str(path) for name,path in named_inputs},
+            build_dir=str(build),cache_dir=str(cache),profile=args.profile,execution=args.execution,
+            jobs=args.jobs,cmake=cmake),indent=2)+'\n',encoding='utf-8')
+        run([sys.executable,preparer,'--request',request,'--result',result])
+        prepared=json.loads(result.read_text(encoding='utf-8'))
+        extra=prepared.get('cmake_args',[])
+        if not isinstance(extra,list) or not all(isinstance(v,str) for v in extra):
+            ap.error('The companion input preparer returned invalid CMake arguments')
+        configure+=extra
     configure += args.cmake_arg
     run(configure)
     run([cmake, '--build', build, '--target', *args.target, '--parallel', str(args.jobs)])
