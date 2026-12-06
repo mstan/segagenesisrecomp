@@ -12,7 +12,12 @@ this branch takes upstream's version.
 **Kept from the snapshot** (each marked "Local change" in the source):
 
 - in-game ESC menu (`runner/pause_menu.c`), cheats (`runner/cheats.c`), the
-  `[menu]` and audio `enabled` settings in `app_config`
+  `[menu]` and audio `enabled` settings in `app_config`. Since 6 Dec 2026 the
+  menu has no Pause in menu, Return to launcher, Color correction or Edge HUD
+  rows; Enable cheats starts off; and Controls has SAVE STATE / LOAD STATE
+  rows: a keyboard key each (settings.ini `[controller.states]` `save_key`,
+  `load_key`, SDL scancodes) plus player 1's controller state shortcut, both
+  using the STATE SLOT (saving is instant, loading a 1.5 s hold)
 - the drag-and-drop recompiler (`dragdrop/`), switched to MinGW and Ninja
 - console region from the ROM file name (`GameSpec.console_region`,
   `machine_apply_header_region`)

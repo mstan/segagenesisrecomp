@@ -67,6 +67,7 @@ enum { INPUT_MAX_PLAYERS = 6 };
 enum { INPUT_SHORTCUT_ORIGINAL=-2,INPUT_SHORTCUT_NONE=-1 };
 typedef struct InputShortcuts {
     int enabled,save_button,load_button,rewind_button,selector;
+    int save_key,load_key;   /* Local change: keyboard scancodes, 0 = unbound */
 } InputShortcuts;
 typedef struct InputMap {
     /* Host logical players; the Genesis bus still exposes two physical ports. */

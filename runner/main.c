@@ -2824,8 +2824,64 @@ static void pm_pad_bind_name(const GamepadBind *g, char *out, size_t cap)
     } else snprintf(out, cap, "-");
 }
 
+/* Local change: the SAVE STATE / LOAD STATE rows (Controls). Their keyboard
+ * key is global; the controller side is upstream's player 1 controller state
+ * shortcut (g_input_map.shortcuts), "original" being LB / RB. */
+static int *pm_hotkey_key(PauseMenuId id)
+{
+    return id == PM_HOTKEY_SAVE ? &g_input_map.shortcuts.save_key : &g_input_map.shortcuts.load_key;
+}
+
+static int *pm_hotkey_button(PauseMenuId id)
+{
+    return id == PM_HOTKEY_SAVE ? &g_input_map.shortcuts.save_button : &g_input_map.shortcuts.load_button;
+}
+
+static void pm_hotkey_label(PauseMenuId id, char *out, int cap)
+{
+    int sc = *pm_hotkey_key(id), code = *pm_hotkey_button(id);
+    const char *kn = sc ? SDL_GetScancodeName((SDL_Scancode)sc) : "";
+    const char *pad = "-";
+    if (g_input_map.shortcuts.enabled) {
+        if (code == INPUT_SHORTCUT_ORIGINAL)
+            pad = g_input_map.p[0].pad_type == PAD_6BUTTON ? "-" : id == PM_HOTKEY_SAVE ? "LB" : "RB";
+        else if (code >= 0)
+            pad = pm_pad_button_name(code);
+    }
+    snprintf(out, (size_t)cap, "%s / %s", (kn && kn[0]) ? kn : "-", pad);
+}
+
+/* A key on a state row leaves every player's buttons and the other row, so
+ * one press never both saves and moves the game. */
+static void pm_bind_hotkey_key(PauseMenuId id, int scancode)
+{
+    for (int p = 0; p < INPUT_MAX_PLAYERS; ++p)
+        for (int i = 0; i < GB_COUNT; ++i)
+            if (g_input_map.p[p].key[i] == scancode) g_input_map.p[p].key[i] = 0;
+    PauseMenuId other = id == PM_HOTKEY_SAVE ? PM_HOTKEY_LOAD : PM_HOTKEY_SAVE;
+    if (*pm_hotkey_key(other) == scancode) *pm_hotkey_key(other) = 0;
+    *pm_hotkey_key(id) = scancode;
+}
+
+/* A controller button on a state row becomes player 1's shortcut, taken off
+ * player 1's buttons and the other shortcuts. */
+static void pm_bind_hotkey_pad(PauseMenuId id, int button)
+{
+    PlayerInput *p1 = &g_input_map.p[0];
+    for (int i = 0; i < GB_COUNT; ++i)
+        if (p1->pad[i].kind == GP_BIND_BUTTON && p1->pad[i].code == button)
+            memset(&p1->pad[i], 0, sizeof p1->pad[i]);
+    InputShortcuts *s = &g_input_map.shortcuts;
+    if (s->save_button == button) s->save_button = INPUT_SHORTCUT_NONE;
+    if (s->load_button == button) s->load_button = INPUT_SHORTCUT_NONE;
+    if (s->rewind_button == button) s->rewind_button = INPUT_SHORTCUT_NONE;
+    *pm_hotkey_button(id) = button;
+    s->enabled = 1;
+}
+
 void pause_menu_host_bind_label(PauseMenuId id, char *out, int cap)
 {
+    if (id == PM_HOTKEY_SAVE || id == PM_HOTKEY_LOAD) { pm_hotkey_label(id, out, cap); return; }
     int b = (int)id - PM_BIND_FIRST;
     if (b < 0 || b >= GB_COUNT) { snprintf(out, (size_t)cap, "?"); return; }
     const PlayerInput *pi = &g_input_map.p[s_pm_player];
@@ -2844,6 +2900,9 @@ static void pm_bind_key(int b, int scancode)
     PlayerInput *pi = &g_input_map.p[s_pm_player];
     for (int i = 0; i < GB_COUNT; ++i) if (pi->key[i] == scancode) pi->key[i] = 0;
     pi->key[b] = scancode;
+    /* Local change: and off the state keys (Controls: SAVE / LOAD STATE). */
+    if (g_input_map.shortcuts.save_key == scancode) g_input_map.shortcuts.save_key = 0;
+    if (g_input_map.shortcuts.load_key == scancode) g_input_map.shortcuts.load_key = 0;
 }
 
 static void pm_bind_pad(int b, GamepadBind g)
@@ -2854,6 +2913,13 @@ static void pm_bind_pad(int b, GamepadBind g)
             pi->pad[i].axis_dir == g.axis_dir)
             memset(&pi->pad[i], 0, sizeof pi->pad[i]);
     pi->pad[b] = g;
+    /* Local change: a player 1 button stops being a state shortcut. */
+    if (s_pm_player == 0 && g.kind == GP_BIND_BUTTON) {
+        InputShortcuts *s = &g_input_map.shortcuts;
+        if (s->save_button == g.code) s->save_button = INPUT_SHORTCUT_NONE;
+        if (s->load_button == g.code) s->load_button = INPUT_SHORTCUT_NONE;
+        if (s->rewind_button == g.code) s->rewind_button = INPUT_SHORTCUT_NONE;
+    }
 }
 
 static int pm_netplay(void)
@@ -3090,6 +3156,27 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                 gamepad_handle_event(&ev);
                 cursor_autohide_update(s_pm_window, &ev);
                 if (ev.type == SDL_QUIT) { *running = 0; break; }
+                if (pause_menu_capture_id() == PM_HOTKEY_SAVE ||
+                    pause_menu_capture_id() == PM_HOTKEY_LOAD) {   /* Local change: state keys */
+                    PauseMenuId hk = (PauseMenuId)pause_menu_capture_id();
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
+                        else if (sc == SDL_SCANCODE_DELETE) {
+                            *pm_hotkey_key(hk) = 0;
+                            *pm_hotkey_button(hk) = INPUT_SHORTCUT_NONE;
+                            pause_menu_capture_end(PM_CAPTURE_CLEARED);
+                        } else { pm_bind_hotkey_key(hk, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
+                    } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                        pm_bind_hotkey_pad(hk, ev.cbutton.button);
+                        pause_menu_capture_end(PM_CAPTURE_BOUND);
+                    }   /* sticks and triggers can't be state shortcuts */
+                    if (pause_menu_capture_id() < 0) {
+                        prev_pad = gamepad_overlay_mask() | GP_OVERLAY_A | GP_OVERLAY_B;
+                        capture_ended = SDL_GetTicks();
+                    }
+                    continue;
+                }
                 if (pause_menu_capture_id() >= 0) {   /* binding capture */
                     int b = pause_menu_capture_id() - PM_BIND_FIRST;
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
@@ -4562,6 +4649,29 @@ session_begin:;
                     }
                 }
 
+                /* Local change: the SAVE STATE / LOAD STATE keys bound in the
+                 * pause menu use its STATE SLOT. Saving is immediate; loading
+                 * is a 1.5 second hold, like F1-F9 and the controller. */
+                if (!ev.key.repeat && ev.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&
+                    ((int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key ||
+                     (int)ev.key.keysym.scancode == g_input_map.shortcuts.load_key)) {
+                    int is_save = (int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key;
+                    char slot_name[48];
+                    snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", s_pm_slot);
+                    if (pm_netplay() || input_gameplay_blocked()) {
+                    } else if (is_save) {
+                        cancel_load_hold();
+                        if (runner_save_state_file(slot_name) && !g_game_spec.state_size)
+                            genesis_local_states_slot_saved(s_pm_slot);
+                    } else if (!s_load_hold.source && s_load_hold_focused &&
+                               (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+                        genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
+                                                s_pm_slot, SDL_GetTicks64());
+                        s_load_key = ev.key.keysym.sym;
+                    }
+                    continue;
+                }
+
                 /* Shift+F1-F9 saves; hold F1-F9 for 1.5 seconds to load.
                  * Unmodified F7/F8 above retain their browser shortcuts. */
                 {
@@ -4665,6 +4775,7 @@ session_begin:;
             int load_slot = gamepad_consume_quickload();
             if ((save_slot || load_slot) && !input_gameplay_blocked()) {
                 int slot = save_slot ? save_slot : load_slot;
+                if (!g_input_map.shortcuts.selector) slot = s_pm_slot;   /* Local change: menu STATE SLOT */
                 char slot_name[48];
                 snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", slot);
 #if GENESIS_HAS_RECOMP_NET

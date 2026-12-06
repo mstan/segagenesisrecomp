@@ -68,7 +68,7 @@ void app_config_defaults(void)
     g_app_config.menu_opacity     = 90;
     g_app_config.pause_in_menu    = 1;
     g_app_config.edge_hud         = 0;
-    g_app_config.cheats_enabled   = 1;
+    g_app_config.cheats_enabled   = 0;   /* Local change: cheats start off */
 }
 
 /* ---- tiny ini helpers ---------------------------------------------------- */
@@ -205,7 +205,9 @@ int app_config_load(const char *path)
         } else if(section==6) {
             InputShortcuts *s=&g_input_map.shortcuts;
             int button=input_shortcut_button_code(val);
-            if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
+            if(!strcmp(key,"save_key"))s->save_key=atoi(val);   /* Local change */
+            else if(!strcmp(key,"load_key"))s->load_key=atoi(val);
+            else if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
             else if(!strcmp(key,"activation"))s->selector=!strcmp(val,"selector");
             else if(button>=-2) {
                 if(!strcmp(key,"save"))s->save_button=button;
@@ -318,9 +320,13 @@ int app_config_save(const char *path)
     fprintf(f,"[mods.diagnostics]\nenabled = %d\n\n",g_app_config.replay_diagnostics);
     fprintf(f,"[mods.online_diagnostics]\nenabled = %d\n\n",g_app_config.online_diagnostics);
     const InputShortcuts *s=&g_input_map.shortcuts;
-    fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n\n",
+    /* Local change: save_key / load_key, the keyboard state keys bound in
+     * the pause menu (Controls). */
+    fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n"
+        "save_key = %d\nload_key = %d\n\n",
         s->enabled,input_shortcut_button_id(s->save_button),input_shortcut_button_id(s->load_button),
-        input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct");
+        input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct",
+        s->save_key,s->load_key);
 
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
     genesis_preloaded_mod_write_settings(f);
