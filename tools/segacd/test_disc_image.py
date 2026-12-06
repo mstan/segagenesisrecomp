@@ -8,8 +8,8 @@ import unittest
 from unittest import mock
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('segacd_disc_image', ROOT / 'tools/segacd/disc_image.py')
+ROOT = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('segacd_disc_image', ROOT / 'disc_image.py')
 disc = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = disc
 spec.loader.exec_module(disc)

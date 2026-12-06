@@ -16,7 +16,6 @@ Those retired oracle components exist only in Git history.
 | **GCC runtime libraries** (when bundled with native releases) | Compiler support and C++ standard library; includes the complete `__clz_tab` integer bit-length table | GPL-3.0 with GCC Runtime Library Exception 3.1 | <https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html> |
 | **MinGW-w64 runtime and winpthreads** (Windows releases) | C runtime startup/support linked into every Windows executable and DLL; `libwinpthread-1.dll` threading runtime | MinGW-w64 runtime terms (ZPL-2.1 and notice-preserving permissive licences); winpthreads MIT AND BSD-3-Clause-Clear | <https://www.mingw-w64.org/> |
 | **SDL2** (`runner/external/SDL2/`) | Windowing, input, rendering, and audio delivery | zlib | <https://libsdl.org> |
-| **ares Mega-CD device algorithms** (`runner/cd/stamp.c`, `dma.c`, `cdd.c`) | Stamp graphics, CDC DMA and drive motor/TOC progression in the experimental Sega CD backend | ISC | [Pinned source and port details](docs/SEGA_CD_REUSE.md) |
 | **zlib 1.3.1** (`external/shared-cores/recomp-persistence-core/third_party/zlib/`) | Save-slot snapshot compression; built static when no system zlib is found | zlib | <https://zlib.net> |
 | **tomlc99** (`recompiler/src/toml.{c,h}`) | TOML parsing for game configuration and preloaded mod metadata | MIT | <https://github.com/cktan/tomlc99> |
 | **recomp-net** (`external/recomp-net/`) | Optional netplay transport and lobby support | MIT | <https://github.com/TechnicallyComputers/recomp-net> |
@@ -34,7 +33,11 @@ License texts are retained with the vendored or submodule sources:
 - `external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE`
 - the MIT notice embedded at the top of `recompiler/src/toml.c` and `toml.h`
 - `external/recomp-net/LICENSE`
-- `runner/cd/ARES-LICENSE.txt` for builds containing the adapted Sega CD devices
+
+The adapted ISC-licensed ares Mega-CD devices now live in
+[segacdrecomp](https://github.com/mstan/segacdrecomp), together with their
+applicable notices. [The port record](docs/SEGA_CD_REUSE.md) retains their
+source attribution; cartridge builds do not compile those device sources.
 
 Windows release packages carry `licenses/windows/`: the licence files of the
 MSYS2 packages that supplied each bundled DLL (SDL2, zlib, GCC runtime,
