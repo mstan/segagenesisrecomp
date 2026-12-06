@@ -50,6 +50,10 @@ this branch takes upstream's version.
     slots" check leaves alone a skip count the callee already set:
     Earthworm Jim's `$24C7EA` pops 8 bytes of saved data with its return,
     and recounting them as return slots ended the main program
+  - the interpreter fallback accepts a run that rewrote its own return slot
+    in place (A7 back at the slot, slot now another code address): Earthworm
+    Jim's `$24974A` returns to `$249228` instead of `$249222`, and declining
+    it broke gameplay
   - a TRAP handler that returns past inline parameters, inside the calling
     routine, runs the rest of that routine in the interpreter
     (`trap_continue_at`): Landstalker's TRAP #0 at `$0399DC`

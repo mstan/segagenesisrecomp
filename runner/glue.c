@@ -2570,7 +2570,18 @@ static int log_dispatch_miss_body(uint32_t addr)
             if (st == M68KI_OK) {
                 int plausible = exit_pc && !(exit_pc & 1u) &&
                                 (exit_pc < rl || exit_pc >= RAM_BASE);
-                if (plausible && exit_pc == expected_ret) {
+                /* Local change: a routine may rewrite its own return slot in
+                 * place to return a few bytes past the call (Earthworm Jim's
+                 * $24974A returns to $249228 for the call at $24921E, skipping
+                 * the next instruction). A7 is back at the entry slot and the
+                 * slot now holds the new target, so the stack is balanced; the
+                 * native caller's epilogue follows the rewritten slot as it does
+                 * for recompiled callees. */
+                int rewritten_slot = plausible && exit_pc != expected_ret &&
+                    g_cpu.A[7] == floor_cpu_checkpoint.A[7] &&
+                    (glue_peek32(g_cpu.A[7]) & 0xFFFFFFu) == exit_pc &&
+                    genesis_code_addr(exit_pc);
+                if (plausible && (exit_pc == expected_ret || rewritten_slot)) {
                     /* Clean balanced return to the native continuation. Manifest
                      * the entry + its call/jump subtree as real code leads. */
                     floor_record_coverage(addr, addr);
