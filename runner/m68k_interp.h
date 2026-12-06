@@ -81,6 +81,13 @@ M68kiStatus m68k_interp_step(void);
  * is the interpreted twin of g_game_spec.call_vblank()/call_hblank(). */
 M68kiStatus m68k_interp_run_handler(uint32_t entry_pc);
 
+/* Local change: run the main program from `entry_pc` (a return address or
+ * other point inside a function) until it returns from the frame it started
+ * in, leaving that return slot on the stack, as m68k_interp_run_framed does.
+ * JSR/BSR to an address `native` accepts call the recompiled function. No
+ * instruction limit: a main loop may never return. */
+M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t addr));
+
 /* --- Executed-PC coverage -------------------------------------------------
  * Always-on: every instruction the interpreter retires is recorded, from
  * process start. Replaces the coverage the deleted clown68000 oracle gave.

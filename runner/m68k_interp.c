@@ -1497,6 +1497,56 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
     }
 }
 
+/* Local change: see m68k_interp.h. */
+M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t addr)) {
+    g_cpu.PC = entry_pc & 0xFFFFFFu;
+    g_m68ki_insn_count = 0;
+    g_m68ki_discover_count = 0;
+    const uint32_t entry_sp = g_cpu.A[7] & 0xFFFFFFu;
+    for (;;) {
+        uint32_t pc = g_cpu.PC & 0xFFFFFFu;
+        if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
+        if (interp_game_hook(pc)) {
+            if ((g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) return M68KI_OK;
+            g_cpu.PC = pop32_rts() & 0xFFFFFFu;
+            continue;
+        }
+        M68KInstr ins;
+        if (!m68k_decode(busview(), pc, &ins)) {
+            g_m68ki_bad_pc = pc; g_m68ki_bad_op = m68k_read16(pc);
+            return M68KI_HALT_UNIMPL;
+        }
+        if ((ins.mnemonic == MN_RTS && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) ||
+            (ins.mnemonic == MN_RTR && ((g_cpu.A[7] + 2u) & 0xFFFFFFu) >= entry_sp)) {
+            if (ins.mnemonic == MN_RTR) {   /* restore CCR; the slot stays */
+                g_cpu.SR = (uint16_t)((g_cpu.SR & 0xFF00u) | (m68k_read16(g_cpu.A[7]) & 0xFFu));
+                g_cpu.A[7] += 2;
+            }
+            return M68KI_OK;
+        }
+        uint32_t next;
+        s_illegal_ea = 0;
+        M68kiStatus st = exec_one(&ins, &next);
+        if (st != M68KI_OK) return st;
+        if (s_illegal_ea) {
+            g_m68ki_bad_pc = ins.addr; g_m68ki_bad_op = ins.words[0];
+            return M68KI_HALT_UNIMPL;
+        }
+        g_cpu.PC = next & 0xFFFFFFu;
+        interp_account_cycles(&ins);
+        ++g_m68ki_insn_count;
+        if ((ins.mnemonic == MN_JSR || ins.mnemonic == MN_BSR) && native && native(g_cpu.PC)) {
+            /* The return address is pushed; the recompiled callee leaves it
+             * for its caller to pop, and may have rewritten it. */
+            g_rte_pending = 0;
+            recomp_call_addr(g_cpu.PC);
+            g_rte_pending = 0;
+            g_cpu.PC = glue_peek32(g_cpu.A[7]) & 0xFFFFFFu;
+            g_cpu.A[7] += 4;
+        }
+    }
+}
+
 /* ---------------------------------------------------------------------------
  * Interrupt-handler run (FORCE_INTERP; also used by co-sim pairing #1).
  *

@@ -604,6 +604,36 @@ static int      s_sp_reset_resume = 0;    /* the current resume is such a restar
 static uint32_t s_guest_stack_base = 0;   /* 24-bit stack top the main program started at */
 static uint32_t stack_norm(uint32_t a) { return ((a - 1u) & 0xFFFFFFu) + 1u; }
 
+/* Local change: 1 when `addr` is the entry of a recompiled function. */
+int genesis_native_entry(uint32_t addr)
+{
+    extern int game_dispatch_table_size(void);
+    extern uint32_t game_dispatch_table_addr(int i);
+    addr &= 0xFFFFFFu;
+    int lo = 0, hi = game_dispatch_table_size();
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (game_dispatch_table_addr(mid) < addr) lo = mid + 1; else hi = mid;
+    }
+    return lo < game_dispatch_table_size() && game_dispatch_table_addr(lo) == addr;
+}
+
+/* Local change: continue the restarted main program at `pc`. Return
+ * addresses and handler targets are mostly inside recompiled functions, not
+ * at their entries; such code runs in the interpreter until it returns, with
+ * calls to recompiled functions made natively (m68k_interp_run_resume). The
+ * dispatch floor's capsule has a run limit and cannot carry a main loop that
+ * never returns (Elemental Master's at $000C18, after START on its title). */
+static void resume_run_at(uint32_t pc)
+{
+    pc &= 0xFFFFFFu;
+    if (genesis_native_entry(pc)) { recomp_call_addr(pc); return; }
+    M68kiStatus st = m68k_interp_run_resume(pc, genesis_native_entry);
+    if (st != M68KI_OK)
+        fprintf(stderr, "[SP] interpreted resume at $%06X stopped (status %d, opcode $%04X at $%06X)\n",
+                (unsigned)pc, (int)st, g_m68ki_bad_op, g_m68ki_bad_pc);
+}
+
 /* Game fiber entry point. */
 static void game_fiber_func(void *param)
 {
@@ -668,7 +698,9 @@ static void game_fiber_func(void *param)
         const int sp_reset = s_sp_reset_resume;   /* Local change */
         s_sp_reset_resume = 0;
         if (sp_reset) s_guest_stack_base = stack_norm(g_cpu.A[7]);
-        if (g_game_spec.call_resume)
+        if (sp_reset)
+            resume_run_at(resume_pc);   /* Local change */
+        else if (g_game_spec.call_resume)
             g_game_spec.call_resume(resume_pc);
         else
             recomp_call_addr(resume_pc);
@@ -685,7 +717,7 @@ static void game_fiber_func(void *param)
                 break;
             g_rte_pending = 0;
             g_cpu.A[7] += 4;
-            recomp_call_addr(ret);
+            resume_run_at(ret);
         }
         if (g_game_spec.dispatch_main_loop_pc) {
             uint32_t setup_pc = g_game_spec.resume_dispatch_setup_pc & 0xFFFFFFu;
@@ -1019,6 +1051,13 @@ static uint32_t irq_delivery_stack(void)
     return g_game_layout.intr_stack;
 }
 
+/* Local change: interrupt handlers that do not return to the interrupted
+ * code (see irq_redirected at the end of this file). */
+static int      s_irq_rte_seen = 0;      /* the handler ended with RTE */
+static uint32_t s_irq_rte_pc = 0, s_irq_rte_sp = 0;   /* its PC and A7 after the pop */
+static int  irq_redirected(uint32_t entry_sp, uint32_t interrupted_pc);
+static void irq_redirect_restart(const M68KState *after);
+
 static void own_deliver_vint(GVDP *vdp)
 {
     const uint32_t STK = irq_delivery_stack();   /* Local change */
@@ -1052,6 +1091,7 @@ static void own_deliver_vint(GVDP *vdp)
         glue_peek8(g_game_layout.vint_routine_addr & 0xFFFFFF);
 #endif
     s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
+    s_irq_rte_seen = 0;   /* Local change */
     if (genesis_force_interp()) {
         /* Interpret the V-int handler body from the level-6 autovector; delivery
          * (A7/stack save-restore, stamp rebase, cycle charging) is identical. */
@@ -1061,6 +1101,8 @@ static void own_deliver_vint(GVDP *vdp)
     s_irq_cycle_debt += g_audio_cycle_counter - cyc_before;
     if (s_irq_cycle_debt)
         s_irq_cycle_debt_level = 6;
+    M68KState irq_after = g_cpu;   /* Local change */
+    int irq_redirect = irq_redirected(precise ? exception_sp : STK, saved.PC);
 #ifdef GEN_DEV_TRACE
     /* [IRQ-DEBT] a V-int handler owing more than one full frame of raster
      * debt freezes the main loop for multiple wall frames (and with it the
@@ -1107,6 +1149,7 @@ static void own_deliver_vint(GVDP *vdp)
     }
     recomp_interrupt_context_leave(saved_split_sp_popped);
     s_game_yielded_vblank = 0;
+    if (irq_redirect) irq_redirect_restart(&irq_after);   /* Local change */
 }
 
 /* STAGE 1: run the V-int/H-int handler ON THE GAME FIBER, budget-interleaved
@@ -1134,11 +1177,14 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     uint8_t saved_vb = vdp->in_vblank; vdp->in_vblank = 1;
     g_rte_pending = 0; g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
     s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
+    s_irq_rte_seen = 0;   /* Local change */
     if (genesis_force_interp()) {
         m68k_interp_run_handler(m68k_read32(level == 6 ? 0x78 : 0x70) & 0xFFFFFFu);
     } else
     if (level == 6) { if (g_game_spec.call_vblank) g_game_spec.call_vblank(); }
     else            { if (g_game_spec.call_hblank) g_game_spec.call_hblank(); }
+    M68KState irq_after = g_cpu;   /* Local change */
+    int irq_redirect = irq_redirected(STK, saved.PC);
     g_rte_pending_ptr = &s_rte_real; g_rte_pending = 0;
     vdp->in_vblank = saved_vb;
     for (int i = 0; i < 256; i++) g_ram[(byteoff + i) & 0xFFFFu] = save[i];
@@ -1147,6 +1193,7 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     s_irq_in_progress = 0;
     s_irq_deliveries++;   /* Local change: wakes STOP */
     s_game_yielded_vblank = 0;
+    if (irq_redirect) irq_redirect_restart(&irq_after);   /* Local change */
 }
 
 /* Own-backend interrupt delivery — the clownmdemu-free twin of
@@ -1235,11 +1282,14 @@ void glue_own_interrupt(int level, GVDP *vdp)
         /* H-int handler cycles owe raster time too (same rule as V-int). */
         uint32_t cyc_before = g_audio_cycle_counter;
         s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
+        s_irq_rte_seen = 0;   /* Local change */
         if (genesis_force_interp()) {
             /* Interpret the H-int handler body from the level-4 autovector. */
             m68k_interp_run_handler(m68k_read32(0x70) & 0xFFFFFFu);
         } else
         if (g_game_spec.call_hblank) g_game_spec.call_hblank();
+        M68KState irq_after = g_cpu;   /* Local change */
+        int irq_redirect = irq_redirected(STK, saved.PC);
         s_irq_cycle_debt += g_audio_cycle_counter - cyc_before;
         if (s_irq_cycle_debt && s_irq_cycle_debt_level < 4)
             s_irq_cycle_debt_level = 4;
@@ -1250,6 +1300,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         for (int i = 0; i < 256; i++) g_ram[(byteoff + i) & 0xFFFFu] = save[i];
         g_cpu = saved;
         recomp_interrupt_context_leave(saved_split_sp_popped);
+        if (irq_redirect) irq_redirect_restart(&irq_after);   /* Local change */
     }
 }
 
@@ -3220,6 +3271,11 @@ void genesis_run_pushed_continuations(uint32_t slot)
 void genesis_rte_signal(void)
 {
     if (g_rte_pending_ptr != &s_rte_real) {
+        if (!s_irq_rte_seen) {   /* Local change: see irq_redirected */
+            s_irq_rte_seen = 1;
+            s_irq_rte_pc = g_cpu.PC & 0xFFFFFFu;
+            s_irq_rte_sp = g_cpu.A[7] & 0xFFFFFFu;
+        }
         *g_rte_pending_ptr = 1;
         return;
     }
@@ -3253,6 +3309,45 @@ void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp)
     s_watchdog_counter = 0;
     yield_to_main(GLUE_YIELD_IRQPOLL);
     /* Not reached: the scheduler resets this fiber before resuming it. */
+}
+
+/* An interrupt handler normally returns with RTE through the frame it was
+ * entered with, leaving A7 6 bytes above its entry stack. A handler can
+ * instead switch stacks and RTE through a frame it built itself, to code of
+ * its choosing: the interrupted code is abandoned. Elemental Master's V-int
+ * handler does this when START is pressed in the intro (MOVEA.L $F3BE,A7,
+ * pushes $741E and SR, then RTE). Resuming the interrupted palette fade with
+ * the handler's registers made it overwrite the handler's own JMP in RAM, and
+ * the game never read the controller again. Returns 1 when the handler's RTE
+ * left A7 elsewhere and went to code other than the interrupted PC. */
+static int irq_redirected(uint32_t entry_sp, uint32_t interrupted_pc)
+{
+    if (!s_irq_rte_seen) return 0;
+    s_irq_rte_seen = 0;
+    if (stack_norm(s_irq_rte_sp) == stack_norm(entry_sp + 6u)) return 0;
+    if (!genesis_code_addr(s_irq_rte_pc) || s_irq_rte_pc == (interrupted_pc & 0xFFFFFFu))
+        return 0;
+    if (!s_main_fiber || !s_game_fiber || !s_game_running || s_state_parked ||
+        s_sp_reset_pending)
+        return 0;
+    return 1;
+}
+
+/* Continue the main program where the redirecting handler returned, with
+ * the registers it left, by restarting the game fiber there (the stack-reset
+ * restart in glue_run_game_chunk). On the game fiber, leave it now. */
+static void irq_redirect_restart(const M68KState *after)
+{
+    fprintf(stderr, "[IRQ] handler returned to $%06X on its own stack (A7=$%06X): "
+            "the interrupted code is abandoned\n", (unsigned)s_irq_rte_pc,
+            (unsigned)s_irq_rte_sp);
+    g_cpu = *after;
+    g_cpu.PC = s_irq_rte_pc;
+    s_sp_reset_pc = s_irq_rte_pc;
+    s_sp_reset_pending = 1;
+    s_watchdog_counter = 0;
+    if (fiber_current() == s_game_fiber)
+        yield_to_main(GLUE_YIELD_IRQPOLL);
 }
 
 /* Generated cycle accounting at an instruction whose next 68000 PC is known.
