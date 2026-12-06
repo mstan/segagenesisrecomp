@@ -59,6 +59,7 @@ uint16_t gamepad_player_mask(int player);
 int gamepad_player_connected(int player);
 
 int     gamepad_turbo_held(void);
+int     gamepad_p1_button_held(int button);   /* Local change */
 int     gamepad_consume_quicksave(void);
 int     gamepad_consume_quickload(void);
 int     gamepad_consume_rewind(void);

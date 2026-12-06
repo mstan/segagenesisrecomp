@@ -69,6 +69,7 @@ void app_config_defaults(void)
     g_app_config.pause_in_menu    = 1;
     g_app_config.edge_hud         = 0;
     g_app_config.cheats_enabled   = 0;   /* Local change: cheats start off */
+    g_app_config.mouse_hide       = 8;   /* Local change */
 }
 
 /* ---- tiny ini helpers ---------------------------------------------------- */
@@ -207,6 +208,15 @@ int app_config_load(const char *path)
             int button=input_shortcut_button_code(val);
             if(!strcmp(key,"save_key"))s->save_key=atoi(val);   /* Local change */
             else if(!strcmp(key,"load_key"))s->load_key=atoi(val);
+            else if(!strcmp(key,"ff_key"))s->ff_key=atoi(val);
+            else if(!strcmp(key,"ff")){if(button>=-2)s->ff_button=button;}
+            else if(!strcmp(key,"menu_key")){int k=atoi(val);s->menu_key=k>0?k:41;}
+            else if(!strcmp(key,"menu")){if(button>=-2)s->menu_button=button;}
+            else if(!strcmp(key,"states_key"))s->states_key=atoi(val);
+            else if(!strcmp(key,"states")){if(button>=-2)s->states_button=button;}
+            else if(!strcmp(key,"rewind_key"))s->rewind_key=atoi(val);
+            else if(!strcmp(key,"fullscreen_key"))s->fs_key=atoi(val);
+            else if(!strcmp(key,"fullscreen")){if(button>=-2)s->fs_button=button;}
             else if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
             else if(!strcmp(key,"activation"))s->selector=!strcmp(val,"selector");
             else if(button>=-2) {
@@ -222,6 +232,7 @@ int app_config_load(const char *path)
             else if (!strcmp(key, "pause_in_menu")) g_app_config.pause_in_menu = v != 0;
             else if (!strcmp(key, "edge_hud"))      g_app_config.edge_hud      = v != 0;
             else if (!strcmp(key, "cheats"))        g_app_config.cheats_enabled = v != 0;
+            else if (!strcmp(key, "mouse_hide"))    g_app_config.mouse_hide = v < 1 ? 1 : v > 10 ? 10 : v;
         } else if (section >= 10 && section < 10 + INPUT_MAX_PLAYERS) {
             PlayerInput *pi = &g_input_map.p[section - 10];
             if      (!strcmp(key, "device"))   pi->device       = atoi(val);
@@ -307,9 +318,10 @@ int app_config_save(const char *path)
     fprintf(f, "frequency = %d\n",      g_app_config.audio_freq);
     fprintf(f, "bypass_filter = %d\n\n", g_app_config.audio_filter_bypass);
     /* Local change: in-game ESC menu settings (runner/pause_menu.c). */
-    fprintf(f, "[menu]\ndim = %d\nopacity = %d\npause_in_menu = %d\nedge_hud = %d\ncheats = %d\n\n",
+    fprintf(f, "[menu]\ndim = %d\nopacity = %d\npause_in_menu = %d\nedge_hud = %d\ncheats = %d\nmouse_hide = %d\n\n",
             g_app_config.menu_dim, g_app_config.menu_opacity,
-            g_app_config.pause_in_menu, g_app_config.edge_hud, g_app_config.cheats_enabled);
+            g_app_config.pause_in_menu, g_app_config.edge_hud, g_app_config.cheats_enabled,
+            g_app_config.mouse_hide);
     fprintf(f, "[launcher]\n");
     fprintf(f, "skip_launcher = %d\n\n",  g_app_config.skip_launcher);
     fprintf(f, "[rewind]\nenabled = %d\ndepth = %d\ninterval = %d\n\n",
@@ -323,10 +335,14 @@ int app_config_save(const char *path)
     /* Local change: save_key / load_key, the keyboard state keys bound in
      * the pause menu (Controls). */
     fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n"
-        "save_key = %d\nload_key = %d\n\n",
+        "save_key = %d\nload_key = %d\nff = %s\nff_key = %d\nmenu = %s\nmenu_key = %d\n"
+        "states = %s\nstates_key = %d\nrewind_key = %d\nfullscreen = %s\nfullscreen_key = %d\n\n",
         s->enabled,input_shortcut_button_id(s->save_button),input_shortcut_button_id(s->load_button),
         input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct",
-        s->save_key,s->load_key);
+        s->save_key,s->load_key,input_shortcut_button_id(s->ff_button),s->ff_key,
+        input_shortcut_button_id(s->menu_button),s->menu_key,
+        input_shortcut_button_id(s->states_button),s->states_key,s->rewind_key,
+        input_shortcut_button_id(s->fs_button),s->fs_key);
 
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
     genesis_preloaded_mod_write_settings(f);

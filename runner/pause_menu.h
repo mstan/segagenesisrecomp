@@ -32,6 +32,10 @@ typedef enum PauseMenuId {
     PM_CTRL_PLAYER, PM_CTRL_DEVICE, PM_CTRL_PAD_TYPE, PM_CTRL_DEADZONE,
     PM_CTRL_RESET,
     PM_HOTKEY_SAVE, PM_HOTKEY_LOAD,        /* state save/load key + P1 pad button */
+    PM_HOTKEY_FF,                          /* fast forward key + P1 pad button */
+    PM_HOTKEY_MENU, PM_HOTKEY_STATES,      /* open this menu; save state browser */
+    PM_HOTKEY_REWIND, PM_HOTKEY_FULLSCREEN,/* rewind browser; fullscreen toggle */
+    PM_MOUSE_HIDE,                         /* fullscreen cursor hide delay, seconds */
     PM_BIND_FIRST,                         /* one row per Genesis button, */
     PM_BIND_LAST = PM_BIND_FIRST + 11,     /* in input_map.h GenesisButton order */
     PM_ID_COUNT

@@ -68,6 +68,12 @@ enum { INPUT_SHORTCUT_ORIGINAL=-2,INPUT_SHORTCUT_NONE=-1 };
 typedef struct InputShortcuts {
     int enabled,save_button,load_button,rewind_button,selector;
     int save_key,load_key;   /* Local change: keyboard scancodes, 0 = unbound */
+    int ff_key,ff_button;    /* Local change: hold for fast forward (scancode;
+                                pad button, ORIGINAL = Back on a 3-button pad) */
+    /* Local change: more pause-menu hotkeys. Keys are scancodes (menu_key is
+     * never 0: Esc). ORIGINAL buttons: states = Back+RB, rewind (rewind_button
+     * above) = Back+R3; menu and fullscreen have none. */
+    int menu_key,menu_button,states_key,states_button,rewind_key,fs_key,fs_button;
 } InputShortcuts;
 typedef struct InputMap {
     /* Host logical players; the Genesis bus still exposes two physical ports. */

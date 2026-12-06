@@ -49,6 +49,7 @@ typedef struct AppConfig {
     int pause_in_menu;      /* 1 = hold the game while the menu is open (stub: always held) */
     int edge_hud;           /* stub: anchor HUD to widescreen edges */
     int cheats_enabled;     /* master switch for cheats/<game>.cht (runner/cheats.c) */
+    int mouse_hide;         /* Local change: seconds (1..10) before the fullscreen cursor hides */
 } AppConfig;
 
 extern AppConfig g_app_config;

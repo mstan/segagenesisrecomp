@@ -643,11 +643,12 @@ static int display_logical_width(void)
     return s_screen_width == 256 ? 320 : s_screen_width;
 }
 
-/* Local change: in fullscreen, hide the mouse cursor after 8 seconds without
- * mouse activity; moving the mouse, a button or the wheel shows it again, as
- * does leaving fullscreen. The runner itself uses no mouse input. Call with
- * each polled event, and once per frame with ev == NULL. */
-#define CURSOR_AUTOHIDE_MS 8000u
+/* Local change: in fullscreen, hide the mouse cursor after MOUSE HIDE seconds
+ * (pause menu, Display; settings.ini [menu] mouse_hide, 1-10, default 8)
+ * without mouse activity; moving the mouse, a button or the wheel shows it
+ * again, as does leaving fullscreen. The runner itself uses no mouse input.
+ * Call with each polled event, and once per frame with ev == NULL. */
+#define CURSOR_AUTOHIDE_MS ((Uint32)(g_app_config.mouse_hide < 1 ? 1 : g_app_config.mouse_hide) * 1000u)
 static void cursor_autohide_update(SDL_Window *window, const SDL_Event *ev)
 {
     static Uint32 s_last_activity = 0;
@@ -2827,61 +2828,102 @@ static void pm_pad_bind_name(const GamepadBind *g, char *out, size_t cap)
 /* Local change: the SAVE STATE / LOAD STATE rows (Controls). Their keyboard
  * key is global; the controller side is upstream's player 1 controller state
  * shortcut (g_input_map.shortcuts), "original" being LB / RB. */
-static int *pm_hotkey_key(PauseMenuId id)
+/* The hotkey rows (Controls): a keyboard key for every player and a player 1
+ * controller button each. `shortcut`: the button belongs to upstream's
+ * controller state shortcuts and needs that switch on. `orig`: what an
+ * "original" button is (3-button pads; a 6-button pad uses Back as Mode). */
+typedef struct { int *key, *button; int shortcut; const char *orig; } PmHotkey;
+static const PauseMenuId s_pm_hotkeys[] = {
+    PM_HOTKEY_MENU, PM_HOTKEY_SAVE, PM_HOTKEY_LOAD, PM_HOTKEY_STATES,
+    PM_HOTKEY_REWIND, PM_HOTKEY_FULLSCREEN, PM_HOTKEY_FF };
+#define PM_HOTKEY_COUNT ((int)(sizeof s_pm_hotkeys / sizeof s_pm_hotkeys[0]))
+
+static int pm_hotkey(int id, PmHotkey *h)
 {
-    return id == PM_HOTKEY_SAVE ? &g_input_map.shortcuts.save_key : &g_input_map.shortcuts.load_key;
+    InputShortcuts *s = &g_input_map.shortcuts;
+    switch (id) {
+    case PM_HOTKEY_MENU:   *h = (PmHotkey){ &s->menu_key, &s->menu_button, 0, "-" }; return 1;
+    case PM_HOTKEY_SAVE:   *h = (PmHotkey){ &s->save_key, &s->save_button, 1, "LB" }; return 1;
+    case PM_HOTKEY_LOAD:   *h = (PmHotkey){ &s->load_key, &s->load_button, 1, "RB" }; return 1;
+    case PM_HOTKEY_STATES: *h = (PmHotkey){ &s->states_key, &s->states_button, 1, "BACK+RB" }; return 1;
+    case PM_HOTKEY_REWIND: *h = (PmHotkey){ &s->rewind_key, &s->rewind_button, 1, "BACK+R3" }; return 1;
+    case PM_HOTKEY_FULLSCREEN: *h = (PmHotkey){ &s->fs_key, &s->fs_button, 0, "-" }; return 1;
+    case PM_HOTKEY_FF:     *h = (PmHotkey){ &s->ff_key, &s->ff_button, 0, "BACK" }; return 1;
+    default: return 0;
+    }
 }
 
-static int *pm_hotkey_button(PauseMenuId id)
+static int pm_is_hotkey(int id) { PmHotkey h; return pm_hotkey(id, &h); }
+static int *pm_hotkey_key(PauseMenuId id) { PmHotkey h; pm_hotkey(id, &h); return h.key; }
+static int *pm_hotkey_button(PauseMenuId id) { PmHotkey h; pm_hotkey(id, &h); return h.button; }
+
+/* The menu must stay reachable from the keyboard: a cleared OPEN MENU key
+ * goes back to Esc (which no other row can take: it cancels binding). */
+static void pm_hotkey_keep_menu_key(void)
 {
-    return id == PM_HOTKEY_SAVE ? &g_input_map.shortcuts.save_button : &g_input_map.shortcuts.load_button;
+    if (g_input_map.shortcuts.menu_key <= 0) g_input_map.shortcuts.menu_key = SDL_SCANCODE_ESCAPE;
+}
+
+/* Take a key off every hotkey row (except `keep`). */
+static void pm_hotkeys_drop_key(int scancode, PauseMenuId keep)
+{
+    for (int i = 0; i < PM_HOTKEY_COUNT; ++i)
+        if (s_pm_hotkeys[i] != keep && *pm_hotkey_key(s_pm_hotkeys[i]) == scancode)
+            *pm_hotkey_key(s_pm_hotkeys[i]) = 0;
+    pm_hotkey_keep_menu_key();
+}
+
+/* Take a controller button off every hotkey row (except `keep`). */
+static void pm_hotkeys_drop_button(int button, PauseMenuId keep)
+{
+    for (int i = 0; i < PM_HOTKEY_COUNT; ++i)
+        if (s_pm_hotkeys[i] != keep && *pm_hotkey_button(s_pm_hotkeys[i]) == button)
+            *pm_hotkey_button(s_pm_hotkeys[i]) = INPUT_SHORTCUT_NONE;
 }
 
 static void pm_hotkey_label(PauseMenuId id, char *out, int cap)
 {
-    int sc = *pm_hotkey_key(id), code = *pm_hotkey_button(id);
+    PmHotkey h; pm_hotkey(id, &h);
+    int sc = *h.key, code = *h.button;
     const char *kn = sc ? SDL_GetScancodeName((SDL_Scancode)sc) : "";
     const char *pad = "-";
-    if (g_input_map.shortcuts.enabled) {
+    if (g_input_map.shortcuts.enabled || !h.shortcut) {
         if (code == INPUT_SHORTCUT_ORIGINAL)
-            pad = g_input_map.p[0].pad_type == PAD_6BUTTON ? "-" : id == PM_HOTKEY_SAVE ? "LB" : "RB";
+            pad = g_input_map.p[0].pad_type == PAD_6BUTTON ? "-" : h.orig;
         else if (code >= 0)
             pad = pm_pad_button_name(code);
     }
     snprintf(out, (size_t)cap, "%s / %s", (kn && kn[0]) ? kn : "-", pad);
 }
 
-/* A key on a state row leaves every player's buttons and the other row, so
- * one press never both saves and moves the game. */
+/* A key on a hotkey row leaves every player's buttons and the other hotkey
+ * rows, so one press never both saves and moves the game. */
 static void pm_bind_hotkey_key(PauseMenuId id, int scancode)
 {
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p)
         for (int i = 0; i < GB_COUNT; ++i)
             if (g_input_map.p[p].key[i] == scancode) g_input_map.p[p].key[i] = 0;
-    PauseMenuId other = id == PM_HOTKEY_SAVE ? PM_HOTKEY_LOAD : PM_HOTKEY_SAVE;
-    if (*pm_hotkey_key(other) == scancode) *pm_hotkey_key(other) = 0;
     *pm_hotkey_key(id) = scancode;
+    pm_hotkeys_drop_key(scancode, id);
 }
 
-/* A controller button on a state row becomes player 1's shortcut, taken off
- * player 1's buttons and the other shortcuts. */
+/* A controller button on a hotkey row becomes player 1's, taken off player
+ * 1's buttons and the other hotkey rows. */
 static void pm_bind_hotkey_pad(PauseMenuId id, int button)
 {
     PlayerInput *p1 = &g_input_map.p[0];
     for (int i = 0; i < GB_COUNT; ++i)
         if (p1->pad[i].kind == GP_BIND_BUTTON && p1->pad[i].code == button)
             memset(&p1->pad[i], 0, sizeof p1->pad[i]);
-    InputShortcuts *s = &g_input_map.shortcuts;
-    if (s->save_button == button) s->save_button = INPUT_SHORTCUT_NONE;
-    if (s->load_button == button) s->load_button = INPUT_SHORTCUT_NONE;
-    if (s->rewind_button == button) s->rewind_button = INPUT_SHORTCUT_NONE;
+    pm_hotkeys_drop_button(button, id);
     *pm_hotkey_button(id) = button;
-    s->enabled = 1;
+    PmHotkey h; pm_hotkey(id, &h);
+    if (h.shortcut) g_input_map.shortcuts.enabled = 1;
 }
 
 void pause_menu_host_bind_label(PauseMenuId id, char *out, int cap)
 {
-    if (id == PM_HOTKEY_SAVE || id == PM_HOTKEY_LOAD) { pm_hotkey_label(id, out, cap); return; }
+    if (pm_is_hotkey(id)) { pm_hotkey_label(id, out, cap); return; }
     int b = (int)id - PM_BIND_FIRST;
     if (b < 0 || b >= GB_COUNT) { snprintf(out, (size_t)cap, "?"); return; }
     const PlayerInput *pi = &g_input_map.p[s_pm_player];
@@ -2900,9 +2942,8 @@ static void pm_bind_key(int b, int scancode)
     PlayerInput *pi = &g_input_map.p[s_pm_player];
     for (int i = 0; i < GB_COUNT; ++i) if (pi->key[i] == scancode) pi->key[i] = 0;
     pi->key[b] = scancode;
-    /* Local change: and off the state keys (Controls: SAVE / LOAD STATE). */
-    if (g_input_map.shortcuts.save_key == scancode) g_input_map.shortcuts.save_key = 0;
-    if (g_input_map.shortcuts.load_key == scancode) g_input_map.shortcuts.load_key = 0;
+    /* Local change: and off the hotkey rows (Controls). */
+    pm_hotkeys_drop_key(scancode, PM_ID_COUNT);
 }
 
 static void pm_bind_pad(int b, GamepadBind g)
@@ -2918,7 +2959,8 @@ static void pm_bind_pad(int b, GamepadBind g)
         InputShortcuts *s = &g_input_map.shortcuts;
         if (s->save_button == g.code) s->save_button = INPUT_SHORTCUT_NONE;
         if (s->load_button == g.code) s->load_button = INPUT_SHORTCUT_NONE;
-        if (s->rewind_button == g.code) s->rewind_button = INPUT_SHORTCUT_NONE;
+        (void)s;
+        pm_hotkeys_drop_button(g.code, PM_ID_COUNT);
     }
 }
 
@@ -2974,6 +3016,8 @@ int pause_menu_host_available(PauseMenuId id)
     case PM_CHEATS_ENABLED: case PM_CHEAT_RELOAD: return !pm_netplay();
     case PM_CTRL_DEVICE: case PM_CTRL_PAD_TYPE: case PM_CTRL_RESET:
         return !pm_netplay();   /* pad type is session config online */
+    case PM_HOTKEY_SAVE: case PM_HOTKEY_LOAD: case PM_HOTKEY_STATES: case PM_HOTKEY_REWIND:
+        return !pm_netplay();   /* Local change: disabled online anyway */
     default: return 1;
     }
 }
@@ -3000,6 +3044,7 @@ int pause_menu_host_get(PauseMenuId id)
     case PM_EDGE_HUD:       return g_app_config.edge_hud;
     case PM_MENU_DIM:       return g_app_config.menu_dim;
     case PM_MENU_OPACITY:   return g_app_config.menu_opacity;
+    case PM_MOUSE_HIDE:     return g_app_config.mouse_hide;   /* Local change */
     case PM_INTEGER_SCALE:  return g_app_config.integer_scale;
     case PM_LINEAR_FILTER:  return g_app_config.linear_filter;
     case PM_RESOLUTION_SCALE:
@@ -3057,6 +3102,7 @@ int pause_menu_host_set(PauseMenuId id, int v)
     case PM_EDGE_HUD:      g_app_config.edge_hud = v != 0; return 1;          /* stub */
     case PM_MENU_DIM:      g_app_config.menu_dim = v; return 1;
     case PM_MENU_OPACITY:  g_app_config.menu_opacity = v; return 1;
+    case PM_MOUSE_HIDE:    g_app_config.mouse_hide = v < 1 ? 1 : v > 10 ? 10 : v; return 1;
     case PM_INTEGER_SCALE:
         g_app_config.integer_scale = v != 0;
         if (s_pm_renderer) SDL_RenderSetIntegerScale(s_pm_renderer, v ? SDL_TRUE : SDL_FALSE);
@@ -3156,21 +3202,21 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                 gamepad_handle_event(&ev);
                 cursor_autohide_update(s_pm_window, &ev);
                 if (ev.type == SDL_QUIT) { *running = 0; break; }
-                if (pause_menu_capture_id() == PM_HOTKEY_SAVE ||
-                    pause_menu_capture_id() == PM_HOTKEY_LOAD) {   /* Local change: state keys */
+                if (pm_is_hotkey(pause_menu_capture_id())) {   /* Local change: hotkeys */
                     PauseMenuId hk = (PauseMenuId)pause_menu_capture_id();
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
                         SDL_Scancode sc = ev.key.keysym.scancode;
                         if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
                         else if (sc == SDL_SCANCODE_DELETE) {
                             *pm_hotkey_key(hk) = 0;
+                            pm_hotkey_keep_menu_key();
                             *pm_hotkey_button(hk) = INPUT_SHORTCUT_NONE;
                             pause_menu_capture_end(PM_CAPTURE_CLEARED);
                         } else { pm_bind_hotkey_key(hk, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
                     } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
                         pm_bind_hotkey_pad(hk, ev.cbutton.button);
                         pause_menu_capture_end(PM_CAPTURE_BOUND);
-                    }   /* sticks and triggers can't be state shortcuts */
+                    }   /* sticks and triggers can't be hotkeys */
                     if (pause_menu_capture_id() < 0) {
                         prev_pad = gamepad_overlay_mask() | GP_OVERLAY_A | GP_OVERLAY_B;
                         capture_ended = SDL_GetTicks();
@@ -4604,19 +4650,22 @@ session_begin:;
 #endif
             if (ev.type == SDL_QUIT) { running = 0; window_close_requested = 1; break; }
             if (ev.type == SDL_KEYDOWN) {
+                /* Local change: STATE BROWSER / REWIND keys (Controls; F7 / F8). */
                 if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
-                    ev.key.keysym.sym == SDLK_F7) {
+                    g_input_map.shortcuts.states_key > 0 &&
+                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.states_key) {
                     overlay_request = 2; continue;
                 }
                 if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
-                    ev.key.keysym.sym == SDLK_F8) {
+                    g_input_map.shortcuts.rewind_key > 0 &&
+                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.rewind_key) {
                     overlay_request = 1; continue;
                 }
 #if !RECOMP_LAUNCHER
                 /* Local change: ESC opens the in-game menu (pause_menu.c)
                  * instead of quitting; Quit game is in the menu. Online the
                  * menu would stall the peers, so ESC still quits there. */
-                if (ev.key.keysym.sym == SDLK_ESCAPE) {
+                if ((int)ev.key.keysym.scancode == g_input_map.shortcuts.menu_key) {   /* OPEN MENU key */
                     if (!ev.key.repeat && !pm_netplay()) { pause_request = 1; continue; }
                     if (pm_netplay()) { running = 0; window_close_requested = 1; break; }
                     continue;
@@ -4632,7 +4681,9 @@ session_begin:;
                                     (mod & KMOD_ALT);
                     int cmd_f = (ev.key.keysym.sym == SDLK_f) &&
                                 (mod & (KMOD_GUI | KMOD_CTRL));
-                    if (ev.key.keysym.sym == SDLK_F11 || alt_enter || cmd_f) {
+                    int fs_key = g_input_map.shortcuts.fs_key > 0 &&   /* Local change: FULLSCREEN key */
+                                 (int)ev.key.keysym.scancode == g_input_map.shortcuts.fs_key;
+                    if (!ev.key.repeat && (fs_key || alt_enter || cmd_f)) {
                         /* Toggle between windowed and the CONFIGURED fullscreen
                          * mode (2 = exclusive, otherwise borderless-desktop) so
                          * the hotkey respects the launcher's tri-state choice.
@@ -4724,10 +4775,33 @@ session_begin:;
             if (shortcuts && g_input_map.shortcuts.rewind_button==INPUT_SHORTCUT_ORIGINAL &&
                 (pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)
                 overlay_request = 1;
-            else if (shortcuts && g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL &&
+            else if (shortcuts && g_input_map.shortcuts.states_button==INPUT_SHORTCUT_ORIGINAL &&
                      (pad & menu) == menu && (prev_overlay_pad & menu) != menu)
                 overlay_request = 2;
             prev_overlay_pad = pad;
+            /* Local change: player 1 controller buttons bound to OPEN MENU,
+             * STATE BROWSER and FULLSCREEN (Controls), on press. */
+            {
+                static uint32_t s_prev_hk = 0;
+                const InputShortcuts *hs = &g_input_map.shortcuts;
+                uint32_t hk = 0;
+                if (gamepad_p1_button_held(hs->menu_button)) hk |= 1u;
+                if (shortcuts && hs->states_button >= 0 && gamepad_p1_button_held(hs->states_button)) hk |= 2u;
+                if (gamepad_p1_button_held(hs->fs_button)) hk |= 4u;
+                uint32_t press = hk & ~s_prev_hk;
+                s_prev_hk = hk;
+                if (press && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+                    if ((press & 1u) && !pm_netplay()) pause_request = 1;
+                    if ((press & 2u) && !overlay_request && !input_gameplay_blocked()) overlay_request = 2;
+                    if (press & 4u) {
+                        Uint32 is_fs = SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        Uint32 want = (g_app_config.fullscreen == 2) ? SDL_WINDOW_FULLSCREEN
+                                                                     : SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        SDL_SetWindowFullscreen(window, genesis_android_fullscreen_flags(is_fs ? 0 : want));
+                        update_render_logical_size(renderer);
+                    }
+                }
+            }
             int rewind_press=gamepad_consume_rewind(),state_press=0;
             if(g_input_map.shortcuts.selector) {
                 int save=gamepad_consume_quicksave(),load=gamepad_consume_quickload();
@@ -4812,10 +4886,13 @@ session_begin:;
             }
         }
 
-        /* Tab OR controller Back = hold for turbo */
+        /* Hold for turbo: the FAST FORWARD key (default Tab) or controller
+         * button (default Back on a 3-button pad). Local change: bindable in
+         * the pause menu, Controls. */
         { const Uint8 *ks = SDL_GetKeyboardState(NULL);
+          int ffk = g_input_map.shortcuts.ff_key;
           int held = !input_gameplay_blocked() &&
-                     (ks[SDL_SCANCODE_TAB] || gamepad_turbo_held());
+                     ((ffk > 0 && ffk < SDL_NUM_SCANCODES && ks[ffk]) || gamepad_turbo_held());
           turbo = held ? 1 : (start_turbo ? 1 : 0);
           if (runtime_measure_frames) turbo = 0;
 #if GENESIS_HAS_RECOMP_NET

@@ -355,6 +355,11 @@ uint16_t gamepad_player_mask(int player)
            (pi->pad[b].code==g_input_map.shortcuts.save_button ||
             pi->pad[b].code==g_input_map.shortcuts.load_button ||
             pi->pad[b].code==g_input_map.shortcuts.rewind_button))continue;
+        if(!player && pi->pad[b].kind==GP_BIND_BUTTON &&   /* Local change */
+           (pi->pad[b].code==g_input_map.shortcuts.ff_button ||
+            pi->pad[b].code==g_input_map.shortcuts.menu_button ||
+            pi->pad[b].code==g_input_map.shortcuts.states_button ||
+            pi->pad[b].code==g_input_map.shortcuts.fs_button))continue;
         if (bind_held(c, &pi->pad[b], dz))
             m |= input_button_bit((GenesisButton)b);
     }
@@ -376,11 +381,26 @@ int gamepad_player_connected(int player)
         SDL_GameControllerGetAttached(s_pad[player]);
 }
 
+/* Local change: 1 while player 1's controller holds `button` (an SDL
+ * controller button; negative = none). */
+int gamepad_p1_button_held(int button)
+{
+    if (!s_pad[0] || button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX ||
+        !(g_input_map.p[0].device & INPUT_DEV_GAMEPAD)) return 0;
+    return SDL_GameControllerGetButton(s_pad[0], (SDL_GameControllerButton)button);
+}
+
 int gamepad_turbo_held(void)
 {
-    /* Player 1's Back/View button, 3-button mode only (6-button uses it for Mode). */
-    if (!s_pad[0] || g_input_map.p[0].pad_type == PAD_6BUTTON) return 0;
-    return SDL_GameControllerGetButton(s_pad[0], SDL_CONTROLLER_BUTTON_BACK);
+    /* Local change: player 1's FAST FORWARD button (pause menu, Controls).
+     * "original" is Back/View, 3-button mode only (6-button uses it for Mode). */
+    int b = g_input_map.shortcuts.ff_button;
+    if (!s_pad[0] || b == INPUT_SHORTCUT_NONE) return 0;
+    if (b == INPUT_SHORTCUT_ORIGINAL) {
+        if (g_input_map.p[0].pad_type == PAD_6BUTTON) return 0;
+        b = SDL_CONTROLLER_BUTTON_BACK;
+    }
+    return b >= 0 && SDL_GameControllerGetButton(s_pad[0], (SDL_GameControllerButton)b);
 }
 
 uint32_t gamepad_overlay_mask(void)

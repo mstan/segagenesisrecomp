@@ -17,7 +17,15 @@ this branch takes upstream's version.
   rows; Enable cheats starts off; and Controls has SAVE STATE / LOAD STATE
   rows: a keyboard key each (settings.ini `[controller.states]` `save_key`,
   `load_key`, SDL scancodes) plus player 1's controller state shortcut, both
-  using the STATE SLOT (saving is instant, loading a 1.5 s hold)
+  using the STATE SLOT (saving is instant, loading a 1.5 s hold). Display has
+  MOUSE HIDE (1-10 s before the fullscreen cursor hides, `[menu] mouse_hide`,
+  default 8) and Controls has FAST FORWARD, the hold-for-turbo key and
+  player 1 button that were fixed to Tab and Back (`ff_key`, `ff`, same
+  defaults). Controls also binds OPEN MENU (Esc, no button; a cleared key
+  goes back to Esc), STATE BROWSER (F7, Back+RB), REWIND (F8, Back+R3) and
+  FULLSCREEN (F11, no button; Alt+Enter and Ctrl+F stay): settings.ini
+  `menu_key`/`menu`, `states_key`/`states`, `rewind_key`/`rewind`,
+  `fullscreen_key`/`fullscreen`
 - the drag-and-drop recompiler (`dragdrop/`), switched to MinGW and Ninja
 - console region from the ROM file name (`GameSpec.console_region`,
   `machine_apply_header_region`)
@@ -65,9 +73,20 @@ this branch takes upstream's version.
   - main-program stack resets restart the game fiber
     (`genesis_sp_reload_from`)
   - `STOP` and `MOVEP` in the interpreter: Thunder Force IV, Landstalker
+  - interrupt handler redirects (`irq_redirected`, 6 Dec 2026): a handler
+    whose RTE returns on a stack of its own to other code abandons the
+    interrupted code, and the main program restarts there. Elemental
+    Master's V-int handler does this when START is pressed in the intro;
+    resuming the interrupted palette fade overwrote the handler's JMP in RAM
+    and the game ignored the controller from then on
+  - a restarted main program continues return addresses inside functions in
+    the interpreter, with calls to recompiled functions made natively and
+    no run limit (`m68k_interp_run_resume`): Elemental Master's main loop at
+    `$000C18`, reached after START on the title
 
-**Not carried over yet**: nested interrupts on the game fiber, interrupt
-handler redirects and register keep on interrupt exit, RTE inside fallback
+**Not carried over yet**: nested interrupts on the game fiber, the
+snapshot's interrupted-PC tracking for handler redirects (Ristar) and
+register keep on interrupt exit, RTE inside fallback
 runs, user mode, the HV counter during interrupt service, and the
 `force_interp` spec flag (upstream has an interpreter-only build profile
 instead; the Darius II and DJ Boy ports use the flag). They are listed in

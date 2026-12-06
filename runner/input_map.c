@@ -44,7 +44,10 @@ static void set_btn(PlayerInput *pi, GenesisButton b, int scancode, int pad_butt
 void input_map_init_defaults(void)
 {
     memset(&g_input_map, 0, sizeof(g_input_map));
-    g_input_map.shortcuts=(InputShortcuts){1,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,0};
+    g_input_map.shortcuts=(InputShortcuts){1,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,0,
+        0,0,43 /* SDL_SCANCODE_TAB */,INPUT_SHORTCUT_ORIGINAL,
+        41 /* ESCAPE */,INPUT_SHORTCUT_NONE,64 /* F7 */,INPUT_SHORTCUT_ORIGINAL,
+        65 /* F8 */,68 /* F11 */,INPUT_SHORTCUT_NONE};
     s_gameplay_blocked = 0;
 
     PlayerInput *p1 = &g_input_map.p[0];
