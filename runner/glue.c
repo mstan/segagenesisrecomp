@@ -57,7 +57,11 @@ int genesis_game_instruction_hook(uint32_t pc)
 
 void recomp_push_return(uint32_t ret_addr)
 {
-    if (g_game_layout.initial_ssp && g_cpu.A[7] > g_game_layout.initial_ssp)
+    /* Local change: compare the 24-bit address. LEA $FE00.W,A7 leaves
+     * A7 = $FFFFFE00 (sign-extended), which is $FFFE00 on the 68000's bus;
+     * as a 32-bit value it looked above initial_ssp and was clamped, moving
+     * Sonic 3 & Knuckles' stack onto RAM it uses for data. */
+    if (g_game_layout.initial_ssp && (g_cpu.A[7] & 0xFFFFFFu) > g_game_layout.initial_ssp)
         g_cpu.A[7] = g_game_layout.initial_ssp;
 
     g_cpu.A[7] -= 4;
@@ -963,9 +967,24 @@ static int interleave_irq_on(void) {
 uint32_t g_68k_stamp_rebase = 0;
 extern uint32_t machine_z80_stamp(void);   /* raster cursor, master cycles */
 
+/* Local change: deliver an interrupt on the stack the interrupted code is
+ * using, as the 68000 does (the supervisor stack, also from user mode).
+ * Sonic 3 & Knuckles has an SSP of 0 and sets its stack to $FFFE00 in code;
+ * on the fixed intr_stack its handlers ran at the top of RAM, where it keeps
+ * variables, and the title screen never started. intr_stack stays the
+ * fallback when A7 is outside work RAM. */
+static uint32_t irq_delivery_stack(void)
+{
+    uint32_t a7 = ((g_cpu.SR & 0x2000u) ? g_cpu.A[7] : g_cpu.USP) & 0xFFFFFFu;
+    if (a7 == 0) a7 = 0x1000000u;           /* $FFFFFFFF+1 wraps to 0 */
+    if (a7 >= 0xFF0100u && a7 <= 0x1000000u && !(a7 & 1u))
+        return a7;
+    return g_game_layout.intr_stack;
+}
+
 static void own_deliver_vint(GVDP *vdp)
 {
-    const uint32_t STK = g_game_layout.intr_stack;
+    const uint32_t STK = irq_delivery_stack();   /* Local change */
     uint32_t byteoff = (STK - 256u) & 0xFFFFu;
     uint8_t save[256];
     M68KState saved = g_cpu;
@@ -1066,7 +1085,7 @@ static void own_deliver_vint(GVDP *vdp)
  * than re-entering. */
 static void own_run_handler_interleaved(int level, GVDP *vdp)
 {
-    const uint32_t STK = g_game_layout.intr_stack;
+    const uint32_t STK = irq_delivery_stack();   /* Local change */
     uint32_t byteoff = (STK - 256u) & 0xFFFFu;
     uint8_t save[256];
     M68KState saved = g_cpu;
@@ -1162,7 +1181,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         s_own_hint_latched = 1;
     } else if (level == 4) {
         s_own_hint_latched = 0;
-        const uint32_t STK = g_game_layout.intr_stack;
+        const uint32_t STK = irq_delivery_stack();   /* Local change */
         uint32_t byteoff = (STK - 256u) & 0xFFFFu;
         uint8_t save[256];
         M68KState saved = g_cpu;
@@ -1329,7 +1348,7 @@ void glue_yield_for_vblank(void)
      * A7 can drift above initial_SSP if a mode handler's internal
      * restart bypasses the dispatch's A7 pop, accumulating +4 per
      * restart. Clamp to prevent stack/variable collision. */
-    if (g_cpu.A[7] > g_game_layout.initial_ssp)
+    if ((g_cpu.A[7] & 0xFFFFFFu) > g_game_layout.initial_ssp)   /* Local change: 24-bit, see recomp_push_return */
         g_cpu.A[7] = g_game_layout.initial_ssp;
     s_game_yielded_vblank = 1;
     if (s_state_requested && g_game_spec.state_at_boundary && g_game_spec.state_at_boundary())
@@ -1954,12 +1973,49 @@ static int z80_no_progress_bound(uint32_t addr)
     return 0;
 }
 
+/* Local change: 68K polling of a Z80 RAM flag across bus request/release.
+ * A driver handshake like Thunder Force II's requests the Z80 bus, reads a
+ * busy flag in Z80 RAM, and if it is still set releases the bus and retries at
+ * once. On hardware the Z80 runs during the short release window; here it
+ * only advances in scheduler slices, which never see the bus released when
+ * release and re-request fall in the same chunk, so the flag never clears.
+ * When the bus is released right after repeated reads of one Z80 RAM address
+ * within a frame, yield so one scanline passes with the Z80 running. Reads of
+ * the SMPS mailbox ($A01FFD/$A01FFF) without the bus keep their own handling
+ * in m68k_read8. */
+static uint32_t s_z80ram_poll_addr  = 0;
+static int      s_z80ram_poll_count = 0;
+static uint64_t s_z80ram_poll_frame = 0;
+static void z80ram_poll_note(uint32_t byte_addr)
+{
+    if (byte_addr < 0xA00000u || byte_addr >= 0xA02000u)
+        return;
+    if ((byte_addr == 0xA01FFDu || byte_addr == 0xA01FFFu) && !g_machine.bus.z80_busreq)
+        return;
+    if (byte_addr == s_z80ram_poll_addr && g_frame_count == s_z80ram_poll_frame) {
+        s_z80ram_poll_count++;
+    } else {
+        s_z80ram_poll_addr = byte_addr;
+        s_z80ram_poll_count = 1;
+        s_z80ram_poll_frame = g_frame_count;
+    }
+}
+static void z80_bus_release_poll_yield(void)
+{
+    if (s_z80ram_poll_count < 3 || g_frame_count != s_z80ram_poll_frame) return;
+    if (!s_interleave_active || s_in_vblank_service || !s_main_fiber) return;
+    s_watchdog_counter = 0;
+    { char stack_marker; game_stack_note("z80-release-poll", &stack_marker); }
+    yield_to_main(GLUE_YIELD_Z80POLL);
+}
+
 uint16_t m68k_read16(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 0, 0);
     bus_ring_push(byte_addr, 1);
     z80_sync_for_68k_access(byte_addr, 2);
+    z80ram_poll_note(byte_addr);   /* Local change */
     if (byte_addr == 0xA11100u) {
         uint16_t ack = gbus_read16(&g_machine.bus, byte_addr);
         HYBRID_BUMP_CYCLES();
@@ -2001,6 +2057,7 @@ uint8_t m68k_read8(uint32_t byte_addr)
         HYBRID_BUMP_CYCLES();
         return ack;
     }
+    z80ram_poll_note(byte_addr);   /* Local change */
     /* Z80 RAM sync polls — the SMPS sound driver must actually advance
      * before changing its ready flags. In native
      * mode the game fiber can run thousands of instructions without
@@ -2100,6 +2157,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
         g_mem_write_trace_fn(byte_addr + 1u, (uint8_t)val,        g_audio_cycle_counter);
     }
     gbus_write16(&g_machine.bus, byte_addr, val);
+    if (byte_addr == 0xA11100u && !(val & 0x0100u)) z80_bus_release_poll_yield();   /* Local change */
 }
 
 void m68k_write8(uint32_t byte_addr, uint8_t val)
@@ -2120,6 +2178,7 @@ void m68k_write8(uint32_t byte_addr, uint8_t val)
     if (g_mem_write_trace_fn)
         g_mem_write_trace_fn(byte_addr, val, g_audio_cycle_counter);
     gbus_write8(&g_machine.bus, byte_addr, val);
+    if (byte_addr == 0xA11100u && !(val & 0x01u)) z80_bus_release_poll_yield();   /* Local change */
 }
 
 void m68k_write32(uint32_t byte_addr, uint32_t val)

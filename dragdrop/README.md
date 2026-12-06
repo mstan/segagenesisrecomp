@@ -5,9 +5,8 @@ executable with one drag and drop.
 
 > **On this branch** the tool builds against current upstream, which does not
 > yet have most of the engine fixes described below (see "Branch
-> `local-changes`" in `LOCAL_CHANGES.md`). Games that needed them, such as
-> Sonic 3 & Knuckles, the Thunder Force games, Marble Madness and
-> Landstalker, don't run yet. `engine-changes.patch` is the snapshot's
+> `local-changes`" in `LOCAL_CHANGES.md`). Games that need the rest, such as
+> Thunder Force IV, Marble Madness and Landstalker, don't run yet. `engine-changes.patch` is the snapshot's
 > change set against the 28 Nov engine, kept as the reference for porting.
 
 ```

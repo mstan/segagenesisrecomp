@@ -30,14 +30,23 @@ this branch takes upstream's version.
   recompiler emits calls to it and `genesis_runtime.h` declares it, but no
   file defines it, so any port whose code uses `STOP` failed to link
   (Gunstar Heroes, Thunder Force IV).
+- core fixes ported to upstream's design (6 Dec 2026):
+  - Z80 poll yield on bus release (`z80ram_poll_note`,
+    `z80_bus_release_poll_yield`): Thunder Force II's driver handshake
+  - interpreter handler runs may execute work-RAM code
+    (`m68k_interp_run_handler`): Thunder Force II and III
+  - 24-bit A7 compares in the stack clamps: Sonic 3 & Knuckles
+  - interrupts delivered on the interrupted code's stack
+    (`irq_delivery_stack`): Sonic 3 & Knuckles
 
-**Not carried over yet**: the snapshot's core fixes in `runner/glue.c` and
-`runner/m68k_interp.c`: TRAP as an exception, nested interrupts on the game
-fiber, real exception frames and handler redirects, RTE inside fallback
+**Not carried over yet**: the snapshot's other core fixes in `runner/glue.c`
+and `runner/m68k_interp.c`: TRAP as an exception, nested interrupts on the
+game fiber, real exception frames and handler redirects, RTE inside fallback
 runs, stack resets and reloads, user mode, HV counter during interrupt
-service, `MOVEP` in the interpreter, Z80 poll yields, the `force_interp`
-spec flag (upstream has an interpreter-only build profile instead) and the
-related recompiler changes in `external/m68k-recomp-core`. They are listed in
+service, `MOVEP` in the interpreter, the `force_interp` spec flag (upstream
+has an interpreter-only build profile instead), and the recompiler changes in
+`external/m68k-recomp-core` (`RTE` outside interrupts, push counting,
+skipped returns) with the runtime calls they emit. They are listed in
 the sections below, which describe the snapshot, and in
 `dragdrop/engine-changes.patch` (against the 28 Nov engine), and need porting
 to upstream's new design one at a time.
@@ -50,12 +59,13 @@ counts against the snapshot):
 
 | Result | Games |
 |---|---|
-| Same as the snapshot | Sonic 1, Shinobi, Phelios, Target Earth, Gunstar Heroes |
-| Close (small differences) | Golden Axe, Rocket Knight Adventures |
-| Broken | Sonic 3 & Knuckles, Thunder Force II, III and IV (black screen), Marble Madness (black after the second screen), Landstalker (exits after the first screen) |
+| Same as the snapshot | Sonic 1, Shinobi, Phelios, Target Earth, Gunstar Heroes, Sonic 3 & Knuckles |
+| Runs, small differences | Golden Axe, Rocket Knight Adventures, Thunder Force II and III |
+| Broken | Thunder Force IV (black screen), Marble Madness (black after the second screen), Landstalker (exits after the first screen) |
 
-Each broken game fails the same way on unmodified upstream, so the missing
-core fixes above are the cause, not this merge.
+Each game that was broken before the ported fixes failed the same way on
+unmodified upstream, so missing core fixes are the cause, not this merge.
+The three still broken need the recompiler changes listed above.
 
 The rest of this file describes the snapshot as it was before this branch.
 

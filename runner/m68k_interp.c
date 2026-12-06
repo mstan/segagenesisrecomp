@@ -1489,7 +1489,10 @@ M68kiStatus m68k_interp_run_handler(uint32_t entry_pc) {
     int trap_depth = 0;   /* TRAPs taken inside the handler, not yet RTE'd */
     for (;;) {
         uint32_t pc = g_cpu.PC & 0xFFFFFFu;
-        if (pc >= ROM_SIZE) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
+        /* Local change: handlers may run code in work RAM (Thunder Force
+         * II/III jump to a routine they copied to $FFxxxx), as the other
+         * interpreter loops allow (pc_fetchable). */
+        if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
         if (interp_game_hook(pc)) {
             /* Implicit RTS; at depth 0 it ends the handler body like RTE. */
             if (depth == 0) return M68KI_OK;
