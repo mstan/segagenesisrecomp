@@ -67,6 +67,18 @@ def check(title, args):
         frontend = providers[0].parent.parent / 'runner/cd/app_frontend.c'
         if not frontend.is_file() or 'app_config_machine_mods_supported(title->view_create!=NULL,0,0,0,settings_path)' not in frontend.read_text():
             return False
+        cd = frontend.parent
+        required = {'app_frontend.c': ('genesis_preloaded_mod_initialize',),
+                    'app.c': ('segacd_mod_initialize', 'segacd_mod_bind_machine', 'genesis_preloaded_mod_bind_image'),
+                    'app_mods.cpp': ('rmod_bind_plan', 'rmod_apply', 'main-ram', 'prg-ram', 'word-ram', 'z80-ram')}
+        for filename, calls in required.items():
+            source = cd / filename
+            if not source.is_file() or not all(call in source.read_text() for call in calls):
+                return False
+        if 'app_mods.cpp' not in providers[0].read_text():
+            return False
+        if not program.get('bios_only', False) and 'segacd_mod_program' not in (cd/'original_inputs.cpp').read_text():
+            return False
         bodies = '\n'.join((title / path).read_text() for path in program.get('sources', [])
                            if (title / path).is_file())
         initializer = re.search(r'const\s+SegaCDAppTitle\s+segacd_app_title\s*=\s*\{(.*?)\};', bodies, re.S)
