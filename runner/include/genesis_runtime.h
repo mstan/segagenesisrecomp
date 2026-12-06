@@ -154,6 +154,17 @@ void genesis_reset_devices(void);
  * runtime yields to the VBlank fiber so frame-pacing keeps moving and
  * the next service_vblank() raises VBlank/HBlank IRQs. */
 void genesis_stop_until_interrupt(uint16_t sr_imm);
+/* Local change: runtime half of the local recompiler changes (runner/glue.c). */
+void genesis_rte_signal(void);
+int m68k_trap_exception(uint8_t vec, uint32_t return_pc);
+int genesis_skipped_return_slots(int bytes);
+int genesis_rts_to_pushed_code(void);
+int genesis_code_addr(uint32_t addr);
+void genesis_run_pushed_continuations(uint32_t slot);
+void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp);
+void glue_check_vblank_at(uint32_t next_pc);
+uint16_t glue_peek16(uint32_t addr);
+uint32_t glue_peek32(uint32_t addr);
 
 /* ---- VDP Interface ---- */
 void vdp_write_data(uint16_t val);

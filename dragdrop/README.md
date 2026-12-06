@@ -3,11 +3,12 @@
 Turn a Sega Genesis / Mega Drive **cartridge** ROM into a native Windows
 executable with one drag and drop.
 
-> **On this branch** the tool builds against current upstream, which does not
-> yet have most of the engine fixes described below (see "Branch
-> `local-changes`" in `LOCAL_CHANGES.md`). Games that need the rest, such as
-> Thunder Force IV, Marble Madness and Landstalker, don't run yet. `engine-changes.patch` is the snapshot's
-> change set against the 28 Nov engine, kept as the reference for porting.
+> **On this branch** the tool builds against current upstream with most of
+> the engine fixes described below ported to it (see "Branch `local-changes`"
+> in `LOCAL_CHANGES.md`). Not ported yet: the `force_interp` flag (used by the
+> Darius II and DJ Boy ports) and a few interrupt details. `engine-changes.patch`
+> is the snapshot's change set against the 28 Nov engine, kept as the reference
+> for porting.
 
 ```
 dragdrop\

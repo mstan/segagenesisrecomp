@@ -595,6 +595,15 @@ static void interp_drive_mainloop(uint32_t entry_pc) {
     }
 }
 
+/* Local change: main-program stack resets (genesis_sp_reload_from). A pending
+ * restart is applied by glue_run_game_chunk on the scheduler side; the
+ * restarted fiber keeps the registers and unwinds pending guest returns. */
+static int      s_sp_reset_pending = 0;   /* restart requested by the game fiber */
+static uint32_t s_sp_reset_pc = 0;        /* where the main program continues */
+static int      s_sp_reset_resume = 0;    /* the current resume is such a restart */
+static uint32_t s_guest_stack_base = 0;   /* 24-bit stack top the main program started at */
+static uint32_t stack_norm(uint32_t a) { return ((a - 1u) & 0xFFFFFFu) + 1u; }
+
 /* Game fiber entry point. */
 static void game_fiber_func(void *param)
 {
@@ -656,10 +665,28 @@ static void game_fiber_func(void *param)
                     g_game_spec.short_name, exit_pc);
             for (;;) yield_to_main(GLUE_YIELD_HALT);
         }
+        const int sp_reset = s_sp_reset_resume;   /* Local change */
+        s_sp_reset_resume = 0;
+        if (sp_reset) s_guest_stack_base = stack_norm(g_cpu.A[7]);
         if (g_game_spec.call_resume)
             g_game_spec.call_resume(resume_pc);
         else
             recomp_call_addr(resume_pc);
+        /* Local change: after a stack reset, native code that returns while
+         * the guest is still inside calls (Landstalker returns from $0399CC
+         * with $039942 pending) continues at the return address on the stack,
+         * level by level, as the 68000 does. A stack reset to $0 stops at the
+         * ROM's zero SSP vector. */
+        while (sp_reset) {
+            uint32_t rl = g_game_spec.expected_rom_size
+                              ? g_game_spec.expected_rom_size : (uint32_t)sizeof(g_rom);
+            uint32_t ret = glue_peek32(g_cpu.A[7]) & 0xFFFFFFu;
+            if (ret == 0 || (ret & 1u) || ret >= rl)
+                break;
+            g_rte_pending = 0;
+            g_cpu.A[7] += 4;
+            recomp_call_addr(ret);
+        }
         if (g_game_spec.dispatch_main_loop_pc) {
             uint32_t setup_pc = g_game_spec.resume_dispatch_setup_pc & 0xFFFFFFu;
             uint32_t dispatch_pc = g_game_spec.dispatch_main_loop_pc & 0xFFFFFFu;
@@ -685,6 +712,7 @@ static void game_fiber_func(void *param)
                   | ((uint32_t)g_rom[2] <<  8)
                   |  (uint32_t)g_rom[3];
     g_cpu.SR  = 0x2700u;
+    s_guest_stack_base = stack_norm(g_cpu.A[7]);   /* Local change */
 
     if (genesis_force_interp()) {
         uint32_t entry = m68k_read32(4) & 0xFFFFFFu;   /* 68K reset vector */
@@ -781,6 +809,15 @@ void glue_run_game_chunk(uint32_t cycles)
     if (s_state_parked && !state_boundary_frame_end()) return;
     if (!s_game_running || !s_game_fiber)
         return;
+    if (s_sp_reset_pending) {
+        /* Local change: restart the main program where it reset its stack
+         * (genesis_sp_reload_from), keeping its registers. */
+        M68KState keep = g_cpu;
+        s_sp_reset_pending = 0;
+        glue_restart_game_fiber(s_sp_reset_pc);
+        g_cpu = keep;
+        s_sp_reset_resume = 1;
+    }
     if (s_game_yielded_vblank)
         return;
 #if SONIC_REVERSE_DEBUG
@@ -3045,4 +3082,254 @@ void genesis_dbg_snd(void)
     fprintf(stderr, " | ym68=%u ymz80=%u z80psg=%u z80nz=%d rst_off=%d busreq=%d",
             g_snddbg_ym68, g_snddbg_ymz80, g_snddbg_psg, nz,
             g_machine.bus.z80_reset_off, g_machine.bus.z80_busreq);
+}
+
+/* =========================================================================
+ * Local change: runtime half of the local recompiler changes
+ * (external/m68k-recomp-core, branch local-changes). Generated code calls
+ * these for RTE, for RTS after a routine popped or pushed beyond its own
+ * frame, after calls that return with extra code addresses on the stack, and
+ * after LEA/MOVEA loads of A7.
+ * ========================================================================= */
+
+/* 1 when `pc` directly follows a JSR/BSR (a return address), or a TRAP (the
+ * return PC of a TRAP's exception frame). */
+static int rte_target_follows_call(uint32_t pc)
+{
+    pc &= 0xFFFFFFu;
+    if (pc < 2 || (pc & 1u)) return 0;
+    uint16_t w2 = glue_peek16(pc - 2u);
+    if ((w2 & 0xFF00u) == 0x6100u && (w2 & 0xFFu) != 0 && (w2 & 0xFFu) != 0xFFu) return 1; /* BSR.S       */
+    if ((w2 & 0xFFF8u) == 0x4E90u) return 1;                                            /* JSR (An)    */
+    if ((w2 & 0xFFF0u) == 0x4E40u) return 1;                                            /* TRAP #n     */
+    if (pc >= 4) {
+        uint16_t w4 = glue_peek16(pc - 4u);
+        if (w4 == 0x6100u || w4 == 0x4EB8u || w4 == 0x4EBAu || w4 == 0x4EBBu) return 1; /* BSR.W / JSR (xxx).W / d16(PC) / d8(PC,Xn) */
+        if ((w4 & 0xFFF8u) == 0x4EA8u || (w4 & 0xFFF8u) == 0x4EB0u) return 1;         /* JSR d16(An) / d8(An,Xn) */
+    }
+    if (pc >= 6 && glue_peek16(pc - 6u) == 0x4EB9u) return 1;                           /* JSR (xxx).L */
+    return 0;
+}
+
+static uint32_t loaded_rom_limit(void)
+{
+    return g_game_spec.expected_rom_size ? g_game_spec.expected_rom_size
+                                         : (uint32_t)sizeof(g_rom);
+}
+
+/* Return addresses in the stack range [lo, hi): ROM addresses that directly
+ * follow a JSR/BSR. Everything else there (saved registers, locals,
+ * arguments) is data. */
+static int count_return_slots(uint32_t lo, uint32_t hi)
+{
+    uint32_t rl = loaded_rom_limit();
+    int n = 0;
+    for (uint32_t a = lo; a + 4u <= hi; ) {
+        uint32_t w = glue_peek32(a) & 0xFFFFFFu;
+        if (w < rl && rte_target_follows_call(w)) { ++n; a += 4u; }
+        else a += 2u;
+    }
+    return n;
+}
+
+/* An RTS whose routine popped `bytes` beyond its own frame skips the native
+ * callers whose return slots were in that range. bytes / 4 treats popped
+ * saved registers as return slots (Landstalker's $023080 exit pops one return
+ * address plus 60 bytes of its caller's registers). Keep bytes / 4 when no
+ * return address is found. */
+int genesis_skipped_return_slots(int bytes)
+{
+    if (bytes < 4 || bytes > 0x400) return bytes >= 4 ? bytes / 4 : 0;
+    uint32_t hi = g_cpu.A[7];
+    int n = count_return_slots(hi - (uint32_t)bytes, hi);
+    return n ? n : bytes / 4;
+}
+
+/* 1 when `addr` can be a return target: even, and in the loaded ROM past the
+ * vector table or in work RAM. Generated JSR epilogues follow a rewritten
+ * return slot only to such an address. */
+int genesis_code_addr(uint32_t addr)
+{
+    addr &= 0xFFFFFFu;
+    if (addr & 1u) return 0;
+    return (addr >= 0x200u && addr < loaded_rom_limit()) || addr >= 0xFF0000u;
+}
+
+/* An RTS pops whatever is on top of the stack. A routine can push a code
+ * address and leave through RTS, which then jumps there (Golden Axe's menus:
+ * PEA $3CD8 then RTS). Generated RTS calls this when its stack accounting
+ * says the routine pushed at least a longword more than it popped. It pops
+ * and tail-jumps only to an even ROM code address that does not follow a
+ * JSR/BSR; a real return address keeps the plain return. */
+int genesis_rts_to_pushed_code(void)
+{
+    uint32_t rl = loaded_rom_limit();
+    uint32_t t = glue_peek32(g_cpu.A[7]) & 0xFFFFFFu;
+    if (t < 0x200u || t >= rl || (t & 1u) || rte_target_follows_call(t))
+        return 0;
+    g_cpu.A[7] += 4;
+    recomp_tail_call(t);
+    return 1;
+}
+
+/* A callee can return with code addresses it pushed still on the stack (PEA
+ * continuations on paths that meet at a shared RTS; Golden Axe's player
+ * routine at $7028). On a 68000 every RTS pops the next one. The call
+ * epilogue calls this when the callee returned with A7 below its return slot:
+ * if every extra longword is an even ROM code address that does not follow a
+ * JSR/BSR, they run in order, and the return slot is then handled as usual. */
+void genesis_run_pushed_continuations(uint32_t slot)
+{
+    if (g_rte_pending) return;
+    uint32_t rl = loaded_rom_limit();
+    uint32_t s = slot & 0xFFFFFFu, a7 = g_cpu.A[7] & 0xFFFFFFu;
+    if (a7 >= s || s - a7 > 0x40u || ((s - a7) & 3u)) return;
+    for (uint32_t p = a7; p < s; p += 4) {
+        uint32_t t = glue_peek32(p) & 0xFFFFFFu;
+        if (t < 0x200u || t >= rl || (t & 1u) || rte_target_follows_call(t))
+            return;
+    }
+    while ((g_cpu.A[7] & 0xFFFFFFu) < s && !g_rte_pending) {
+        uint32_t t = glue_peek32(g_cpu.A[7]) & 0xFFFFFFu;
+        if (t < 0x200u || t >= rl || (t & 1u) || rte_target_follows_call(t))
+            return;
+        g_cpu.A[7] += 4;
+        recomp_call_addr(t);
+    }
+}
+
+/* Generated RTE (SR and PC already popped). Inside interrupt delivery,
+ * g_rte_pending points at the delivery's own flag: raise it so the handler's
+ * call chain unwinds. In the main program there is no exception to return
+ * from, and the RTE is either a subroutine return that also restores SR (the
+ * popped PC follows a JSR/BSR or TRAP: the C caller just continues) or a jump
+ * (code pushes a target and SR, then RTEs to it: dispatch it like a computed
+ * JMP). Thunder Force IV's boot does both; unwinding every caller made its
+ * entry point return. */
+void genesis_rte_signal(void)
+{
+    if (g_rte_pending_ptr != &s_rte_real) {
+        *g_rte_pending_ptr = 1;
+        return;
+    }
+    if (!rte_target_follows_call(g_cpu.PC))
+        recomp_tail_call(g_cpu.PC & 0xFFFFFFu);
+}
+
+/* After LEA/MOVEA loads A7 from a source other than A7. When the new value is
+ * at or above the stack base the main program started with, the whole guest
+ * stack is discarded and on a 68000 no pending return can be taken again,
+ * but the native frames of the recompiled callers are still live. Landstalker
+ * does LEA $0.W,SP at $0004DC to restart its boot sequence inside the old
+ * call chain; returning into that chain later popped A7 past the top of RAM.
+ * Restart the game fiber at the next instruction with the registers as they
+ * are. A reload to the value A7 already had discards nothing (Ristar's main
+ * loop does MOVEA.L #$FFFE00,A7 each pass) and is ignored, as are reloads in
+ * interrupt handlers, where a stack switch is the handler's own business. */
+void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp)
+{
+    if (stack_norm(prev_sp) == stack_norm(g_cpu.A[7])) return;
+    if (!s_main_fiber || !s_game_fiber || !s_game_running || s_state_parked ||
+        s_sp_reset_pending || s_in_vblank_service || s_irq_in_progress ||
+        fiber_current() != s_game_fiber || !s_guest_stack_base)
+        return;
+    if (stack_norm(g_cpu.A[7]) < s_guest_stack_base) return;
+    fprintf(stderr, "[SP] main program reset its stack (A7=$%06X) before $%06X: "
+            "restarting it there\n", (unsigned)(g_cpu.A[7] & 0xFFFFFFu),
+            (unsigned)(next_pc & 0xFFFFFFu));
+    s_sp_reset_pc = next_pc & 0xFFFFFFu;
+    s_sp_reset_pending = 1;
+    s_watchdog_counter = 0;
+    yield_to_main(GLUE_YIELD_IRQPOLL);
+    /* Not reached: the scheduler resets this fiber before resuming it. */
+}
+
+/* Generated cycle accounting at an instruction whose next 68000 PC is known.
+ * The snapshot pushes that PC in the interrupt frame; upstream already builds
+ * precise frames itself, so this is the plain check. */
+void glue_check_vblank_at(uint32_t next_pc)
+{
+    (void)next_pc;
+    glue_check_vblank();
+}
+
+/* Local change: TRAP #n (vector $20-$2F) as a real 68000 exception: push the
+ * return PC and SR on the supervisor stack, set S (clear T), and run the
+ * vector's handler as a nested call that ends at its RTE. The generated RTE
+ * pops SR and PC and raises g_rte_pending, which is redirected to a local
+ * flag here so only this handler's call chain unwinds. Generated code
+ * continues inline when the handler resumed at return_pc; a handler that
+ * returned elsewhere (past an inline parameter, as Landstalker's TRAP #0
+ * does) becomes a tail call (return value 1 tells the caller to return). */
+/* A TRAP handler may return somewhere other than the instruction after the
+ * TRAP: Landstalker's TRAP #0 at $0399DC reads parameters stored inline after
+ * it and returns past them, to $0399E4 inside the same routine. That address
+ * is no function entry, and the floor declines it as a tail call because A7
+ * points at the routine's locals, not at a return slot. Interpret the rest of
+ * the routine to its own return instead: the capsule stops at the depth-0
+ * RTS without popping, so the native caller pops the slot as usual. Returns
+ * 1 when the generated code must return. */
+static int trap_continue_at(uint32_t pc)
+{
+    pc &= 0xFFFFFFu;
+    if (!s_in_floor && is_interior_label(pc)) {
+        M68KState keep = g_cpu;
+        uint32_t exit_pc = 0;
+        s_in_floor = 1;
+        M68kiStatus st = m68k_interp_run_framed(pc, &exit_pc);
+        s_in_floor = 0;
+        gunit_add(GUNIT_FLOOR_RUNS, 1);
+        gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
+        if (st == M68KI_OK)
+            return 1;
+        g_cpu = keep;
+        fprintf(stderr, "[TRAP] return to $%06X: interpreter stopped (status %d, opcode $%04X at $%06X)\n",
+                (unsigned)pc, (int)st, g_m68ki_bad_op, g_m68ki_bad_pc);
+    }
+    recomp_tail_call(pc);
+    return 1;
+}
+
+int m68k_trap_exception(uint8_t vec, uint32_t return_pc)
+{
+    const uint16_t sr = g_cpu.SR;
+    if (!(sr & 0x2000u)) {
+        fprintf(stderr, "[TRAP] vector %u from user mode (SR=%04X, return $%06X): "
+                "supervisor stack switch not modelled - abort\n",
+                (unsigned)vec, (unsigned)sr, (unsigned)(return_pc & 0xFFFFFFu));
+        fflush(stderr);
+        abort();
+    }
+    const uint32_t handler = m68k_read32((uint32_t)vec * 4u) & 0xFFFFFFu;
+    g_cpu.A[7] -= 4; m68k_write32(g_cpu.A[7], return_pc & 0xFFFFFFu);
+    g_cpu.A[7] -= 2; m68k_write16(g_cpu.A[7], sr);
+    g_cpu.SR = (uint16_t)((sr | 0x2000u) & ~0x8000u);
+    int trap_rte = 0;
+    int *saved_rte_ptr = g_rte_pending_ptr;
+    g_rte_pending_ptr = &trap_rte;
+    const uint32_t frame_sp = g_cpu.A[7];
+    int saved_split = g_split_sp_popped; g_split_sp_popped = 0;
+    recomp_call_addr(handler);
+    g_split_sp_popped = saved_split;
+    g_rte_pending_ptr = saved_rte_ptr;
+    /* A handler may drop the saved SR (ADDQ.L #2,A7) and return with RTS,
+     * using TRAP as a plain subroutine call (Aero Blasters' TRAP #2 at
+     * $07EE0C). Generated code leaves the RTS slot for the caller to pop, so
+     * the return PC is still on the stack. */
+    if (!trap_rte && g_cpu.A[7] == frame_sp + 2u) {
+        const uint32_t ret = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
+        g_cpu.A[7] += 4;
+        if (ret == (return_pc & 0xFFFFFFu))
+            return 0;
+        return trap_continue_at(ret);
+    }
+    if (!trap_rte) {
+        fprintf(stderr, "[TRAP] handler $%06X for vector %u returned without RTE - abort\n",
+                (unsigned)handler, (unsigned)vec);
+        fflush(stderr);
+        abort();
+    }
+    if ((g_cpu.PC & 0xFFFFFFu) == (return_pc & 0xFFFFFFu))
+        return 0;
+    return trap_continue_at(g_cpu.PC);
 }

@@ -38,15 +38,26 @@ this branch takes upstream's version.
   - 24-bit A7 compares in the stack clamps: Sonic 3 & Knuckles
   - interrupts delivered on the interrupted code's stack
     (`irq_delivery_stack`): Sonic 3 & Knuckles
+  - the recompiler changes, on branch `local-changes` of
+    `external/m68k-recomp-core`, with their runtime half at the end of
+    `runner/glue.c`: `RTE` outside interrupts (`genesis_rte_signal`), TRAP
+    as an exception (`m68k_trap_exception`), RTS that counts the return
+    slots it skips or jumps to pushed code, pushed continuations after
+    calls, and rewritten return slots (followed only to a code address,
+    `genesis_code_addr`: Thunder Force III's task frame overlaps the main
+    program's slot)
+  - a TRAP handler that returns past inline parameters, inside the calling
+    routine, runs the rest of that routine in the interpreter
+    (`trap_continue_at`): Landstalker's TRAP #0 at `$0399DC`
+  - main-program stack resets restart the game fiber
+    (`genesis_sp_reload_from`)
+  - `STOP` and `MOVEP` in the interpreter: Thunder Force IV, Landstalker
 
-**Not carried over yet**: the snapshot's other core fixes in `runner/glue.c`
-and `runner/m68k_interp.c`: TRAP as an exception, nested interrupts on the
-game fiber, real exception frames and handler redirects, RTE inside fallback
-runs, stack resets and reloads, user mode, HV counter during interrupt
-service, `MOVEP` in the interpreter, the `force_interp` spec flag (upstream
-has an interpreter-only build profile instead), and the recompiler changes in
-`external/m68k-recomp-core` (`RTE` outside interrupts, push counting,
-skipped returns) with the runtime calls they emit. They are listed in
+**Not carried over yet**: nested interrupts on the game fiber, interrupt
+handler redirects and register keep on interrupt exit, RTE inside fallback
+runs, user mode, the HV counter during interrupt service, and the
+`force_interp` spec flag (upstream has an interpreter-only build profile
+instead; the Darius II and DJ Boy ports use the flag). They are listed in
 the sections below, which describe the snapshot, and in
 `dragdrop/engine-changes.patch` (against the 28 Nov engine), and need porting
 to upstream's new design one at a time.
@@ -59,13 +70,11 @@ counts against the snapshot):
 
 | Result | Games |
 |---|---|
-| Same as the snapshot | Sonic 1, Shinobi, Phelios, Target Earth, Gunstar Heroes, Sonic 3 & Knuckles |
-| Runs, small differences | Golden Axe, Rocket Knight Adventures, Thunder Force II and III |
-| Broken | Thunder Force IV (black screen), Marble Madness (black after the second screen), Landstalker (exits after the first screen) |
+| Same as the snapshot | Sonic 1, Sonic 3 & Knuckles, Shinobi, Phelios, Target Earth, Gunstar Heroes, Golden Axe, Marble Madness, Landstalker, Thunder Force II and IV |
+| Runs, timing differs | Rocket Knight Adventures (in gameplay), Thunder Force III (title and demo reached at other moments) |
 
-Each game that was broken before the ported fixes failed the same way on
-unmodified upstream, so missing core fixes are the cause, not this merge.
-The three still broken need the recompiler changes listed above.
+Every game that was broken before the ported fixes failed the same way on
+unmodified upstream.
 
 The rest of this file describes the snapshot as it was before this branch.
 

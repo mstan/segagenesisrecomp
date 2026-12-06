@@ -737,6 +737,30 @@ static M68kiStatus exec_one(const M68KInstr *ins, uint32_t *next_pc) {
         flags_logic(v, M68K_SIZE_L);
         return M68KI_OK;
     }
+    case MN_MOVEP: {
+        /* Local change: MOVEP was decoded and costed but not executed, so a
+         * fallback run reaching it stopped as "not runnable code" and was
+         * skipped (Landstalker's VDP DMA setup at $000DEE). Alternate-byte
+         * transfer between Dn and d16(An), d16(An)+2, ... most significant
+         * byte first; .W touches the low word of Dn. Same bus accesses as the
+         * generated code (code_generator.c, MN_MOVEP). No flags change. */
+        uint16_t w = ins->words[0];
+        int dn = (w >> 9) & 7, an = w & 7;
+        int to_mem = (w >> 7) & 1, is_long = (w >> 6) & 1;
+        uint32_t ea = g_cpu.A[an] + (uint32_t)(int32_t)(int16_t)ins->words[1];
+        int n = is_long ? 4 : 2;
+        if (to_mem) {
+            uint32_t v = g_cpu.D[dn];
+            for (int i = 0; i < n; i++)
+                m68k_write8(ea + 2u * (uint32_t)i, (uint8_t)(v >> (8 * (n - 1 - i))));
+        } else {
+            uint32_t v = 0;
+            for (int i = 0; i < n; i++)
+                v = (v << 8) | m68k_read8(ea + 2u * (uint32_t)i);
+            g_cpu.D[dn] = is_long ? v : ((g_cpu.D[dn] & 0xFFFF0000u) | (v & 0xFFFFu));
+        }
+        return M68KI_OK;
+    }
     case MN_EXG: {
         /* Exchange two 32-bit registers. Encoding's opmode picks the pairing;
          * the decoder gives the two register indices in reg (Rx) and src_ea&7
@@ -936,6 +960,12 @@ static M68kiStatus exec_one(const M68KInstr *ins, uint32_t *next_pc) {
         *next_pc = m68k_read32(vec * 4u) & 0xFFFFFFu;
         return M68KI_OK;
     }
+    /* Local change: STOP #imm loads SR and waits for an interrupt, as the
+     * generated code does (genesis_stop_until_interrupt in glue.c). Thunder
+     * Force IV's boot reaches one through the interpreter fallback. */
+    case MN_STOP:
+        genesis_stop_until_interrupt((uint16_t)(ins->imm32 & 0xFFFFu));
+        return M68KI_OK;
 
     /* ---- shifts / rotates (register Dn target) ---- */
     case MN_LSL: case MN_LSR: case MN_ASL: case MN_ASR:
