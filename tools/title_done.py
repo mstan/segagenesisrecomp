@@ -91,6 +91,13 @@ def check(title, args):
         if '${' not in candidate:
             engine_path = candidate
     engine_root = (title / engine_path).parent.parent
+    if cd_programs:
+        # BIOS templates name the include through GENESIS_RECOMP_ROOT. Resolve
+        # the committed companion chain, rather than guessing a title folder.
+        for provider in manifest.get('machine_providers', []):
+            if provider.endswith('/cmake/SegaCDTitle.cmake'):
+                engine_root = (title / provider).parent.parent / 'external/segagenesisrecomp'
+                break
     for key, root, reference, ref_repo in (
             ('engine_pin', engine_root, args.engine_ref, args.engine),
             ('ui_pin', title / manifest.get('ui', 'recomp-ui'), args.ui_ref, args.ui)):
@@ -110,6 +117,8 @@ def check(title, args):
     if cd_programs:
         result['segacd_machine_home'] = cd_provider and not any(
             f.startswith(('runner/cd/', 'tests/segacd/')) for f in engine_files)
+        if not result['segacd_machine_home']:
+            notes['segacd_machine_home'] = 'Genesis reference still contains the retired Sega CD machine or companion provider is missing'
     if args.remote:
         remote = git(title, 'remote', 'get-url', 'origin') or ''
         match = re.search(r'[:/]([^/:]+/[^/]+?)(?:\.git)?$', remote)
