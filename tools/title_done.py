@@ -59,7 +59,28 @@ def check(title, args):
             recipes.append(None)
     cd_provider = any(path.endswith('/cmake/SegaCDTitle.cmake') and (title / path).is_file()
                       for path in manifest.get('machine_providers', []))
-    result['mods_data'] = all((cd_provider if p.get('machine') == 'segacd' else
+    def cd_mods(program):
+        providers = [title / path for path in manifest.get('machine_providers', [])
+                     if path.endswith('/cmake/SegaCDTitle.cmake')]
+        if len(providers) != 1 or not providers[0].is_file():
+            return False
+        frontend = providers[0].parent.parent / 'runner/cd/app_frontend.c'
+        if not frontend.is_file() or 'app_config_machine_mods_supported(title->view_create!=NULL,0,0,0,settings_path)' not in frontend.read_text():
+            return False
+        bodies = '\n'.join((title / path).read_text() for path in program.get('sources', [])
+                           if (title / path).is_file())
+        initializer = re.search(r'const\s+SegaCDAppTitle\s+segacd_app_title\s*=\s*\{(.*?)\};', bodies, re.S)
+        if not initializer:
+            return False
+        fields = re.sub(r'"(?:\\.|[^"\\])*"', 'STRING', initializer[1]).split(',')
+        if len(fields) != 19:
+            return False
+        hooks = [field.strip() for field in fields[13:18]]
+        if program.get('bios_only', False):
+            return all(hook in ('0', 'NULL') for hook in hooks)
+        return all(re.fullmatch(r'[A-Za-z_]\w*', hook) and hook != 'NULL' and
+                   re.search(r'\b' + re.escape(hook) + r'\s*\(', bodies) for hook in hooks)
+    result['mods_data'] = all((cd_mods(p) if p.get('machine') == 'segacd' else
         'mods' in p if recipe is None else
         all(isinstance(recipe.get(key), bool) for key in ('widescreen', 'interpolation')))
         for p, recipe in zip(manifest['programs'], recipes))
@@ -104,9 +125,16 @@ def check(title, args):
         try:
             chain = gitlink_chain(title, root)
             result[key] = bool(chain) and ancestor(ref_repo, chain[-1]['commit'], reference)
+            if key == 'engine_pin' and cd_programs:
+                result['companion_pin'] = False
             for link in chain:
                 assert_clean(link['root'], link['commit'])
-                if link != chain[-1]: default_lineage(link['root'], link['commit'])
+                if link != chain[-1]:
+                    default_lineage(link['root'], link['commit'])
+                    if key == 'engine_pin' and cd_programs and link == chain[0]:
+                        result['companion_pin'] = True
+            if key == 'engine_pin' and cd_programs:
+                result[key] = result[key] and result['companion_pin']
         except (ValueError, OSError) as error:
             result[key] = False
             notes[key] = str(error)

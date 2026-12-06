@@ -162,9 +162,10 @@ or runtime behavior rather than hand-editing emitted C or suppressing misses.
 ## Start a different Sega CD title
 
 Keep the game-specific project separate from the engine and pin the engine,
-CPU cores and generation tools. The existing Sonic CD target is currently
-declared under `tests/segacd`; its game repository wraps that target. It is a
-working reference integration, not a universal disc-to-game project generator.
+CPU cores and generation tools. Sega CD titles use `genesisrecomp_add_title`
+with the machine provider in segacdrecomp's `cmake/SegaCDTitle.cmake`.
+The title repository supplies its data and game hooks; the engines own the
+application, generation and packaging pipeline.
 
 1. **Qualify inputs and inventory programs.** Record the owned BIOS and disc
    hashes. Convert supported CUE/BIN media with `tools/segacd/disc_image.py`.
