@@ -26,7 +26,7 @@ from title_resources import (GENESIS_FEEDBACK_ACCESSORIES, digest, feedback_acce
                              is_link, resources, resource_path)
 from freeze_title_tools import selected_tools
 from release.source_identity import (assert_clean, default_lineage, git, read_build_info,
-                                     verify_binary_quality, verify_binary_stamps, verify_sources)
+                                     verify_binary_quality, verify_binary_stamps, verify_sources, verify_review_sources)
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -648,6 +648,41 @@ def documentation_update(source: Path, built_commit: str, requested: str,
     return overrides, identity
 
 
+def reject_developer_runtime(executables: list[Path], cache: dict) -> None:
+    """Inspect the unstripped staged programs before the existing strip step."""
+    for flag in ('GENESIS_DEBUG_RINGS', 'GENESIS_REVIEW_INTERFACE',
+                 'GEN_ENABLE_TRACE', 'GEN_DEV_TRACE', 'SONIC_REVERSE_DEBUG'):
+        if str(cache.get(flag, '')).upper() in ('1', 'ON', 'TRUE', 'YES'):
+            raise ValueError('Player build contains a development option: ' + flag)
+    nm = cache.get('CMAKE_NM')
+    if not nm or not Path(nm).is_file():
+        raise ValueError('Release inspection requires the build toolchain nm executable')
+    forbidden_symbols = ('s_bus_ring', 'bus_ring_push', 'review_listen',
+                         'review_client', 'review_recv', 'review_dispatch')
+    forbidden_text = (b'Bus ring (last ', b'[owner_review] Listening on ',
+                      b'owner review requires GENESIS_OWNER_REVIEW=1')
+    for executable in executables:
+        data = executable.read_bytes()
+        if any(marker in data for marker in forbidden_text):
+            raise ValueError(executable.name + ': development bus history or listener remains')
+        del data
+        found = set()
+        with subprocess.Popen([nm, '--defined-only', str(executable)], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, errors='replace') as symbols:
+            for line in symbols.stdout:
+                fields = line.split()
+                if not fields:
+                    continue
+                symbol = fields[-1].lstrip('_')
+                for forbidden in forbidden_symbols:
+                    if symbol == forbidden or symbol.startswith(forbidden + '.'):
+                        found.add(forbidden)
+            if symbols.wait():
+                raise ValueError('Cannot inspect native symbols: ' + executable.name)
+        if found:
+            raise ValueError(executable.name + ': development symbols remain: ' + ', '.join(sorted(found)))
+
+
 def strip_natives(stage: Path, cache: dict) -> None:
     strip = cache.get('CMAKE_STRIP')
     if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
@@ -801,6 +836,8 @@ def main() -> int:
     parser.add_argument('--program', action='append', default=[])
     parser.add_argument('--runtime-dir', action='append', type=Path, default=[])
     parser.add_argument('--configuration', default='Release')
+    parser.add_argument('--purpose', choices=('release', 'review'), default='release',
+                        help='review: optimized nonpublishable private archive with review controls')
     parser.add_argument('--tools-python', help='Build-host Python containing the engine release requirements')
     parser.add_argument('--documentation-ref', help='Merged title ref containing only shipped Markdown updates')
     parser.add_argument('--replace', action='store_true')
@@ -811,6 +848,12 @@ def main() -> int:
                         help='--check-only: put the check scratch (stage and converters) under this '
                              'directory instead of the build directory')
     args = parser.parse_args()
+    if args.purpose == 'review':
+        if args.format not in (None, 'zip'):
+            parser.error('Review packages use the explicit .review.zip format')
+        args.format = 'zip'
+        if args.output and not args.output.name.endswith('.review.zip'):
+            parser.error('Review output must end in .review.zip')
     if args.check_only:
         if not args.report:
             parser.error('--check-only requires --report')
@@ -828,7 +871,8 @@ def main() -> int:
 def check_only(args) -> int:
     checks = Checks(collect=True)
     report = {'format': 1, 'kind': 'genesis-package-check', 'title': str(args.title.resolve()),
-              'build': str(args.build_dir.resolve()), 'platform': args.platform}
+              'build': str(args.build_dir.resolve()), 'platform': args.platform,
+              'purpose': args.purpose, 'publishable': args.purpose == 'release'}
     try:
         package(args, checks, report)
         internal = None
@@ -895,7 +939,8 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
     if collect and work is None:
         checks.fail('build-record', 'Build directory', f'{build} is not a directory')
     run('release-profile', 'Release, HLE, no debug rings (GenesisRequireRelease)',
-        lambda: subprocess.run(['cmake', '-DGENESIS_RELEASE_BUILD_DIR=' + str(build), '-P',
+        lambda: subprocess.run(['cmake', '-DGENESIS_RELEASE_BUILD_DIR=' + str(build),
+                                '-DGENESIS_PACKAGE_PURPOSE=' + args.purpose, '-P',
                                 str(ENGINE / 'cmake/GenesisRequireRelease.cmake')], check=True))
 
     def build_record():
@@ -904,7 +949,8 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             raise ValueError('The build belongs to a different title manifest')
         if info['system'] != ('Windows' if args.platform == 'windows' else 'Linux'):
             raise ValueError('Package platform does not match the configured build')
-        if info['configuration'] != 'Release' or info['profile'] != 'release':
+        profiles = ('release', 'review') if args.purpose == 'review' else ('release',)
+        if info['configuration'] != 'Release' or info['profile'] not in profiles:
             raise ValueError('Only an optimized Release configuration may be packaged')
         return info
     info = run('build-record', 'Shared title build record: this title, platform, optimized Release', build_record)
@@ -938,14 +984,15 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
     selected, programs, kind = run('program-selection', 'Program selection and package format', selection,
                                    needs=('title-manifest',)) or ([], [], None)
     public = run('sources', 'Title, engine, UI and companion sources clean, pinned and on default history',
-                 lambda: verify_sources(info, unmerged=unmerged), needs=('build-record',))
+                 lambda: verify_review_sources(info) if args.purpose == 'review' else verify_sources(info, unmerged=unmerged),
+                 needs=('build-record',))
 
     # Packaging tools may advance without recompiling unchanged game code.
     # Keep their clean default-branch identity separate from the build's pins.
     def tool_identity():
         tooling_commit = git(ENGINE, 'rev-parse', 'HEAD')
         assert_clean(ENGINE, tooling_commit)
-        return default_lineage(ENGINE, tooling_commit, title=True, unmerged=unmerged)
+        return default_lineage(ENGINE, tooling_commit, title=True, unmerged=unmerged, purpose=args.purpose)
     tooling = run('packaging-tool', 'Packaging tool checkout clean and on default history', tool_identity)
     if public is not None:
         public['packaging_tool'] = tooling
@@ -956,7 +1003,7 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
     built = {p['target']: p for p in info['programs']} if info else {}
     for program in programs:
         run('binary-quality', program['target'] + ': optimized release/HLE quality record',
-            lambda program=program: verify_binary_quality(Path(built[program['target']]['executable'])),
+            lambda program=program: verify_binary_quality(Path(built[program['target']]['executable']), purpose=args.purpose, profile=info['profile']),
             needs=('build-record',))
 
     def freeze():
@@ -1141,6 +1188,21 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
                 readme += ' and select your original game image. Use the launcher Mods page for optional features.\n'
                 (stage / 'README.txt').write_text(readme, encoding='utf-8')
         run('readme', 'README.txt', readme, needs=('stage', 'title-fields'))
+        if args.purpose == 'release':
+            run('developer-boundary', 'No developer bus history or owner-review listener',
+                lambda: reject_developer_runtime([stage / path.name for path in executable_paths], cache),
+                needs=('stage', 'build-record'))
+        else:
+            def review_boundary():
+                for flag in ('GENESIS_DEBUG_RINGS', 'GEN_ENABLE_TRACE', 'GEN_DEV_TRACE', 'SONIC_REVERSE_DEBUG'):
+                    if str(cache.get(flag, '')).upper() in ('1', 'ON', 'TRUE', 'YES'):
+                        raise ValueError('Review packages also require diagnostic rings disabled: ' + flag)
+                if str(cache.get('GENESIS_NATIVE_PGO', '')).upper() == 'GENERATE':
+                    raise ValueError('PGO training binaries are not review candidates')
+                (stage / 'REVIEW-NOTICE.txt').write_text(
+                    'Private optimized review build. Not publishable as a player release.\n', encoding='utf-8')
+            run('review-boundary', 'Nonpublishable optimized review; no diagnostic rings or PGO training',
+                review_boundary, needs=('stage', 'build-record'))
         runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
         owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
         if args.platform == 'windows':
@@ -1193,7 +1255,9 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             record['format'] = 1
             record['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(stage / Path(built[p['target']]['executable']).name), 'build_sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
             record['version'] = info['version']
-            record['profile'] = 'release'
+            record['profile'] = info['profile']
+            record['purpose'] = args.purpose
+            record['publishable'] = args.purpose == 'release'
             record['inputs'] = [{'name': item['name'], 'sha256': item['sha256']} for item in inputs]
             record['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
             return record

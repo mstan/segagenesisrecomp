@@ -50,6 +50,30 @@ static int s_native_pc_scope,s_native_instruction_open,s_native_vblank_completed
 #include "runtime_evidence.h"
 #include "genesis_stage.h"
 
+/* Use the existing sampled exclusive stage clock for all capsule entry paths,
+ * including interrupts and RAM. Nested Z80/device work keeps its own stage. */
+static M68kiStatus stage_interp_framed(uint32_t pc, uint32_t *exit_pc)
+{
+    GenesisStage previous = gstage_enter_fine(GSTAGE_M68K_FLOOR);
+    M68kiStatus result = m68k_interp_run_framed(pc, exit_pc);
+    gstage_leave_fine(previous);
+    return result;
+}
+static M68kiStatus stage_interp_handler(uint32_t pc)
+{
+    GenesisStage previous = gstage_enter_fine(GSTAGE_M68K_FLOOR);
+    M68kiStatus result = m68k_interp_run_handler(pc);
+    gstage_leave_fine(previous);
+    return result;
+}
+static M68kiStatus stage_interp_ram_handler(uint32_t pc, uint32_t *exit_pc)
+{
+    GenesisStage previous = gstage_enter_fine(GSTAGE_M68K_FLOOR);
+    M68kiStatus result = m68k_interp_run_ram_handler(pc, exit_pc);
+    gstage_leave_fine(previous);
+    return result;
+}
+
 int genesis_game_instruction_hook(uint32_t pc)
 {
     return g_game_spec.instruction_hook ? g_game_spec.instruction_hook(pc) : 0;
@@ -295,36 +319,46 @@ static void instruction_watchdog_check(void)
  * exactly what address sequence the game thread is touching when it
  * stalls — particularly useful for spin-loop diagnosis where the
  * spin_check counter shows 0 (something is interleaving). */
+/* The physical access counter remains for cheap frame telemetry. The access
+ * history itself belongs only to development builds. */
+static uint64_t s_bus_access_total;
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
 #define BUS_RING_SIZE 64
 typedef struct { uint32_t addr; uint8_t kind; } BusRingEntry;
 static BusRingEntry s_bus_ring[BUS_RING_SIZE];
-static uint32_t     s_bus_ring_head = 0;     /* next write slot */
-static uint64_t     s_bus_ring_total = 0;    /* total events ever recorded */
+static uint32_t s_bus_ring_head;
+#endif
 
-static inline void bus_ring_push(uint32_t addr, uint8_t kind) {
+static inline void bus_access_record(uint32_t addr, uint8_t kind)
+{
+    ++s_bus_access_total;
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
     s_bus_ring[s_bus_ring_head & (BUS_RING_SIZE - 1)].addr = addr;
     s_bus_ring[s_bus_ring_head & (BUS_RING_SIZE - 1)].kind = kind;
-    s_bus_ring_head++;
-    s_bus_ring_total++;
+    ++s_bus_ring_head;
+#else
+    (void)addr;
+    (void)kind;
+#endif
 }
-/* kind: 0=R8 1=R16 2=R32 3=W8 4=W16 5=W32 */
 
-/* Dump the always-on bus-access ring (low-level access pattern) — the post-hoc
- * view of what a stall is touching. Called by BOTH watchdogs (bus + instruction)
- * so a non-yielding spin reveals exactly what it is polling. */
 static void dump_bus_ring(void)
 {
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
     static const char *kind_str[] = {"R8","R16","R32","W8","W16","W32"};
-    uint64_t total = s_bus_ring_total;
-    uint32_t window = (total < BUS_RING_SIZE) ? (uint32_t)total : BUS_RING_SIZE;
+    uint64_t total = s_bus_access_total;
+    uint32_t window = total < BUS_RING_SIZE ? (uint32_t)total : BUS_RING_SIZE;
     fprintf(stderr, "\n  Bus ring (last %u of %llu accesses):\n",
             window, (unsigned long long)total);
-    for (uint32_t i = 0; i < window; i++) {
+    for (uint32_t i = 0; i < window; ++i) {
         uint32_t idx = (s_bus_ring_head - window + i) & (BUS_RING_SIZE - 1);
-        const BusRingEntry *e = &s_bus_ring[idx];
-        const char *k = (e->kind < 6) ? kind_str[e->kind] : "??";
-        fprintf(stderr, "    [%2u] %s $%06X\n", i, k, e->addr);
+        const BusRingEntry *entry = &s_bus_ring[idx];
+        fprintf(stderr, "    [%2u] %s $%06X\n", i,
+                entry->kind < 6 ? kind_str[entry->kind] : "??", entry->addr);
     }
+#else
+    fprintf(stderr, "\n  Bus access history is absent from this build.\n");
+#endif
 }
 
 static void watchdog_check(uint32_t addr, int is_write, uint32_t val)
@@ -422,7 +456,7 @@ int recomp_dispatch_ram_stub(uint32_t addr)
 
     static uint32_t s_reported_addr;
     uint32_t exit_pc = 0;
-    M68kiStatus st = m68k_interp_run_ram_handler(addr, &exit_pc);
+    M68kiStatus st = stage_interp_ram_handler(addr, &exit_pc);
     gunit_add(GUNIT_RAM_CALLS, 1);
     gunit_add(GUNIT_RAM_INSNS, g_m68ki_insn_count);
     if (st == M68KI_OK)
@@ -610,7 +644,7 @@ static void game_fiber_func(void *param)
                 g_game_spec.call_resume(resume_pc);
             } else {
                 fprintf(stderr, "[FORCE_INTERP] resuming at PC $%06X\n", resume_pc);
-                M68kiStatus st = m68k_interp_run_framed(resume_pc, &exit_pc);
+                M68kiStatus st = stage_interp_framed(resume_pc, &exit_pc);
                 if (st != M68KI_OK) {
                     fprintf(stderr, "[FORCE_INTERP] resume HALT st=%d at PC=$%06X op=$%04X\n",
                             (int)st, g_m68ki_bad_pc, g_m68ki_bad_op);
@@ -623,7 +657,7 @@ static void game_fiber_func(void *param)
                 if (setup_pc) {
                     fprintf(stderr, "[GAME] %s resume loop returned at $%06X with saved A7 $%06X; continuing via setup $%06X and dispatcher $%06X\n",
                             g_game_spec.short_name, resume_pc, resume_a7, setup_pc, dispatch_pc);
-                    M68kiStatus st = m68k_interp_run_framed(setup_pc, &exit_pc);
+                    M68kiStatus st = stage_interp_framed(setup_pc, &exit_pc);
                     if (st != M68KI_OK) {
                         fprintf(stderr, "[FORCE_INTERP] dispatch setup HALT st=%d at PC=$%06X op=$%04X\n",
                                 (int)st, g_m68ki_bad_pc, g_m68ki_bad_op);
@@ -637,7 +671,7 @@ static void game_fiber_func(void *param)
                     interp_drive_mainloop(dispatch_pc);
 
                 for (;;) {
-                    M68kiStatus st = m68k_interp_run_framed(dispatch_pc, &exit_pc);
+                    M68kiStatus st = stage_interp_framed(dispatch_pc, &exit_pc);
                     if (st != M68KI_OK) {
                         fprintf(stderr, "[FORCE_INTERP] dispatch HALT st=%d at PC=$%06X op=$%04X\n",
                                 (int)st, g_m68ki_bad_pc, g_m68ki_bad_op);
@@ -996,7 +1030,7 @@ static void own_deliver_vint(GVDP *vdp)
     if (genesis_force_interp()) {
         /* Interpret the V-int handler body from the level-6 autovector; delivery
          * (A7/stack save-restore, stamp rebase, cycle charging) is identical. */
-        m68k_interp_run_handler(m68k_read32(0x78) & 0xFFFFFFu);
+        stage_interp_handler(m68k_read32(0x78) & 0xFFFFFFu);
     } else
     if (g_game_spec.call_vblank) g_game_spec.call_vblank();
     s_irq_cycle_debt += g_audio_cycle_counter - cyc_before;
@@ -1075,7 +1109,7 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     g_rte_pending = 0; g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
     s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
     if (genesis_force_interp()) {
-        m68k_interp_run_handler(m68k_read32(level == 6 ? 0x78 : 0x70) & 0xFFFFFFu);
+        stage_interp_handler(m68k_read32(level == 6 ? 0x78 : 0x70) & 0xFFFFFFu);
     } else
     if (level == 6) { if (g_game_spec.call_vblank) g_game_spec.call_vblank(); }
     else            { if (g_game_spec.call_hblank) g_game_spec.call_hblank(); }
@@ -1176,7 +1210,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         s_irq_entry_sp = g_cpu.A[7] & 0xFFFFFFu;  /* floor: a missed handler body runs to its RTE */
         if (genesis_force_interp()) {
             /* Interpret the H-int handler body from the level-4 autovector. */
-            m68k_interp_run_handler(m68k_read32(0x70) & 0xFFFFFFu);
+            stage_interp_handler(m68k_read32(0x70) & 0xFFFFFFu);
         } else
         if (g_game_spec.call_hblank) g_game_spec.call_hblank();
         s_irq_cycle_debt += g_audio_cycle_counter - cyc_before;
@@ -1613,7 +1647,7 @@ void glue_end_of_wall_frame(void)
         static uint64_t s_prev_insns     = 0;
         static uint64_t s_prev_bus_total = 0;
         uint64_t insns_now = g_native_insn_count;
-        uint64_t bus_now   = s_bus_ring_total;
+        uint64_t bus_now   = s_bus_access_total;
         g_pace_snap.insns_delta  = insns_now - s_prev_insns;
         g_pace_snap.bus_delta    = bus_now   - s_prev_bus_total;
         g_pace_snap.audio_cyc    = g_audio_cycle_counter;
@@ -1931,7 +1965,7 @@ uint16_t m68k_read16(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 0, 0);
-    bus_ring_push(byte_addr, 1);
+    bus_access_record(byte_addr, 1);
     z80_sync_for_68k_access(byte_addr, 2);
     if (byte_addr == 0xA11100u) {
         uint16_t ack = gbus_read16(&g_machine.bus, byte_addr);
@@ -1960,7 +1994,7 @@ uint8_t m68k_read8(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 0, 0);
-    bus_ring_push(byte_addr, 0);
+    bus_access_record(byte_addr, 0);
     z80_sync_for_68k_access(byte_addr, 1);
     /* This bus model grants BUSREQ synchronously in gbus_write16. Latch
      * its acknowledgement before any scheduler yield. Unconditionally
@@ -2044,7 +2078,7 @@ uint32_t m68k_read32(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 0, 0);
-    bus_ring_push(byte_addr, 2);
+    bus_access_record(byte_addr, 2);
     z80_sync_for_68k_access(byte_addr, 4);
     spin_check(byte_addr, 0);
     /* Bump once for the whole 32-bit op — both halves at same cycle.
@@ -2060,7 +2094,7 @@ void m68k_write16(uint32_t byte_addr, uint16_t val)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 1, val);
-    bus_ring_push(byte_addr, 4);
+    bus_access_record(byte_addr, 4);
     z80_sync_for_68k_access(byte_addr, 2);
     /* 16-bit FM writes land one byte per port per cycle on hardware. The
      * YM2612 only takes 8-bit data; SMPS always uses 8-bit writes. Be
@@ -2079,7 +2113,7 @@ void m68k_write8(uint32_t byte_addr, uint8_t val)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 1, val);
-    bus_ring_push(byte_addr, 3);
+    bus_access_record(byte_addr, 3);
     z80_sync_for_68k_access(byte_addr, 1);
     audio_detour_write(byte_addr, val);
     if (s_io_log_enabled && byte_addr >= 0xA10000u && byte_addr <= 0xA1001Fu) {
@@ -2099,7 +2133,7 @@ void m68k_write32(uint32_t byte_addr, uint32_t val)
 {
     byte_addr &= 0xFFFFFFu;
     watchdog_check(byte_addr, 1, (uint32_t)(val >> 16));
-    bus_ring_push(byte_addr, 5);
+    bus_access_record(byte_addr, 5);
     z80_sync_for_68k_access(byte_addr, 4);
     /* 32-bit write = two consecutive 16-bit writes. Only matters for FM
      * bus; SMPS never uses 32-bit to write FM regs so this is defensive
@@ -2153,7 +2187,7 @@ void glue_sched_frame_begin(void)
 
 /* =========================================================================
  * Host-side memory access (see genesis_runtime.h). No watchdog_check,
- * bus_ring_push, spin_check, HYBRID_BUMP_CYCLES / check_cycle_budget, Z80
+ * bus_access_record, spin_check, HYBRID_BUMP_CYCLES / check_cycle_budget, Z80
  * poll-streak update or write-trace hook: none of those may observe host
  * activity, or observing the machine would change its schedule.
  * ========================================================================= */
@@ -2396,7 +2430,7 @@ static int log_dispatch_miss_body(uint32_t addr)
         (g_cpu.A[7] & 0xFFFFFFu) == s_irq_entry_sp) {
         M68KState floor_cpu_checkpoint = g_cpu;
         s_in_floor = 1;
-        M68kiStatus st = m68k_interp_run_handler(addr);
+        M68kiStatus st = stage_interp_handler(addr);
         s_in_floor = 0;
         gunit_add(GUNIT_FLOOR_RUNS, 1);
         gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);
@@ -2439,7 +2473,7 @@ static int log_dispatch_miss_body(uint32_t addr)
              * every declined path so A7 and caller registers cannot leak. */
             M68KState floor_cpu_checkpoint = g_cpu;
             s_in_floor = 1;
-            M68kiStatus st = m68k_interp_run_framed(run_at, &exit_pc);
+            M68kiStatus st = stage_interp_framed(run_at, &exit_pc);
             s_in_floor = 0;
             gunit_add(GUNIT_FLOOR_RUNS, 1);   /* a declined run is rolled back below */
             gunit_add(GUNIT_FLOOR_INSNS, g_m68ki_insn_count);

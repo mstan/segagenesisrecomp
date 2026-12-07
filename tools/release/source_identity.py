@@ -1,6 +1,8 @@
 """Release provenance for a title and its pinned, clean source dependencies."""
 from __future__ import annotations
 
+import configparser
+import io
 import json
 import os
 from pathlib import Path
@@ -104,13 +106,14 @@ def remote_default(url: str) -> tuple[str | None, str | None]:
     return branch, current
 
 
-def default_lineage(directory: Path, commit: str, *, title: bool = False, unmerged=None) -> dict:
+def default_lineage(directory: Path, commit: str, *, title: bool = False, unmerged=None, purpose='release') -> dict:
     """Prove a commit is on its repository's current default branch.
 
-    A packaging run passes no `unmerged` and is refused here. Only the package
-    check-only report passes a recorder, which lists the commit as waiting for
-    its merge and continues; that mode never writes a package.
+    Production packaging refuses unmerged inputs. Check-only may record them;
+    explicit nonpublishable review records ancestry without requiring a merge.
     """
+    if purpose not in ('release', 'review'):
+        raise ValueError('Unknown package purpose')
     repo = repository(directory)
     url = 'https://github.com/' + repo + '.git'
     branch, current = remote_default(url)
@@ -119,21 +122,24 @@ def default_lineage(directory: Path, commit: str, *, title: bool = False, unmerg
     ancestor = subprocess.run(['git', '-C', str(directory), 'merge-base', '--is-ancestor', commit, current],
                               capture_output=True, text=True)
     if ancestor.returncode:
-        if unmerged is None:
+        if unmerged is None and purpose != 'review':
             raise ValueError(f'{repo}: source is not proven on current {branch}; fetch its default and recheck')
-        unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
-                  'checkout': str(directory), 'reason': f'not yet in {branch}'})
+        if unmerged is not None and purpose != 'review':
+            unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
+                      'checkout': str(directory), 'reason': f'not yet in {branch}'})
     if title:
         symbolic = subprocess.run(['git', '-C', str(directory), 'symbolic-ref', '--short', '-q', 'HEAD'],
                                  capture_output=True, text=True)
         if symbolic.returncode == 0 and symbolic.stdout.strip() != branch:
-            if unmerged is None:
+            if unmerged is None and purpose != 'review':
                 raise ValueError(f'{repo}: check out {branch}, or its exact detached commit, before packaging')
-            unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
-                      'checkout': str(directory),
-                      'reason': f'checked out on branch {symbolic.stdout.strip()}; package from {branch} '
-                                'or its exact detached commit'})
-    return {'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current}
+            if unmerged is not None and purpose != 'review':
+                unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
+                          'checkout': str(directory),
+                          'reason': f'checked out on branch {symbolic.stdout.strip()}; package from {branch} '
+                                    'or its exact detached commit'})
+    return {'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
+            'on_default_history': ancestor.returncode == 0}
 
 
 def verify_submodules(directory: Path, expected: str, seen: set[Path]) -> list[dict]:
@@ -223,6 +229,130 @@ def verify_sources(info: dict, *, unmerged=None) -> dict:
 
 
 
+# The only non-packaging engine change admitted without recompiling is this
+# reviewed selected-program filter. Full Git blob pairs, never path-only trust.
+_REVIEW_BUILD_ONLY_BLOBS = {
+    'cmake/GenesisTitle.cmake': ('71595983ab7a8d2740685a2a7ba589859cd04837',
+                               '21364666b3fda8c3eaa428dad0acb4f0b3bf2a66'),
+    'tools/build_title.py': ('c841c4b775c5d5e7fa2e461303fb3f9260f640a1',
+                             '8727a7068ea7262d1a4e34cc693f7562d7fd20e5'),
+}
+_REVIEW_PACKAGING_ONLY = frozenset(('tools/package_title.py',
+    'tools/release/source_identity.py', 'cmake/GenesisRequireRelease.cmake'))
+
+
+def _review_changes(directory: Path, built: str, current: str, *, engine=False,
+                    pins=None) -> list[dict]:
+    if not re.fullmatch(r'[0-9a-f]{40}', built):
+        raise ValueError('Missing exact compiled source identity')
+    # A historical compiled commit must exist in this exact owned repository.
+    if git(directory, 'rev-parse', built + '^{commit}') != built:
+        raise ValueError('Missing compiled source commit')
+    raw = _git_bytes(directory, 'diff', '--raw', '-z', '--no-abbrev', '--no-renames',
+                     '--no-ext-diff', '--no-textconv', built, current, '--').split(b'\0')
+    if raw.pop() != b'' or len(raw) % 2:
+        raise ValueError('Invalid historical source diff')
+    changes = []
+    for header, name in zip(raw[::2], raw[1::2]):
+        fields = header[1:].split() if header.startswith(b':') else []
+        path = name.decode('utf-8')
+        if len(fields) != 5 or fields[4] != b'M' or fields[0] != fields[1]:
+            raise ValueError('Historical review build changed file type or added/deleted input: ' + path)
+        old, new = fields[2].decode('ascii'), fields[3].decode('ascii')
+        if fields[0] == b'160000' and (pins or {}).get(path) == (old, new):
+            reason = 'dependency independently proven below'
+        elif engine and fields[0] in (b'100644', b'100755') and path in _REVIEW_PACKAGING_ONLY:
+            reason = 'packaging-only source; not a compiled runtime input'
+        elif engine and _REVIEW_BUILD_ONLY_BLOBS.get(path) == (old, new):
+            reason = 'exact reviewed selected-program build filter; selected runtime unchanged'
+        else:
+            raise ValueError('Historical review build has changed runtime input: ' + path)
+        changes.append({'path': path, 'built_blob': old, 'packaging_blob': new, 'proof': reason})
+    return changes
+
+
+def _review_pin(source: Path, revision: str, dependency: Path) -> tuple[str, str]:
+    data = git(source, 'show', revision + ':.gitmodules')
+    modules = configparser.ConfigParser(interpolation=None)
+    modules.read_file(io.StringIO(data))
+    expected = repository(dependency)
+    found = []
+    for section in modules.sections():
+        url = modules.get(section, 'url', fallback='')
+        match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?/?', url)
+        if not match or match[1] != expected:
+            continue
+        path = modules.get(section, 'path', fallback='')
+        if not path or Path(path).is_absolute() or '\\' in path or ':' in path or '..' in Path(path).parts:
+            raise ValueError('Unsafe historical dependency path')
+        entry = git(source, '--literal-pathspecs', 'ls-tree', revision, '--', path)
+        header, actual = entry.split('\t', 1)
+        mode, kind, commit = header.split()
+        if mode != '160000' or kind != 'commit' or actual != path:
+            raise ValueError('Declared dependency is not an exact gitlink')
+        found.append((path, commit))
+    if len(found) != 1:
+        raise ValueError('Review requires one direct committed dependency for ' + expected)
+    return found[0]
+
+
+def verify_review_sources(info: dict) -> dict:
+    """Nonpublishable review only; retain exact compiled and packaging identities.
+
+    Production verify_sources remains unchanged. A separate shared checkout may
+    satisfy a title gitlink only by the same owned origin and exact commit, not
+    merely a directory name. All other recursive dependencies remain pinned.
+    """
+    if info.get('companion_root'):
+        raise ValueError('Companion review packaging is not qualified')
+    roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
+    if Path(info['title_manifest']).resolve().parent != roots['source']:
+        raise ValueError('Title manifest is outside its compiled source root')
+    current = {key: git(path, 'rev-parse', 'HEAD') for key, path in roots.items()}
+    public = {}
+    for key, path in roots.items():
+        proofs = assert_clean(path, current[key])
+        built = info[key + '_commit']
+        identity = default_lineage(path, built, purpose='review')
+        identity['packaging_checkout'] = default_lineage(path, current[key], title=key == 'source', purpose='review')
+        if proofs:
+            identity['raw_blob_proofs'] = proofs
+        public[key] = identity
+    pins = {}
+    handled = set()
+    for key in ('engine', 'ui'):
+        old_path, old = _review_pin(roots['source'], info['source_commit'], roots[key])
+        new_path, new = _review_pin(roots['source'], current['source'], roots[key])
+        if old_path != new_path or old != info[key + '_commit']:
+            raise ValueError('Compiled/current dependency differs from its committed title pin: ' + key)
+        pins[old_path] = (old, new)
+        handled.add(old_path)
+        public[key]['gitlink_chain'] = [{'path': old_path, 'compiled_commit': old,
+                                         'packaging_commit': new, 'repository': repository(roots[key])}]
+        # The current packaging tool may itself be newer than the title's pin.
+        # Prove both committed intervals; never relabel the compiled revision.
+        public[key]['historical_build_proof'] = _review_changes(roots[key], old, new, engine=key == 'engine')
+        public[key]['packaging_only_followup'] = _review_changes(roots[key], new, current[key], engine=key == 'engine')
+        public[key]['dependencies'] = verify_submodules(roots[key], current[key], set())
+    public['source']['historical_build_proof'] = _review_changes(roots['source'],
+        info['source_commit'], current['source'], pins=pins)
+    dependencies = []
+    for entry in git(roots['source'], 'ls-tree', '-r', '-z', info['source_commit']).split('\0'):
+        if not entry.startswith('160000 '):
+            continue
+        header, relative = entry.split('\t', 1)
+        if relative in handled:
+            continue
+        commit = header.split()[2]
+        child = roots['source'] / relative
+        assert_clean(child, commit)
+        dependencies.append({'path': relative, 'commit': commit})
+        for nested in verify_submodules(child, commit, set()):
+            dependencies.append({**nested, 'path': relative + '/' + nested['path']})
+    public['dependencies'] = dependencies
+    return public
+
+
 _RELEASE_QUALITY = (
     b'GENESIS_BUILD_QUALITY_V1|profile=release|execution=hle'
     b'|trace=0|dev_trace=0|reverse=0|cosim=0|qa_stop=0|lle=0|optimized=1|ndebug=1|END\0'
@@ -230,7 +360,7 @@ _RELEASE_QUALITY = (
 _QUALITY_RECORD = re.compile(rb'GENESIS_BUILD_QUALITY_V1\|[^\0\r\n]{1,256}?\|END\0')
 
 
-def verify_binary_quality(executable: Path) -> None:
+def verify_binary_quality(executable: Path, *, purpose='release', profile=None) -> None:
     """Reject stale/quick executables even when their cache was reconfigured.
 
     The runner retains this constant through its ordinary build-info path. Its
@@ -238,10 +368,23 @@ def verify_binary_quality(executable: Path) -> None:
     """
     image = executable.read_bytes()
     records = set(_QUALITY_RECORD.findall(image))
-    if records != {_RELEASE_QUALITY}:
+    allowed = {_RELEASE_QUALITY}
+    if purpose == 'review':
+        review = _RELEASE_QUALITY.replace(b'profile=release', b'profile=review').replace(b'|END', b'|review=1|END')
+        if profile == 'review':
+            allowed = {review}
+        elif profile == 'release':
+            allowed = {_RELEASE_QUALITY}
+        elif profile is None:
+            allowed.add(review)
+        else:
+            raise ValueError('Unknown compiled review profile')
+    elif purpose != 'release':
+        raise ValueError('Unknown package purpose')
+    if len(records) != 1 or not records <= allowed:
         raise ValueError(
-            f'{executable.name}: requires a compiled optimized release/HLE binary '
-            'with developer tooling disabled; rebuild before packaging')
+            f'{executable.name}: requires the purpose-qualified optimized HLE binary '
+            'with diagnostic tooling disabled; cache settings cannot qualify a stale binary')
 
 
 def verify_binary_stamps(executable: Path, info: dict) -> None:
