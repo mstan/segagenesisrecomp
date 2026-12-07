@@ -578,6 +578,26 @@ class CheckOnlyTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, '2'):
             self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', pending)
 
+    def test_a_scratch_outside_the_build_reads_copies_and_leaves_nothing(self):
+        disc = self.originals['disc']
+        self.make(planted=self.planted(disc[44:80], disc[8200:8240]))
+        scratch = self.root / 'fast-disk'
+        status, report = self.check('--scratch', str(scratch))
+        self.assertEqual((status, report['failures']), (0, []), report)
+        self.assertEqual(self.classes(report), [('disc', 44, 36, 'identity', False), ('disc', 8200, 40, 'guard', False)])
+        self.assertEqual(list((scratch / 'package-work').iterdir()), [])
+        self.assertFalse((self.build / 'package-work').exists())
+
+
+class ExceptionPatternTests(unittest.TestCase):
+    def test_a_pattern_without_a_slash_matches_the_file_name(self):
+        match = package_title.exception_matches
+        self.assertTrue(match('sonic-cd.brm', 'seed/sonic-cd.brm'))
+        self.assertTrue(match('seed/sonic-cd.brm', 'seed/sonic-cd.brm'))
+        self.assertTrue(match('*.ttf', 'assets/fonts/Font.ttf'))
+        self.assertFalse(match('other/sonic-cd.brm', 'seed/sonic-cd.brm'))
+        self.assertFalse(match('sonic-cd.brm', 'seed/sonic-cd.brm.bak'))
+
 
 class ViewPositionTests(unittest.TestCase):
     def test_positions_match_every_scanned_view(self):

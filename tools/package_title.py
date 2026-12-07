@@ -655,6 +655,11 @@ def exception_errors(value) -> list[str]:
     return errors
 
 
+def exception_matches(pattern: str, relative: str) -> bool:
+    """A pattern with no slash matches the file name; with one, the whole package path."""
+    return fnmatch.fnmatchcase(relative if '/' in pattern else relative.rsplit('/', 1)[-1], pattern)
+
+
 def load_exceptions(source: Path, commit: str | None = None) -> list[dict] | None:
     """The title's reviewed exceptions; None when the title has none. Malformed is an error."""
     if commit:
@@ -697,7 +702,7 @@ def classify_ranges(row: dict, check, entries, relative: str) -> list[dict]:
         data, length = facts['bytes'], end - start
         sha = hashlib.sha256(data).hexdigest()
         entry = next((e for e in entries or () if e['length'] == length and e['sha256'] == sha and
-                      fnmatch.fnmatchcase(relative, e['file'])), None)
+                      exception_matches(e['file'], relative)), None)
         if program and facts['identity']:
             kind, reason = 'identity', 'container identity record: ' + ', '.join(facts['identity'])
         elif program and facts['code']:
@@ -1103,7 +1108,10 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
     def add(source: Path, destination: str, extensions=None, *, substitute_version=False, exclude=(), documentation=False):
         if substitute_version and not source.is_file():
             raise ValueError('Version substitution requires a declared text file')
-        for path, name in resources(source, destination, tracked=not source.resolve().is_relative_to(build), extensions=extensions):
+        # Build outputs, and a check-only run's own scratch wherever --scratch puts it, are not committed files.
+        generated = source.resolve().is_relative_to(build) or (
+            collect and work is not None and source.resolve().is_relative_to(work.resolve()))
+        for path, name in resources(source, destination, tracked=not generated, extensions=extensions):
             if path.name.casefold() in exclude:
                 continue
             old = next((n for n in payload if n.casefold() == name.casefold()), None)

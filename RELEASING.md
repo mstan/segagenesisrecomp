@@ -110,7 +110,7 @@ the check itself cannot finish. A packaging run stays exactly as strict.
 disk; `--exceptions-commit SHA` previews a title's unmerged exceptions file.
 
 The original-content rule "covers assets a program carries and uses; guard/compare values are not findings and never hold a draft" (owner, 2026-12-05).
-Every confirmed range is classed identity, guard, reviewed (the title's `release-exceptions.json`: file pattern, SHA-256 of the exact bytes, length, reason) or original-content, which fails; any range over 64 bytes fails whatever its class.
+Every confirmed range is classed identity, guard, reviewed (the title's `release-exceptions.json`: file pattern, matched on the file name unless it holds a `/`, SHA-256 of the exact bytes, length, reason) or original-content, which fails; any range over 64 bytes fails whatever its class.
 
 ## Quick pre-publish audit
 
