@@ -28,6 +28,13 @@ function(genesisrecomp_native_optimization target)
         set(_genesis_pgo_mode OFF)
     endif()
     get_target_property(_type ${target} TYPE)
+    # Player executables link without a symbol table. Packaging strips it in
+    # any case; for catalog-heavy titles it is hundreds of megabytes the link
+    # would write and every later stage would read. Code and data are unchanged.
+    if(GENESIS_BUILD_PROFILE STREQUAL "release" AND _type STREQUAL "EXECUTABLE" AND
+       CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
+        target_link_options(${target} PRIVATE "-s")
+    endif()
     # A consumer's measured per-target qualification can require ordinary
     # compilation even when sibling targets use project-wide IPO/PGO.
     get_target_property(_native_disabled ${target} GENESIS_NATIVE_IPO_DISABLED)
