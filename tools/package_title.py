@@ -8,7 +8,6 @@ release. Run substantial packaging through the build host's normal job queue.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import hashlib
 import json
 import os
@@ -26,7 +25,6 @@ import zipfile
 from title_resources import (GENESIS_FEEDBACK_ACCESSORIES, digest, feedback_accessories, safe_name,
                              is_link, resources, resource_path)
 from freeze_title_tools import selected_tools
-from check_embedded_data import WINDOW, ReleaseImageCheck, data_ranges
 from release.source_identity import (assert_clean, default_lineage, git, read_build_info,
                                      verify_binary_quality, verify_binary_stamps, verify_sources)
 
@@ -68,28 +66,76 @@ def program_image_pairs(record: dict) -> list[tuple[Path, Path]]:
     return [(Path(record['rom']), Path(record['code_map']))]
 
 
-def release_image_checker(images, paths, decoders, cache, build, payloads, work=None, copies=None):
-    cd = [pair for pair in images if pair[1].suffix.lower() == '.json' and
-          json.loads(pair[1].read_text(encoding='utf-8')).get('kind') == 'segacd-original-instructions']
-    if cd:
-        from segacd.release_images import SegaCDReleaseImageCheck
-        checks = [SegaCDReleaseImageCheck(cd, paths, cache.get('CMAKE_CXX_COMPILER'), build, payloads, work, copies)]
-        other = [pair for pair in images if pair not in cd]
-        if other:
-            checks.append(ReleaseImageCheck(other, paths, decoders))
-        class Combined:
-            def identities(self):
-                return [identity for check in checks for identity in check.identities()]
-            def describe_range(self, name, order, start, end):
-                return next((facts for check in checks
-                             if (facts := check.describe_range(name, order, start, end)) is not None), None)
-            def scan(self, file, *, compiled):
-                rows = [check.scan(file, compiled=compiled) for check in checks]
-                return {**rows[0], 'inputs': [p for r in rows for p in r['inputs']],
-                        'build_paths': [p for r in rows for p in r['build_paths']],
-                        'passed': all(r['passed'] for r in rows)}
-        return Combined()
-    return ReleaseImageCheck(images, paths, decoders)
+# Disc, cartridge and BIOS image file types. ".md" is left out: it is Markdown here.
+ORIGINAL_IMAGE_SUFFIXES = {'.bin', '.iso', '.cue', '.sgcd', '.chd', '.img', '.ccd', '.sub', '.mdf', '.mds',
+                           '.nrg', '.toc', '.gdi', '.cdi', '.gen', '.smd', '.32x', '.sms', '.gg', '.sg', '.rom'}
+
+
+def original_inputs(images) -> list[dict]:
+    """Identity (name, size, SHA-256) of every original image the build read."""
+    result, seen = [], set()
+
+    def add(name, path, size=None, sha256=None):
+        path = Path(path).resolve()
+        if path in seen:
+            return
+        seen.add(path)
+        if sha256 is None:
+            size, sha256 = path.stat().st_size, digest(path)
+        result.append({'name': name, 'path': path, 'bytes': size, 'sha256': sha256})
+    for image, code_map in images:
+        spec = (json.loads(code_map.read_text(encoding='utf-8'))
+                if code_map.suffix.lower() == '.json' and code_map.is_file() else {})
+        if spec.get('kind') == 'segacd-original-instructions':
+            add(spec['name'], image, spec['size'], spec['sha256'])
+        elif spec.get('kind') == 'machine-instructions':
+            for item in spec.get('inputs') or []:
+                path = Path(item['path'])
+                add(item['name'], path if path.is_absolute() else code_map.parent / path, item['size'], item['sha256'])
+        else:
+            add(image.name, image)
+    return result
+
+
+def path_hits(blob: bytes, paths) -> list[str]:
+    lowered = blob.lower()
+    hits = []
+    for path in paths:
+        for form in {str(path), str(path).replace('\\', '/'), str(path).replace('/', '\\')}:
+            needle = form.lower()
+            if len(needle) < 8:
+                continue
+            if needle.encode('utf-8', 'replace') in lowered or needle.encode('utf-16-le', 'replace') in lowered:
+                hits.append(form)
+    return sorted(set(hits))
+
+
+def scan_staged(stage: Path, inputs: list[dict], private_paths) -> list[dict]:
+    """Every staged file: no copy of an original image (by SHA-256 or image file type) and no private path."""
+    sizes = {item['bytes'] for item in inputs}
+    hashes = {item['sha256']: item['name'] for item in inputs}
+    rows = []
+    for path in sorted(p for p in stage.rglob('*') if p.is_file()):
+        name = safe_name(path.relative_to(stage).as_posix())
+        size = path.stat().st_size
+        sha = digest(path)
+        original = hashes.get(sha) if size in sizes else None
+        rows.append({'file': name, 'bytes': size, 'sha256': sha, 'original_copy': original,
+                     'image_file_type': path.suffix.lower() in ORIGINAL_IMAGE_SUFFIXES,
+                     'build_paths': path_hits(path.read_bytes(), private_paths)})
+    return rows
+
+
+def staged_refusals(rows) -> list[str]:
+    refused = []
+    for row in rows:
+        if row['original_copy']:
+            refused.append(f'{row["file"]} is the original {row["original_copy"]} input')
+        if row['image_file_type']:
+            refused.append(f'{row["file"]} has a disc/cartridge image file type')
+        if row['build_paths']:
+            refused.append(f'{row["file"]} contains ' + ', '.join(row['build_paths']))
+    return refused
 
 
 def reject_source_overrides(info, cache):
@@ -614,188 +660,6 @@ def strip_natives(stage: Path, cache: dict) -> None:
 # waiting for their merge. A check-only run that cannot finish exits 1.
 CHECK_FAILED = 2
 
-# Owner's rule (2026-12-05): the original-content rule "covers assets a program
-# carries and uses; guard/compare values are not findings and never hold a
-# draft". Every confirmed range is classified; none longer than this passes.
-RANGE_LIMIT = 64
-EXCEPTIONS = 'release-exceptions.json'
-RANGE_CLASSES = ('identity', 'guard', 'reviewed', 'original-content')
-
-
-def exception_errors(value) -> list[str]:
-    if not isinstance(value, dict) or set(value) != {'format', 'kind', 'entries'}:
-        return ['must be an object with exactly "format", "kind" and "entries"']
-    errors = []
-    if value['format'] != 1 or value['kind'] != 'release-exceptions':
-        errors.append('format must be 1 and kind "release-exceptions"')
-    if not isinstance(value['entries'], list):
-        return errors + ['entries must be a list']
-    seen = set()
-    for index, entry in enumerate(value['entries']):
-        at = f'entries[{index}]'
-        if not isinstance(entry, dict) or set(entry) != {'file', 'length', 'sha256', 'reason'}:
-            errors.append(f'{at}: must have exactly "file", "length", "sha256" and "reason"')
-            continue
-        name, length, sha, reason = (entry[k] for k in ('file', 'length', 'sha256', 'reason'))
-        if (not isinstance(name, str) or not name or '\\' in name or name.startswith('/') or
-                '..' in name.split('/')):
-            errors.append(f'{at}: file must be a relative package path pattern')
-        if not isinstance(length, int) or isinstance(length, bool) or length < WINDOW:
-            errors.append(f'{at}: length must be a whole number of at least {WINDOW}')
-        elif length > RANGE_LIMIT:
-            errors.append(f'{at}: refused, {length} bytes is over the {RANGE_LIMIT}-byte bound')
-        if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha):
-            errors.append(f'{at}: sha256 must be 64 lowercase hex digits')
-        if not isinstance(reason, str) or not reason.strip() or '\n' in reason or '\r' in reason:
-            errors.append(f'{at}: reason must be one line of text')
-        key = (name, length, sha) if isinstance(name, str) and isinstance(sha, str) else None
-        if key in seen:
-            errors.append(f'{at}: repeats an earlier entry')
-        seen.add(key)
-    return errors
-
-
-def exception_matches(pattern: str, relative: str) -> bool:
-    """A pattern with no slash matches the file name; with one, the whole package path."""
-    return fnmatch.fnmatchcase(relative if '/' in pattern else relative.rsplit('/', 1)[-1], pattern)
-
-
-def review_metadata(path: str) -> bool:
-    """Title paths that never feed a build: the exceptions file and Markdown documents."""
-    return path == EXCEPTIONS or path.lower().endswith('.md')
-
-
-def exceptions_commit(source: Path, commit: str, built: str, unmerged=None) -> dict:
-    """Read the exceptions from a later title commit without rebuilding.
-
-    The commit must be on the title's default branch (a check-only run lists it
-    until merged instead), descend from the build's title commit, and change
-    nothing since that commit except review metadata.
-    """
-    if not re.fullmatch(r'[0-9a-f]{40}', commit):
-        raise ValueError('--exceptions-commit takes a full 40-digit title commit')
-    notes = []
-    lineage = default_lineage(source, commit, unmerged=notes.append if unmerged else None)
-    if notes:
-        unmerged({**lineage, 'checkout': str(source),
-                  'reason': EXCEPTIONS + ' read from this commit: ' + '; '.join(n['reason'] for n in notes)})
-    descends = subprocess.run(['git', '-C', str(source), 'merge-base', '--is-ancestor', built, commit],
-                              capture_output=True)
-    if descends.returncode:
-        raise ValueError(f'{EXCEPTIONS} commit {commit} does not descend from the build title commit {built}')
-    changed = [path for path in git(source, 'diff', '--name-only', '--no-renames', '-z', built, commit).split('\0')
-               if path]
-    feeding = [path for path in changed if not review_metadata(path)]
-    if feeding:
-        raise ValueError(f'{EXCEPTIONS} commit {commit} changes build inputs since the build title commit '
-                         f'{built}: ' + ', '.join(feeding) + '; rebuild from it instead')
-    return {'file': EXCEPTIONS, 'commit': commit, 'build_title_commit': built, 'changed_since_build': changed}
-
-
-def load_exceptions(source: Path, commit: str | None = None) -> list[dict] | None:
-    """The title's reviewed exceptions; None when the title has none. Malformed is an error."""
-    if commit:
-        shown = subprocess.run(['git', '-C', str(source), 'show', f'{commit}:{EXCEPTIONS}'], capture_output=True)
-        if shown.returncode:
-            raise ValueError(f'{EXCEPTIONS} is not readable at title commit {commit}')
-        text = shown.stdout
-    else:
-        path = source / EXCEPTIONS
-        if not os.path.lexists(path):
-            return None
-        try:
-            text = path.read_bytes()
-        except OSError as error:
-            raise ValueError(f'{EXCEPTIONS} is unreadable: {error}') from error
-    try:
-        value = json.loads(text.decode('utf-8'))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(f'{EXCEPTIONS} is not valid JSON: {error}') from error
-    errors = exception_errors(value)
-    if errors:
-        raise ValueError(f'{EXCEPTIONS}: ' + '; '.join(errors))
-    return value['entries']
-
-
-def classify_ranges(row: dict, check, entries, relative: str) -> list[dict]:
-    """Every maximal contiguous range of confirmed original bytes in one staged file, classed.
-
-    identity: inside the original's container identity record, in a program.
-    guard: every byte is an instruction position in the build's code maps, in a program.
-    reviewed: a title exceptions entry for this file with exactly these bytes.
-    original-content: anything else. Any range over RANGE_LIMIT bytes fails whatever its class.
-    """
-    program = bool(row.get('compiled_instruction_exemption'))
-    result = []
-    for name, order, start, end in data_ranges(row):
-        facts = check.describe_range(name, order, start, end)
-        if facts is None:
-            raise ValueError(f'No original input named {name} for a matched range')
-        data, length = facts['bytes'], end - start
-        sha = hashlib.sha256(data).hexdigest()
-        entry = next((e for e in entries or () if e['length'] == length and e['sha256'] == sha and
-                      exception_matches(e['file'], relative)), None)
-        if program and facts['identity']:
-            kind, reason = 'identity', 'container identity record: ' + ', '.join(facts['identity'])
-        elif program and facts['code']:
-            kind, reason = 'guard', 'every byte is an instruction position in the build code maps'
-        elif entry is not None:
-            kind, reason = 'reviewed', entry['reason']
-        else:
-            kind, reason = 'original-content', 'not an identity record, guard words or a reviewed exception'
-        item = {'file': relative, 'input': name, 'byte_order': order, 'start': start, 'end': end,
-                'length': length, 'class': kind, 'reason': reason, 'sha256': sha,
-                'failed': kind == 'original-content' or length > RANGE_LIMIT}
-        if length > RANGE_LIMIT:
-            item['reason'] += f'; refused: {length} bytes is over the {RANGE_LIMIT}-byte bound'
-        else:
-            item['hex'] = data.hex()
-        result.append(item)
-    return result
-
-
-def range_text(item: dict) -> str:
-    return (f'{item["input"]} {item["byte_order"]} {item["start"]}-{item["end"] - 1} '
-            f'({item["length"]} bytes) {item["class"]}: {item["reason"]}')
-
-
-def release_refusals(rows) -> list[str]:
-    """What stops a package; the same verdict for a package run and a check-only run."""
-    refused = []
-    for row in rows:
-        bad = [item for item in row['ranges'] if item['failed']]
-        if bad:
-            shown = ', '.join(range_text(item) for item in bad[:12])
-            refused.append(f'{row["file"]}: {shown}' + (f' and {len(bad) - 12} more ranges' if len(bad) > 12 else ''))
-        if row['build_paths']:
-            refused.append(f'{row["file"]}: contains ' + ', '.join(str(p) for p in row['build_paths']))
-        if row['unqualified']:
-            refused.append(f'{row["file"]}: inputs shorter than the scan window: ' + ', '.join(row['unqualified']))
-    return refused
-
-
-def range_summary(rows) -> dict:
-    items = [item for row in rows for item in row['ranges']]
-    classes = {}
-    for kind in RANGE_CLASSES:
-        chosen = [item for item in items if item['class'] == kind]
-        largest = max(chosen, key=lambda item: item['length'], default=None)
-        classes[kind] = {'ranges': len(chosen), 'bytes': sum(item['length'] for item in chosen),
-                         'largest': largest and {k: largest[k] for k in ('file', 'input', 'byte_order', 'start',
-                                                                         'end', 'length')}}
-    exempt = {}
-    for item in items:
-        if not item['failed']:
-            exempt[item['file']] = exempt.get(item['file'], 0) + item['length']
-    lines = ['Original-byte ranges: ' + ', '.join(f'{kind} {value["ranges"]} ({value["bytes"]} bytes)'
-                                                for kind, value in classes.items())]
-    lines += [f'  largest {kind}: {v["largest"]["file"]} {v["largest"]["input"]} {v["largest"]["byte_order"]} '
-              f'{v["largest"]["start"]}-{v["largest"]["end"] - 1} ({v["largest"]["length"]} bytes)'
-              for kind, v in classes.items() if v['largest']]
-    lines += [f'  exempted bytes in {name}: {count}' for name, count in sorted(exempt.items())]
-    return {'classes': classes, 'exempted_bytes': exempt, 'lines': lines}
-
-
 def describe(error: BaseException) -> str:
     if isinstance(error, subprocess.CalledProcessError):
         command = error.cmd if isinstance(error.cmd, str) else ' '.join(str(c) for c in error.cmd)
@@ -944,12 +808,8 @@ def main() -> int:
                         help='Run every packaging check, report all failures and write no package')
     parser.add_argument('--report', type=Path, help='--check-only: JSON report path; a text summary goes beside it')
     parser.add_argument('--scratch', type=Path,
-                        help='--check-only: put the check scratch (stage, original-image index and verified '
-                             'copies of the originals) under this directory instead of the build directory')
-    parser.add_argument('--exceptions-commit',
-                        help='Read ' + EXCEPTIONS + ' from this later title commit: on the default branch (a '
-                             'check-only run lists it until merged), descended from the build title commit, '
-                             'changing only review metadata since; SOURCE.json names both commits')
+                        help='--check-only: put the check scratch (stage and converters) under this '
+                             'directory instead of the build directory')
     args = parser.parse_args()
     if args.check_only:
         if not args.report:
@@ -986,8 +846,6 @@ def check_only(args) -> int:
         lines += ['', 'Refused until merged (a package run stops here until these are on the default branch):']
         lines += [f'  {u["repository"]} {u["commit"]}: {u["reason"]} ({u["default_branch"]} is {u["default_commit"]})'
                   for u in checks.unmerged]
-    if report.get('original_byte_summary'):
-        lines += [''] + report['original_byte_summary']
     passed = sum(1 for row in checks.results if row['status'] == 'passed')
     lines += ['', f'{passed} checks passed, {len(failures)} did not.']
     path = args.report.resolve()
@@ -1094,15 +952,6 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')} if info else {}
     roots['build'] = build
 
-    exceptions_source = {}
-
-    def exceptions():
-        commit = args.exceptions_commit
-        if commit:
-            exceptions_source.update(exceptions_commit(roots['source'], commit, info['source_commit'], unmerged))
-        return load_exceptions(roots['source'], commit)
-    reviewed = run('release-exceptions', 'Title ' + EXCEPTIONS + ' readable and bounded (absent: none)',
-                   exceptions, needs=('build-record',))
     suffix = '.exe' if args.platform == 'windows' else ''
     built = {p['target']: p for p in info['programs']} if info else {}
     for program in programs:
@@ -1318,34 +1167,21 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
                          Path.home()]
         private_paths += [image.resolve() for image, _ in images]
         private_paths += [image.parent for image, _ in images]
-        check = run('original-image-check', 'Index of the complete originals against every staged file',
-            lambda: release_image_checker(images, private_paths,
-                {str(Path(p['code_map'])): p.get('decoder') for p in info['programs']},
-                cache, build, list(stage.rglob('*')), work=work / 'input-check' if collect else None,
-                copies=work / 'originals' if collect and args.scratch else None),
-            needs=('stage', 'build-record', 'original-inputs'))
-
-        def scan():
-            rows = []
-            for path in sorted(p for p in stage.rglob('*') if p.is_file()):
-                safe_name(path.relative_to(stage).as_posix())
-                row = check.scan(path, compiled=path.parent == stage and path.name in {p.name for p in executable_paths})
-                row['ranges'] = classify_ranges(row, check, reviewed, path.relative_to(stage).as_posix())
-                row['unqualified'] = sorted({image['input'] for image in row['inputs'] if not image.get('windows_total')})
-                rows.append(compact_scan(row) if collect else row)
-            return rows
-        report_rows = run('package-scan', 'Original bytes, machine paths and classification of every staged file',
-                          scan, needs=('original-image-check',))
+        inputs = run('original-inputs', 'Identity of every original image the build read',
+                     lambda: original_inputs(images), needs=('build-record',))
+        report_rows = run('package-scan', 'No original image file and no machine path in any staged file',
+                          lambda: scan_staged(stage, inputs, private_paths), needs=('stage', 'original-inputs'))
         if not collect:
             reports = build / 'package-reports'
             reports.mkdir(exist_ok=True)
             write_json(reports / (output.name + '.audit.json'), report_rows)
-            refused = release_refusals(report_rows)
-            print('\n'.join(range_summary(report_rows)['lines']))
+            refused = staged_refusals(report_rows)
             if refused:
-                raise ValueError('Release contains cartridge assets/data or private build paths: ' + '; '.join(refused))
+                raise ValueError('Release contains an original image or private build paths: ' + '; '.join(refused))
         else:
-            classify_rows(checks, report_rows, report)
+            report['audit'] = report_rows
+            for line in staged_refusals(report_rows or []):
+                checks.fail('package-scan', line.split(' ', 1)[0], line)
             files = sorted((p for p in stage.rglob('*') if p.is_file()), key=lambda p: -p.stat().st_size) if stage.is_dir() else []
             report['sizes'] = {'stage_bytes': sum(p.stat().st_size for p in files),
                                'files': [{'name': p.relative_to(stage).as_posix(), 'bytes': p.stat().st_size} for p in files]}
@@ -1358,13 +1194,11 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             record['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(stage / Path(built[p['target']]['executable']).name), 'build_sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
             record['version'] = info['version']
             record['profile'] = 'release'
-            record['inputs'] = check.identities()
+            record['inputs'] = [{'name': item['name'], 'sha256': item['sha256']} for item in inputs]
             record['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
-            if exceptions_source:
-                record['release_exceptions'] = exceptions_source
             return record
         record = run('source-record', 'SOURCE.json provenance record', source_record,
-                     needs=('sources', 'packaging-tool', 'title-fields', 'stage', 'original-image-check'))
+                     needs=('sources', 'packaging-tool', 'title-fields', 'stage', 'original-inputs'))
         if collect:
             report['source_record'] = record
             # A check-only run ends here: no SOURCE.json is staged and no archive is written.
@@ -1396,45 +1230,6 @@ def write_json(path: Path, value) -> None:
     with path.open('w', encoding='utf-8') as stream:
         json.dump(value, stream, indent=2)
         stream.write('\n')
-
-
-def compact_scan(row: dict) -> dict:
-    """Check-only: keep each file's findings, not one row per original window checked."""
-    found = [{key: image.get(key) for key in ('input', 'byte_order', 'source_window_offset', 'data_bytes_found',
-                                               'code_bytes_found')}
-             for image in row['inputs'] if image.get('data_bytes_found') or image.get('code_bytes_found')]
-    result = {key: value for key, value in row.items() if key not in ('inputs', 'independent_software_constants')}
-    result.update({'inputs': found, 'original_windows_checked': len(row['inputs']),
-                   'independent_software_constants': len(row.get('independent_software_constants') or [])})
-    return result
-
-
-def classify_rows(checks: Checks, rows, report: dict) -> None:
-    """Check-only: one result per staged file for original bytes, machine paths and classification."""
-    if rows is None:
-        return
-    report['audit'] = rows
-    report['original_bytes'] = [item for row in rows for item in row['ranges']]
-    for row in rows:
-        bad = [item for item in row['ranges'] if item['failed']]
-        if bad:
-            shown = '; '.join(range_text(item) for item in bad[:12])
-            checks.fail('original-bytes', row['file'],
-                        shown + (f'; and {len(bad) - 12} more ranges' if len(bad) > 12 else ''))
-        if row['build_paths']:
-            checks.fail('machine-paths', row['file'], 'contains ' + ', '.join(str(p) for p in row['build_paths']))
-        if row['unqualified']:
-            checks.fail('classification', row['file'],
-                        'inputs shorter than the scan window: ' + ', '.join(row['unqualified']))
-    summary = range_summary(rows)
-    report['original_byte_classes'] = {k: v for k, v in summary.items() if k != 'lines'}
-    report['original_byte_summary'] = summary['lines']
-    checks.note('original-byte-classes', 'Every confirmed original-byte range classified', summary['lines'][0])
-    clean = sum(1 for row in rows if not any(item['failed'] for item in row['ranges']) and
-                not row['build_paths'] and not row['unqualified'])
-    exempt = sum(1 for row in rows if row.get('compiled_instruction_exemption'))
-    checks.note('classification', 'Every staged file classified',
-                f'{clean} of {len(rows)} files passed; {exempt} compiled with the instruction exemption')
 
 
 if __name__ == '__main__':

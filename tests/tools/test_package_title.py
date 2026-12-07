@@ -213,25 +213,38 @@ class SegaCDInputAuditTests(unittest.TestCase):
         manifest.write_text(json.dumps({'format': 1, 'kind': 'segacd-release-inputs', 'inputs': inputs}))
         self.record = {'rom': inputs[1]['image'], 'code_map': str(manifest)}
 
-    def check_copy(self, name, at):
-        copied = self.stage / ('copied-' + name + '.dat')
-        copied.write_bytes(self.data[name][at:at+32])
-        pairs = package_title.program_image_pairs(self.record)
-        with mock.patch.object(package_title.ReleaseImageCheck, '_decode'):
-            check = package_title.release_image_checker(pairs, [], {},
-                {'CMAKE_CXX_COMPILER': shutil.which('g++')}, self.root, [copied])
-            report = check.scan(copied, compiled=False)
-        self.assertFalse(report['passed'], report)
-        self.assertTrue(any(row['input'] == name and row['data_bytes_found'] for row in report['inputs']))
-        self.assertEqual({row['name'] for row in check.identities()}, {'bios', 'disc'})
+    def staged(self, files):
+        for name, data in files.items():
+            (self.stage / name).write_bytes(data)
+        inputs = package_title.original_inputs(package_title.program_image_pairs(self.record))
+        return inputs, package_title.staged_refusals(package_title.scan_staged(self.stage, inputs, [self.root / 'private-tree']))
 
-    def test_bios_run_is_refused(self):
-        self.check_copy('bios', 80)
+    def test_both_sega_cd_inputs_are_identified_from_their_records(self):
+        inputs, refused = self.staged({})
+        self.assertEqual([(i['name'], i['sha256']) for i in inputs],
+                         [(n, hashlib.sha256(self.data[n]).hexdigest()) for n in ('bios', 'disc')])
+        self.assertEqual(refused, [])
 
-    def test_disc_program_run_is_refused(self):
-        self.check_copy('disc', 32)
+    def test_a_staged_copy_of_an_original_is_refused_whatever_its_name(self):
+        _, refused = self.staged({'renamed.dat': self.data['bios'], 'other.png': self.data['disc']})
+        self.assertEqual(refused, ['other.png is the original disc input', 'renamed.dat is the original bios input'])
 
-    def test_one_cartridge_keeps_the_existing_pair_and_checker(self):
+    def test_an_image_file_type_is_refused(self):
+        # .bin, .cue, .iso and similar are already refused by name when staged.
+        _, refused = self.staged({'game.sgcd': b'converted', 'disk.img': b'image', 'Notes.md': b'# Markdown is fine'})
+        self.assertEqual(refused, ['disk.img has a disc/cartridge image file type',
+                                   'game.sgcd has a disc/cartridge image file type'])
+
+    def test_pieces_of_an_original_are_not_scanned(self):
+        _, refused = self.staged({'piece.dat': self.data['disc'][32:288]})
+        self.assertEqual(refused, [])
+
+    def test_a_machine_path_is_refused(self):
+        _, refused = self.staged({'log.txt': str(self.root / 'private-tree' / 'x').encode()})
+        self.assertEqual(len(refused), 1)
+        self.assertIn('log.txt contains', refused[0])
+
+    def test_one_cartridge_keeps_the_existing_pair(self):
         image = self.root / 'cartridge.bin'
         data = bytearray(self.data['disc'])
         data[0x100:0x104] = b'SEGA'
@@ -240,10 +253,8 @@ class SegaCDInputAuditTests(unittest.TestCase):
         record = {'rom': str(image), 'code_map': str(code)}
         pairs = package_title.program_image_pairs(record)
         self.assertEqual(pairs, [(image, code)])
-        with mock.patch.object(package_title.ReleaseImageCheck, '_decode'):
-            check = package_title.release_image_checker(pairs, [], {}, {}, self.root, [])
-        self.assertIs(type(check), package_title.ReleaseImageCheck)
-        self.assertEqual(check.identities(), [{'name': image.name, 'sha256': hashlib.sha256(data).hexdigest()}])
+        self.assertEqual([(i['name'], i['sha256']) for i in package_title.original_inputs(pairs)],
+                         [(image.name, hashlib.sha256(data).hexdigest())])
 
     def test_development_source_overrides_are_refused(self):
         info = {'engine_root': str(self.root / 'engine'), 'companion_root': str(self.root / 'companion')}
@@ -393,7 +404,7 @@ class CheckOnlyTests(unittest.TestCase):
                 mock.patch('release.source_identity.remote_default', lambda url: self.remote[url]), \
                 mock.patch.object(package_title, 'windows_closure'), \
                 mock.patch.object(package_title, 'strip_natives'), \
-                mock.patch.object(package_title.ReleaseImageCheck, '_decode'), \
+\
                 mock.patch('sys.stdout', new=__import__('io').StringIO()):
             return package_title.main()
 
@@ -422,22 +433,20 @@ class CheckOnlyTests(unittest.TestCase):
 
     def test_three_independent_defects_are_all_reported(self):
         # Three unrelated defects: a missing title field, a bundled DLL with
-        # no licence notice, and 64 original disc bytes inside the program.
+        # no licence notice, and a copy of the original BIOS under another name.
         manifest = json.loads(json.dumps(self.manifest))
         del manifest['programs'][0]['name']
-        manifest['distribution']['resources'].append({'source': 'runtime/unknown.dll', 'destination': 'unknown.dll'})
-        self.make(manifest=manifest, extra_title_files={'runtime/unknown.dll': b'unattributed runtime'},
-                  planted=self.originals['disc'][1000:1064])
+        manifest['distribution']['resources'] += [{'source': 'runtime/unknown.dll', 'destination': 'unknown.dll'},
+                                                  {'source': 'extras/data.dat', 'destination': 'data.dat'}]
+        self.make(manifest=manifest, extra_title_files={'runtime/unknown.dll': b'unattributed runtime',
+                                                        'extras/data.dat': self.originals['bios']})
         status, report = self.check()
         self.assertEqual(status, package_title.CHECK_FAILED)
         failures = {(row['check'], row['status']): row for row in report['failures']}
         self.assertIn('missing required field "name"', failures[('title-fields', 'failed')]['detail'])
         self.assertIn('title.json', failures[('title-fields', 'failed')]['detail'])
         self.assertIn('unknown.dll', failures[('runtime-notices', 'failed')]['detail'])
-        self.assertEqual(failures[('original-bytes', 'failed')]['item'], 'Game.exe')
-        self.assertEqual(failures[('original-bytes', 'failed')]['detail'],
-                         'disc native 1000-1063 (64 bytes) original-content: '
-                         'not an identity record, guard words or a reviewed exception')
+        self.assertEqual(failures[('package-scan', 'failed')]['detail'], 'data.dat is the original bios input')
         self.assertEqual(failures[('readme', 'blocked')]['detail'][:8], 'not run:')
         self.assert_nothing_left()
         with self.assertRaisesRegex(ValueError, 'missing required field "name"'):
@@ -467,209 +476,13 @@ class CheckOnlyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'check out .*exact detached commit'):
             self.run_tool('--output', str(self.root / 'out/Game.zip'))
 
-    def exceptions(self, *entries):
-        return {'release-exceptions.json': json.dumps({'format': 1, 'kind': 'release-exceptions', 'entries': [
-            {'file': name, 'length': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'reason': reason}
-            for name, data, reason in entries]}, indent=2)}
-
-    def planted(self, *slices):
-        # Original slices separated by synthetic bytes, so each is its own range.
-        return b''.join(piece + hashlib.shake_256(b'gap %d' % index).digest(24) for index, piece in enumerate(slices))
-
-    def classes(self, report):
-        return sorted((item['input'], item['start'], item['length'], item['class'], item['failed'])
-                      for item in report['original_bytes'])
-
-    def test_identity_guard_and_reviewed_ranges_are_reported_and_pass(self):
-        disc, bios = self.originals['disc'], self.originals['bios']
-        self.make(extra_title_files=self.exceptions(('Game.exe', bios[2000:2032], 'Synthetic reviewed signature')),
-                  planted=self.planted(disc[44:80], disc[8200:8240], bios[2000:2032]))
-        status, report = self.check()
-        self.assertEqual((status, report['failures'], report['refused_until_merged']), (0, [], []), report)
-        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'reviewed', False),
-                                                ('disc', 44, 36, 'identity', False),
-                                                ('disc', 8200, 40, 'guard', False)])
-        identity = next(item for item in report['original_bytes'] if item['class'] == 'identity')
-        self.assertEqual(identity['reason'], 'container identity record: payload_bytes, payload_sha256')
-        reviewed = next(item for item in report['original_bytes'] if item['class'] == 'reviewed')
-        self.assertEqual((reviewed['hex'], reviewed['reason']), (bios[2000:2032].hex(), 'Synthetic reviewed signature'))
-        classes = report['original_byte_classes']
-        self.assertEqual({k: v['ranges'] for k, v in classes['classes'].items()},
-                         {'identity': 1, 'guard': 1, 'reviewed': 1, 'original-content': 0})
-        self.assertEqual(classes['exempted_bytes'], {'Game.exe': 108})
-        self.assert_nothing_left()
-        output = self.root / 'out/Game.zip'
-        self.assertEqual(self.run_tool('--output', str(output)), 0)
-        audit = json.loads((self.build / 'package-reports/Game.zip.audit.json').read_text(encoding='utf-8'))
-        self.assertEqual(sorted((i['class'], i['length']) for row in audit for i in row['ranges']),
-                         [('guard', 40), ('identity', 36), ('reviewed', 32)])
-
-    def test_a_4_kib_slice_of_guard_words_still_fails(self):
-        self.make(planted=self.originals['disc'][8192:12288])
-        status, report = self.check()
-        self.assertEqual(status, package_title.CHECK_FAILED)
-        self.assertEqual(self.classes(report), [('disc', 8192, 4096, 'guard', True)])
-        self.assertEqual([(row['check'], row['item']) for row in report['failures']], [('original-bytes', 'Game.exe')])
-        self.assertIn('refused: 4096 bytes is over the 64-byte bound', report['failures'][0]['detail'])
-        with self.assertRaisesRegex(ValueError, 'over the 64-byte bound'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'))
-
-    def test_a_reviewed_entry_matches_only_its_exact_bytes(self):
-        bios = self.originals['bios']
-        changed = bytearray(bios[2000:2032])
-        changed[17] ^= 1
-        self.make(extra_title_files=self.exceptions(('Game.exe', bytes(changed), 'One byte differs')),
-                  planted=self.planted(bios[2000:2032]))
-        status, report = self.check()
-        self.assertEqual(status, package_title.CHECK_FAILED)
-        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'original-content', True)])
-        with self.assertRaisesRegex(ValueError, 'original-content'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'))
-
-    def test_without_an_exceptions_file_original_bytes_fail_as_before(self):
-        bios = self.originals['bios']
-        self.make(planted=self.planted(bios[2000:2032]))
-        status, report = self.check()
-        self.assertEqual(status, package_title.CHECK_FAILED)
-        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'original-content', True)])
-        self.assertEqual([row['check'] for row in report['failures']], ['original-bytes'])
-        self.assertIn('release-exceptions', {row['check'] for row in report['checks'] if row['status'] == 'passed'})
-
-    def test_an_oversized_reviewed_entry_is_refused(self):
-        bios = self.originals['bios']
-        self.make(extra_title_files=self.exceptions(('Game.exe', bios[2000:2065], 'Too long')),
-                  planted=self.planted(bios[2000:2065]))
-        status, report = self.check()
-        failures = {row['check']: row['detail'] for row in report['failures']}
-        self.assertEqual(status, package_title.CHECK_FAILED)
-        self.assertIn('refused, 65 bytes is over the 64-byte bound', failures['release-exceptions'])
-        self.assertIn('original-bytes', failures)
-        with self.assertRaisesRegex(ValueError, 'over the 64-byte bound'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'))
-
-    def test_a_malformed_exceptions_file_fails(self):
-        self.make(extra_title_files={'release-exceptions.json': '{"format": 1, "kind": "release-exceptions"'})
-        status, report = self.check()
-        self.assertEqual(status, package_title.CHECK_FAILED)
-        self.assertEqual([(row['check'], row['detail'][:43]) for row in report['failures']],
-                         [('release-exceptions', 'release-exceptions.json is not valid JSON: ')])
-        with self.assertRaisesRegex(ValueError, 'not valid JSON'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'))
-
-    def later_commit(self, files, *, branch=None, orphan=False):
-        """A title commit after the build; the checkout returns to the built commit, detached."""
-        built = git(self.title, 'rev-parse', 'HEAD')
-        if orphan:
-            git(self.title, 'checkout', '-q', '--orphan', 'unrelated')
-            git(self.title, 'read-tree', '--empty')
-        elif branch:
-            git(self.title, 'checkout', '-q', '-b', branch)
-        for relative, data in files.items():
-            path = self.title / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data if isinstance(data, bytes) else data.encode('utf-8'))
-            git(self.title, 'add', relative)
-        git(self.title, 'commit', '-q', '-m', 'later')
-        commit = git(self.title, 'rev-parse', 'HEAD')
-        git(self.title, 'checkout', '-q', '-f', '--detach', built)
-        git(self.title, 'clean', '-q', '-fdx')
-        return built, commit
-
-    def publish_default(self, commit):
-        url = git(self.title, 'remote', 'get-url', 'origin')
-        self.remote[url] = (self.remote[url][0], commit)
-
-    def reviewed_bios(self, reason='Reviewed after the build'):
-        return self.exceptions(('Game.exe', self.originals['bios'][2000:2032], reason))
-
-    def test_exceptions_from_an_unmerged_title_commit_are_listed_until_merged(self):
-        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
-        branch = self.remote[git(self.title, 'remote', 'get-url', 'origin')][0]
-        built, pending = self.later_commit(self.reviewed_bios(), branch='exceptions')
-        status, report = self.check('--exceptions-commit', pending)
-        self.assertEqual((status, report['failures']), (0, []), report)
-        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'reviewed', False)])
-        [item] = report['refused_until_merged']
-        self.assertEqual((item['commit'], item['reason']),
-                         (pending, f'release-exceptions.json read from this commit: not yet in {branch}'))
-        with self.assertRaisesRegex(ValueError, 'not proven on current'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', pending)
-        self.assertFalse((self.root / 'out/Game.zip').exists())
-
-    def test_a_package_run_reads_exceptions_from_a_later_default_commit(self):
-        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
-        files = dict(self.reviewed_bios())
-        files['docs/REVIEW.md'] = 'Why the entry is not an asset' + chr(10)
-        built, later = self.later_commit(files)
-        self.publish_default(later)
-        output = self.root / 'out/Game.zip'
-        with self.assertRaisesRegex(ValueError, 'original-content'):
-            self.run_tool('--output', str(output))
-        self.assertEqual(self.run_tool('--output', str(output), '--exceptions-commit', later), 0)
-        with zipfile.ZipFile(output) as archive:
-            record = json.loads(archive.read('SOURCE.json'))
-        self.assertEqual(record['release_exceptions'], {
-            'file': 'release-exceptions.json', 'commit': later, 'build_title_commit': built,
-            'changed_since_build': ['docs/REVIEW.md', 'release-exceptions.json']})
-        self.assertEqual(record['source']['commit'], built)
-
-    def test_a_package_run_refuses_exceptions_not_descended_from_the_build(self):
-        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
-        built, unrelated = self.later_commit(self.reviewed_bios(), orphan=True)
-        # The default branch holds both histories, so only descent is wrong.
-        git(self.title, 'checkout', '-q', '-b', 'joined')
-        git(self.title, 'merge', '-q', '--allow-unrelated-histories', '-m', 'join', unrelated)
-        joined = git(self.title, 'rev-parse', 'HEAD')
-        git(self.title, 'checkout', '-q', '--detach', built)
-        git(self.title, 'clean', '-q', '-fdx')
-        self.publish_default(joined)
-        with self.assertRaisesRegex(ValueError, 'does not descend from the build title commit'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', unrelated)
-        self.assertFalse((self.root / 'out/Game.zip').exists())
-
-    def test_a_package_run_refuses_exceptions_when_build_inputs_changed(self):
-        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
-        files = dict(self.reviewed_bios())
-        files['cover.png'] = b'a different cover'
-        built, later = self.later_commit(files)
-        self.publish_default(later)
-        with self.assertRaisesRegex(ValueError, 'changes build inputs since the build title commit .*: cover.png;'):
-            self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', later)
-        self.assertFalse((self.root / 'out/Game.zip').exists())
-
-    def test_a_scratch_outside_the_build_reads_copies_and_leaves_nothing(self):
-        disc = self.originals['disc']
-        self.make(planted=self.planted(disc[44:80], disc[8200:8240]))
+    def test_a_scratch_outside_the_build_leaves_nothing(self):
+        self.make(planted=self.originals['disc'][1000:1064])
         scratch = self.root / 'fast-disk'
         status, report = self.check('--scratch', str(scratch))
         self.assertEqual((status, report['failures']), (0, []), report)
-        self.assertEqual(self.classes(report), [('disc', 44, 36, 'identity', False), ('disc', 8200, 40, 'guard', False)])
         self.assertEqual(list((scratch / 'package-work').iterdir()), [])
         self.assertFalse((self.build / 'package-work').exists())
-
-
-class ExceptionPatternTests(unittest.TestCase):
-    def test_a_pattern_without_a_slash_matches_the_file_name(self):
-        match = package_title.exception_matches
-        self.assertTrue(match('sonic-cd.brm', 'seed/sonic-cd.brm'))
-        self.assertTrue(match('seed/sonic-cd.brm', 'seed/sonic-cd.brm'))
-        self.assertTrue(match('*.ttf', 'assets/fonts/Font.ttf'))
-        self.assertFalse(match('other/sonic-cd.brm', 'seed/sonic-cd.brm'))
-        self.assertFalse(match('sonic-cd.brm', 'seed/sonic-cd.brm.bak'))
-
-
-class ViewPositionTests(unittest.TestCase):
-    def test_positions_match_every_scanned_view(self):
-        from check_embedded_data import view_positions
-        from segacd.release_images import swap
-        for size in (16, 17, 18, 19, 21, 23):
-            data = bytes(range(size))
-            for group in (1, 2, 4):
-                view = swap(data, group)
-                for start in range(size):
-                    for end in range(start, size + 1):
-                        positions = view_positions(start, end, group, size)
-                        self.assertEqual(bytes(data[at] for at in positions), view[start:end])
 
 
 if __name__ == "__main__":

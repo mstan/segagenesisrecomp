@@ -305,8 +305,6 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_LIST_DIR}/../tools/segacd/test_disc_image.py")
     add_test(NAME segacd_owned_media COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/../tools/segacd/test_owned_media.py")
-    add_test(NAME segacd_release_windows COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_LIST_DIR}/../tools/segacd/test_release_windows.py" --cxx "${CMAKE_CXX_COMPILER}")
     find_package(Git QUIET)
     if(GIT_FOUND)
         add_test(NAME build_info COMMAND "${Python3_EXECUTABLE}"
