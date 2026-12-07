@@ -339,11 +339,15 @@ def prepare_cached(cue, cache):
     key=hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     output=cache/('owned-'+key+'.sgcd');manifest=output.with_suffix('.json')
     if output.exists() or manifest.exists():
-        if not output.is_file() or not manifest.is_file():raise ValueError('Incomplete converted-disc cache')
-        saved=json.loads(manifest.read_text(encoding='utf-8'))
-        if saved.get('source_identity')!=identity or saved.get('sha256')!=file_sha256(output):
-            raise ValueError('Converted-disc cache identity changed')
-        return output
+        # These are disposable derived files. An interrupted publication or a
+        # changed cache must not make the player's original disc unusable.
+        try:
+            if output.is_file() and manifest.is_file():
+                saved=json.loads(manifest.read_text(encoding='utf-8'))
+                if isinstance(saved,dict) and saved.get('source_identity')==identity and saved.get('sha256')==file_sha256(output):
+                    return output
+        except (ValueError,UnicodeError):
+            pass
     with tempfile.TemporaryDirectory(prefix='.convert-',dir=cache) as pending:
         converted=Path(pending)/'image.sgcd'
         convert(cue,converted)

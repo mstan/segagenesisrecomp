@@ -1,8 +1,12 @@
 """Package notices and accessories with a synthetic MSYS2 tree; no toolchain or game data is needed."""
 from pathlib import Path
+import hashlib
+import json
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
@@ -168,6 +172,80 @@ class FeedbackAccessoryTests(unittest.TestCase):
     def test_mixed_title_keeps_them_for_its_genesis_program(self):
         programs = [{"target": "x", "machine": "32x"}, {"target": "g"}]
         self.assertEqual(feedback_accessories(programs), GENESIS_FEEDBACK_ACCESSORIES)
+
+
+class SegaCDInputAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='segacd-input-audit-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.stage = self.root / 'stage'
+        self.stage.mkdir()
+        inputs = []
+        self.data = {}
+        for name in ('bios', 'disc'):
+            data = bytearray(hashlib.shake_256(name.encode()).digest(512))
+            # Eight ordinary MOVE.W immediate instructions form this fixture's
+            # disc program. Asset payloads never receive a code exemption.
+            immediates = (0x12ab, 0x97f3, 0x6de1, 0x84bc, 0x3267, 0xeffa, 0x510e, 0xc983)
+            data[32:64] = b''.join(bytes.fromhex('303c') + i.to_bytes(2, 'big') for i in immediates)
+            image = self.root / (name + '.bin')
+            image.write_bytes(data)
+            code = self.root / (name + '.map')
+            code.write_text('# Genesis decoded instruction bytes v1; original_size=512\n' +
+                ''.join(f'rom {at:06X} {data[at:at+4].hex()}\n' for at in range(32, 64, 4)))
+            item = self.root / (name + '-input.json')
+            item.write_text(json.dumps({'format': 1, 'kind': 'segacd-original-instructions',
+                'image': str(image), 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+                'name': name, 'maps': [{'image': str(image), 'map': str(code),
+                    'sha256': hashlib.sha256(data).hexdigest(), 'decoder': 'synthetic-decoder',
+                    'segments': [{'input_offset': 0, 'image_offset': 0, 'bytes': len(data)}]}]}))
+            inputs.append({'image': str(image), 'map': str(item)})
+            self.data[name] = bytes(data)
+        manifest = self.root / 'original-inputs.json'
+        manifest.write_text(json.dumps({'format': 1, 'kind': 'segacd-release-inputs', 'inputs': inputs}))
+        self.record = {'rom': inputs[1]['image'], 'code_map': str(manifest)}
+
+    def check_copy(self, name, at):
+        copied = self.stage / ('copied-' + name + '.dat')
+        copied.write_bytes(self.data[name][at:at+32])
+        pairs = package_title.program_image_pairs(self.record)
+        with mock.patch.object(package_title.ReleaseImageCheck, '_decode'):
+            check = package_title.release_image_checker(pairs, [], {},
+                {'CMAKE_CXX_COMPILER': shutil.which('g++')}, self.root, [copied])
+            report = check.scan(copied, compiled=False)
+        self.assertFalse(report['passed'], report)
+        self.assertTrue(any(row['input'] == name and row['data_bytes_found'] for row in report['inputs']))
+        self.assertEqual({row['name'] for row in check.identities()}, {'bios', 'disc'})
+
+    def test_bios_run_is_refused(self):
+        self.check_copy('bios', 80)
+
+    def test_disc_program_run_is_refused(self):
+        self.check_copy('disc', 32)
+
+    def test_one_cartridge_keeps_the_existing_pair_and_checker(self):
+        image = self.root / 'cartridge.bin'
+        data = bytearray(self.data['disc'])
+        data[0x100:0x104] = b'SEGA'
+        image.write_bytes(data)
+        code = self.root / 'disc.map'
+        record = {'rom': str(image), 'code_map': str(code)}
+        pairs = package_title.program_image_pairs(record)
+        self.assertEqual(pairs, [(image, code)])
+        with mock.patch.object(package_title.ReleaseImageCheck, '_decode'):
+            check = package_title.release_image_checker(pairs, [], {}, {}, self.root, [])
+        self.assertIs(type(check), package_title.ReleaseImageCheck)
+        self.assertEqual(check.identities(), [{'name': image.name, 'sha256': hashlib.sha256(data).hexdigest()}])
+
+    def test_development_source_overrides_are_refused(self):
+        info = {'engine_root': str(self.root / 'engine'), 'companion_root': str(self.root / 'companion')}
+        for key in ('SEGACD_APP_SOURCE_ROOT', 'GENESIS_RECOMP_ROOT', 'RECOMP_SHARED_CORE_ROOT'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                package_title.reject_source_overrides(info, {key: str(self.root / 'other-source')})
+        package_title.reject_source_overrides(info, {
+            'SEGACD_APP_SOURCE_ROOT': info['companion_root'], 'GENESIS_RECOMP_ROOT': info['engine_root'],
+            'RECOMP_SHARED_CORE_ROOT': str(self.root / 'engine/external/shared-cores')})
 
 
 if __name__ == "__main__":

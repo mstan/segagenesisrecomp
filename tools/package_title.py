@@ -50,6 +50,54 @@ def cmake_cache(build: Path) -> dict[str, str]:
     return values
 
 
+def program_image_pairs(record: dict) -> list[tuple[Path, Path]]:
+    code_map = Path(record['code_map'])
+    if code_map.suffix.lower() == '.json':
+        manifest = json.loads(code_map.read_text(encoding='utf-8'))
+        if manifest.get('kind') == 'segacd-release-inputs':
+            if manifest.get('format') != 1 or not manifest.get('inputs'):
+                raise ValueError('Missing Sega CD original inputs')
+            pairs = [(Path(p['image']), Path(p['map'])) for p in manifest['inputs']]
+            names = [json.loads(p.read_text(encoding='utf-8'))['name'] for _, p in pairs]
+            expected = {'bios'} if manifest.get('bios_only') else {'bios', 'disc'}
+            if len(names) != len(expected) or set(names) != expected or Path(record['rom']).resolve() not in {p.resolve() for p, _ in pairs}:
+                raise ValueError('Incomplete or mismatched Sega CD original inputs')
+            return pairs
+    return [(Path(record['rom']), Path(record['code_map']))]
+
+
+def release_image_checker(images, paths, decoders, cache, build, payloads):
+    cd = [pair for pair in images if pair[1].suffix.lower() == '.json' and
+          json.loads(pair[1].read_text(encoding='utf-8')).get('kind') == 'segacd-original-instructions']
+    if cd:
+        from segacd.release_images import SegaCDReleaseImageCheck
+        checks = [SegaCDReleaseImageCheck(cd, paths, cache.get('CMAKE_CXX_COMPILER'), build, payloads)]
+        other = [pair for pair in images if pair not in cd]
+        if other:
+            checks.append(ReleaseImageCheck(other, paths, decoders))
+        class Combined:
+            def identities(self):
+                return [identity for check in checks for identity in check.identities()]
+            def scan(self, file, *, compiled):
+                rows = [check.scan(file, compiled=compiled) for check in checks]
+                return {**rows[0], 'inputs': [p for r in rows for p in r['inputs']],
+                        'build_paths': [p for r in rows for p in r['build_paths']],
+                        'passed': all(r['passed'] for r in rows)}
+        return Combined()
+    return ReleaseImageCheck(images, paths, decoders)
+
+
+def reject_source_overrides(info, cache):
+    engine = Path(info['engine_root']).resolve()
+    expected = {'GENESIS_RECOMP_ROOT': engine,
+                'RECOMP_SHARED_CORE_ROOT': engine / 'external/shared-cores'}
+    if info.get('companion_root'):
+        expected['SEGACD_APP_SOURCE_ROOT'] = Path(info['companion_root']).resolve()
+    for key, canonical in expected.items():
+        if cache.get(key) and Path(cache[key]).resolve() != canonical:
+            raise ValueError('Release packaging refuses development source override: ' + key)
+
+
 def pe_machine(path: Path) -> int:
     with path.open('rb') as stream:
         header = stream.read(64)
@@ -575,6 +623,7 @@ def main() -> int:
         raise ValueError('Package platform does not match the configured build')
     if info['configuration'] != 'Release' or info['profile'] != 'release':
         raise ValueError('Only an optimized Release configuration may be packaged')
+    reject_source_overrides(info, cmake_cache(build))
     title = json.loads(manifest.read_text(encoding='utf-8'))
     if title.get('format') != 1:
         raise ValueError('Unsupported title manifest format')
@@ -637,7 +686,7 @@ def main() -> int:
         verify_binary_stamps(executable, info)
         add(executable, executable.name)
         executable_paths.append(executable)
-        images.append((Path(record['rom']), Path(record['code_map'])))
+        images.extend(program_image_pairs(record))
         cover = resource_path(program['cover'], roots, suffix)
         add(cover, 'assets/img/' + program.get('cover_name', cover.name))
         if program.get('brand'):
@@ -747,7 +796,9 @@ def main() -> int:
         private_paths = [build, build.parent, roots['source'], roots['engine'], roots['ui'], Path.home()]
         private_paths += [image.resolve() for image, _ in images]
         private_paths += [image.parent for image, _ in images]
-        check = ReleaseImageCheck(images, private_paths, {str(Path(p['code_map'])): p.get('decoder') for p in info['programs']})
+        check = release_image_checker(images, private_paths,
+            {str(Path(p['code_map'])): p.get('decoder') for p in info['programs']},
+            cache, build, list(stage.rglob('*')))
         report = []
         for path in sorted(p for p in stage.rglob('*') if p.is_file()):
             safe_name(path.relative_to(stage).as_posix())
