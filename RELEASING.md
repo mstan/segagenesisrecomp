@@ -107,7 +107,13 @@ and deletes its scratch stage. Exit status: 0 when a packaging run would
 succeed apart from those unmerged commits, 2 when anything else fails, 1 when
 the check itself cannot finish. A packaging run stays exactly as strict.
 `--scratch DIR` puts the stage and verified copies of the originals on a faster
-disk; `--exceptions-commit SHA` previews a title's unmerged exceptions file.
+disk.
+
+An exceptions file is review metadata, usually written after a check fails;
+it needs no rebuild. `--exceptions-commit SHA` (package or check-only) reads it
+from a title commit on the default branch (check-only lists an unmerged one)
+that descends from the build's title commit and changes only the exceptions
+file or Markdown since; anything else refuses. SOURCE.json names both commits.
 
 The original-content rule "covers assets a program carries and uses; guard/compare values are not findings and never hold a draft" (owner, 2026-12-05).
 Every confirmed range is classed identity, guard, reviewed (the title's `release-exceptions.json`: file pattern, matched on the file name unless it holds a `/`, SHA-256 of the exact bytes, length, reason) or original-content, which fails; any range over 64 bytes fails whatever its class.

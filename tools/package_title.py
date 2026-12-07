@@ -660,6 +660,38 @@ def exception_matches(pattern: str, relative: str) -> bool:
     return fnmatch.fnmatchcase(relative if '/' in pattern else relative.rsplit('/', 1)[-1], pattern)
 
 
+def review_metadata(path: str) -> bool:
+    """Title paths that never feed a build: the exceptions file and Markdown documents."""
+    return path == EXCEPTIONS or path.lower().endswith('.md')
+
+
+def exceptions_commit(source: Path, commit: str, built: str, unmerged=None) -> dict:
+    """Read the exceptions from a later title commit without rebuilding.
+
+    The commit must be on the title's default branch (a check-only run lists it
+    until merged instead), descend from the build's title commit, and change
+    nothing since that commit except review metadata.
+    """
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise ValueError('--exceptions-commit takes a full 40-digit title commit')
+    notes = []
+    lineage = default_lineage(source, commit, unmerged=notes.append if unmerged else None)
+    if notes:
+        unmerged({**lineage, 'checkout': str(source),
+                  'reason': EXCEPTIONS + ' read from this commit: ' + '; '.join(n['reason'] for n in notes)})
+    descends = subprocess.run(['git', '-C', str(source), 'merge-base', '--is-ancestor', built, commit],
+                              capture_output=True)
+    if descends.returncode:
+        raise ValueError(f'{EXCEPTIONS} commit {commit} does not descend from the build title commit {built}')
+    changed = [path for path in git(source, 'diff', '--name-only', '--no-renames', '-z', built, commit).split('\0')
+               if path]
+    feeding = [path for path in changed if not review_metadata(path)]
+    if feeding:
+        raise ValueError(f'{EXCEPTIONS} commit {commit} changes build inputs since the build title commit '
+                         f'{built}: ' + ', '.join(feeding) + '; rebuild from it instead')
+    return {'file': EXCEPTIONS, 'commit': commit, 'build_title_commit': built, 'changed_since_build': changed}
+
+
 def load_exceptions(source: Path, commit: str | None = None) -> list[dict] | None:
     """The title's reviewed exceptions; None when the title has none. Malformed is an error."""
     if commit:
@@ -915,8 +947,9 @@ def main() -> int:
                         help='--check-only: put the check scratch (stage, original-image index and verified '
                              'copies of the originals) under this directory instead of the build directory')
     parser.add_argument('--exceptions-commit',
-                        help='--check-only: read ' + EXCEPTIONS + ' from this title commit instead of the built '
-                             'one; the commit is listed as refused until it is merged and built')
+                        help='Read ' + EXCEPTIONS + ' from this later title commit: on the default branch (a '
+                             'check-only run lists it until merged), descended from the build title commit, '
+                             'changing only review metadata since; SOURCE.json names both commits')
     args = parser.parse_args()
     if args.check_only:
         if not args.report:
@@ -924,7 +957,7 @@ def main() -> int:
         if args.replace:
             parser.error('--check-only never writes a package; --replace does not apply')
         return check_only(args)
-    for name in ('report', 'scratch', 'exceptions_commit'):
+    for name in ('report', 'scratch'):
         if getattr(args, name):
             parser.error('--' + name.replace('_', '-') + ' belongs to --check-only')
     if not args.output:
@@ -1061,20 +1094,12 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')} if info else {}
     roots['build'] = build
 
+    exceptions_source = {}
+
     def exceptions():
-        commit = args.exceptions_commit if collect else None
+        commit = args.exceptions_commit
         if commit:
-            if not re.fullmatch(r'[0-9a-f]{40}', commit):
-                raise ValueError('--exceptions-commit takes a full 40-digit title commit')
-            notes = []
-            lineage = default_lineage(roots['source'], commit, unmerged=notes.append)
-            reasons = [note['reason'] for note in notes]
-            if commit != info['source_commit']:
-                reasons.append(f'the build is from {info["source_commit"][:12]}; rebuild from a title commit '
-                               'that contains it')
-            if reasons:
-                unmerged({**lineage, 'checkout': str(roots['source']),
-                          'reason': EXCEPTIONS + ' read from this commit: ' + '; '.join(reasons)})
+            exceptions_source.update(exceptions_commit(roots['source'], commit, info['source_commit'], unmerged))
         return load_exceptions(roots['source'], commit)
     reviewed = run('release-exceptions', 'Title ' + EXCEPTIONS + ' readable and bounded (absent: none)',
                    exceptions, needs=('build-record',))
@@ -1335,6 +1360,8 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             record['profile'] = 'release'
             record['inputs'] = check.identities()
             record['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
+            if exceptions_source:
+                record['release_exceptions'] = exceptions_source
             return record
         record = run('source-record', 'SOURCE.json provenance record', source_record,
                      needs=('sources', 'packaging-tool', 'title-fields', 'stage', 'original-image-check'))
