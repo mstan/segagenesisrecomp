@@ -224,3 +224,9 @@ a staged member that is an original input (whole-file SHA-256) or has a
 cartridge/disc image file type, and any build-machine path.
 The Windows packager strips staged PE images and records both packaged and
 unstripped build hashes; build outputs are not changed by packaging.
+It never strips a PE that carries data past its sections and COFF symbol
+table (a frozen converter's archive, an installer payload, a signature):
+strip would drop it. Every bundled helper program must then match its
+build output byte for byte, a frozen converter's embedded archive must be
+whole, and a converter whose `python_tools` entry lists `self_check`
+arguments (for example `["--help"]`) must answer them with exit status 0.

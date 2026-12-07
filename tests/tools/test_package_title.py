@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -296,6 +297,174 @@ def repository(directory, files, origin):
 
 @unittest.skipUnless(shutil.which('git') and shutil.which('cmake') and shutil.which('g++'),
                      'needs git, cmake and a host C++ compiler')
+def pe_image(sections, *, symbols=0, strings=b'', tail=b''):
+    """A minimal PE: DOS header, COFF header, section table, section data, COFF symbols, then tail."""
+    table = 64 + 24
+    at = table + 40 * len(sections)
+    rows, body = b'', b''
+    for size in sections:
+        rows += b'.s'.ljust(8, b'\0') + struct.pack('<IIII', size, 0, size, at + len(body)) + bytes(16)
+        body += b'\xcc' * size
+    symbols_at = at + len(body) if symbols else 0
+    coff = struct.pack('<HHIIIHH', 0x8664, len(sections), 0, symbols_at, symbols, 0, 0)
+    dos = b'MZ' + bytes(0x3A) + struct.pack('<I', 64)
+    image = dos + b'PE\0\0' + coff + rows + body
+    if symbols:
+        image += bytes(18 * symbols) + struct.pack('<I', 4 + len(strings)) + strings
+    return image + tail
+
+
+def frozen_archive(members, library='python312.dll'):
+    """A PyInstaller-style CArchive: member data, table of contents, cookie."""
+    data, toc = b'', b''
+    for name, payload in members:
+        raw = name.encode() + b'\0'
+        raw += bytes(-(package_title.PYINSTALLER_ROW.size + len(raw)) % 16)
+        toc += package_title.PYINSTALLER_ROW.pack(package_title.PYINSTALLER_ROW.size + len(raw), len(data),
+                                                  len(payload), len(payload), 0, b'b') + raw
+        data += payload
+    length = len(data) + len(toc) + package_title.PYINSTALLER_COOKIE.size
+    return data + toc + package_title.PYINSTALLER_COOKIE.pack(package_title.PYINSTALLER_MAGIC, length, len(data),
+                                                              len(toc), 312, library.encode())
+
+
+class DeveloperBoundaryTests(unittest.TestCase):
+    """Player packages refuse development options, ring/listener text and symbols."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='genesis-boundary-check-')
+        self.addCleanup(temp.cleanup)
+        self.program = Path(temp.name) / 'Game.exe'
+        self.program.write_bytes(b'MZ synthetic player program')
+        self.cache = {'CMAKE_NM': sys.executable}
+
+    def inspect(self, symbols='0000 T _main\n', status=0):
+        listing = mock.MagicMock()
+        listing.__enter__.return_value = listing
+        listing.stdout = iter(symbols.splitlines(keepends=True))
+        listing.wait.return_value = status
+        with mock.patch.object(package_title.subprocess, 'Popen', return_value=listing):
+            package_title.reject_developer_runtime([self.program], self.cache)
+
+    def test_clean_program_passes(self):
+        self.inspect()
+
+    def test_development_options_are_refused(self):
+        self.cache['GEN_ENABLE_TRACE'] = 'ON'
+        with self.assertRaisesRegex(ValueError, 'development option: GEN_ENABLE_TRACE'):
+            self.inspect()
+
+    def test_missing_nm_is_refused(self):
+        self.cache['CMAKE_NM'] = str(self.program.parent / 'missing-nm.exe')
+        with self.assertRaisesRegex(ValueError, 'requires the build toolchain nm'):
+            self.inspect()
+
+    def test_listener_text_is_refused(self):
+        self.program.write_bytes(b'MZ [owner_review] Listening on ')
+        with self.assertRaisesRegex(ValueError, 'bus history or listener remains'):
+            self.inspect()
+
+    def test_ring_symbols_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'development symbols remain: bus_ring_push, s_bus_ring'):
+            self.inspect('0000 T _bus_ring_push\n0000 b s_bus_ring.lto_priv.0\n')
+
+    def test_unreadable_symbols_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'Cannot inspect native symbols'):
+            self.inspect(status=1)
+
+
+class HelperIntegrityTests(unittest.TestCase):
+    """Programs carrying appended data are never stripped and must survive staging intact."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='genesis-helper-check-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.platform = 'windows' if sys.platform == 'win32' else 'linux'
+        self.suffix = '.exe' if self.platform == 'windows' else ''
+
+    def write(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_sections_and_coff_symbols_are_not_appended_data(self):
+        self.assertEqual(package_title.pe_appended_bytes(self.write('a.exe', pe_image([512, 64]))), 0)
+        image = pe_image([512], symbols=3, strings=b'.debug_info\0')
+        self.assertEqual(package_title.pe_appended_bytes(self.write('b.exe', image)), 0)
+
+    def test_appended_data_is_measured(self):
+        image = pe_image([512], symbols=2, strings=b'x\0', tail=b'A' * 77)
+        self.assertEqual(package_title.pe_appended_bytes(self.write('c.exe', image)), 77)
+
+    def test_unreadable_images_are_refused(self):
+        for name, data in (('d.dll', b'MZ synthetic'), ('e.dll', pe_image([512])[:300])):
+            with self.assertRaisesRegex(ValueError, 'not a readable PE image'):
+                package_title.pe_appended_bytes(self.write(name, data))
+
+    def test_strip_leaves_programs_with_appended_data_untouched(self):
+        stage = self.root / 'stage'
+        self.write('stage/Game.exe', pe_image([512]))
+        self.write('stage/Importer.exe', pe_image([512], tail=frozen_archive([('python312.dll', b'p')])))
+        with mock.patch.object(package_title.subprocess, 'run') as run:
+            kept = package_title.strip_natives(stage, {'CMAKE_STRIP': sys.executable})
+        self.assertEqual(kept, ['Importer.exe'])
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], [str(stage / 'Game.exe')])
+
+    def test_archive_walk(self):
+        image = pe_image([512], tail=frozen_archive([('python312.dll', b'p' * 40), ('entry', b'e' * 9)]))
+        self.assertEqual(package_title.verify_pyinstaller_archive(self.write('f.exe', image)), 2)
+        with self.assertRaisesRegex(ValueError, 'archive is missing'):
+            package_title.verify_pyinstaller_archive(self.write('g.exe', pe_image([512])))
+        with self.assertRaisesRegex(ValueError, 'lacks python312.dll'):
+            package_title.verify_pyinstaller_archive(
+                self.write('h.exe', pe_image([512], tail=frozen_archive([('entry', b'e')]))))
+        cut = image[:600] + image[-package_title.PYINSTALLER_COOKIE.size:]
+        with self.assertRaisesRegex(ValueError, 'truncated|invalid member'):
+            package_title.verify_pyinstaller_archive(self.write('i.exe', cut))
+
+    def helper(self, *, self_check=None, staged=None):
+        built = pe_image([512], tail=frozen_archive([('python312.dll', b'p' * 40)]))
+        stage = self.root / 'stage'
+        self.write('stage/Importer' + self.suffix, built if staged is None else staged)
+        spec = {'name': 'Importer', 'entrypoint': 'tools/entry.py'}
+        if self_check:
+            spec['self_check'] = self_check
+        title = {'distribution': {'python_tools': [spec]}}
+        artifact = {'name': 'Importer', 'sha256': hashlib.sha256(built).hexdigest()}
+        return stage, title, artifact
+
+    def test_helpers_must_match_the_frozen_build_output(self):
+        stage, title, artifact = self.helper()
+        detail = package_title.verify_helpers(stage, {}, [artifact], title, self.platform, self.root / 'work')
+        self.assertEqual(detail, 'Importer' + self.suffix + ' 1 archive members')
+        stripped = pe_image([512])
+        stage, title, artifact = self.helper(staged=stripped)
+        with self.assertRaisesRegex(ValueError, 'differs from the frozen build output'):
+            package_title.verify_helpers(stage, {}, [artifact], title, self.platform, self.root / 'work')
+
+    def test_declared_self_check_runs_and_must_pass(self):
+        stage, title, artifact = self.helper(self_check=['--help'])
+        answer = subprocess.CompletedProcess([], 0, b'usage: importer', b'')
+        with mock.patch.object(package_title.subprocess, 'run', return_value=answer) as run:
+            detail = package_title.verify_helpers(stage, {}, [artifact], title, self.platform, self.root / 'work')
+        self.assertEqual(run.call_args.args[0], [str(stage / ('Importer' + self.suffix)), '--help'])
+        self.assertTrue(detail.endswith('self-check --help passed'), detail)
+        with mock.patch.object(package_title.subprocess, 'run',
+                               return_value=subprocess.CompletedProcess([], 1, b'', b'Could not load archive')):
+            with self.assertRaisesRegex(ValueError, 'self-check --help exited 1'):
+                package_title.verify_helpers(stage, {}, [artifact], title, self.platform, self.root / 'work')
+
+    def test_self_check_field_must_list_arguments(self):
+        for value, ok in ((['--help'], True), ([], False), (['--help', ''], False), ('--help', False)):
+            title = {'format': 1, 'programs': [{'target': 'Game', 'name': 'Game', 'cover': 'c.png'}],
+                     'distribution': {'python_tools': [{'name': 'Importer', 'entrypoint': 'e.py',
+                                                        'self_check': value}]}}
+            errors = package_title.title_field_errors(title, Path('title.json'), 'windows', [])
+            self.assertEqual(not any('self_check' in error for error in errors), ok, (value, errors))
+
+
 class CheckOnlyTests(unittest.TestCase):
     """A synthetic Sega CD-style title through the real packaging sequence; no game data."""
 
@@ -397,20 +566,22 @@ class CheckOnlyTests(unittest.TestCase):
             'engine_root': str(self.title / 'engine'), 'engine_commit': self.engine_commit,
             'ui_root': str(self.title / 'ui'), 'ui_commit': self.ui_commit}), encoding='utf-8')
 
-    def run_tool(self, *extra):
+    def run_tool(self, *extra, appended=lambda path: 0, strip=None):
         argv = ['package_title.py', '--title', str(self.title / 'title.json'), '--build-dir', str(self.build),
                 '--platform', 'windows', *extra]
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(package_title, 'ENGINE', self.tool), \
                 mock.patch('release.source_identity.remote_default', lambda url: self.remote[url]), \
                 mock.patch.object(package_title, 'windows_closure'), \
-                mock.patch.object(package_title, 'strip_natives'), \
+                mock.patch.object(package_title, 'reject_developer_runtime'), \
+                mock.patch.object(package_title, 'pe_appended_bytes', appended), \
+                mock.patch.object(package_title, 'strip_natives', side_effect=strip, return_value=[]), \
 \
                 mock.patch('sys.stdout', new=__import__('io').StringIO()):
             return package_title.main()
 
-    def check(self, *extra):
+    def check(self, *extra, **options):
         report = self.root / 'reports/check.json'
-        status = self.run_tool('--check-only', '--report', str(report), *extra)
+        status = self.run_tool('--check-only', '--report', str(report), *extra, **options)
         return status, json.loads(report.read_text(encoding='utf-8'))
 
     def assert_nothing_left(self):
@@ -424,6 +595,8 @@ class CheckOnlyTests(unittest.TestCase):
         status, report = self.check()
         self.assertEqual((status, report['failures'], report['refused_until_merged']), (0, [], []), report)
         self.assertEqual(report['source_record']['programs'][0]['name'], 'Synthetic Game')
+        checked = {row['check'] for row in report['checks'] if row['status'] == 'passed'}
+        self.assertTrue({'appended-data', 'strip', 'helper-integrity'} <= checked, checked)
         self.assert_nothing_left()
         output = self.root / 'out/Game.zip'
         self.assertEqual(self.run_tool('--output', str(output)), 0)
@@ -475,6 +648,21 @@ class CheckOnlyTests(unittest.TestCase):
                              git(self.title, 'remote', 'get-url', 'origin')][0] + ' or its exact detached commit'])
         with self.assertRaisesRegex(ValueError, 'check out .*exact detached commit'):
             self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
+    def test_a_program_whose_appended_data_changes_is_refused(self):
+        self.make()
+
+        def rewrite(stage, cache):
+            with (stage / 'Game.exe').open('ab') as stream:
+                stream.write(b'changed')
+            return []
+        appended = lambda path: 16 if path.name == 'Game.exe' else 0
+        status, report = self.check(appended=appended, strip=rewrite)
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertEqual([(row['check'], row['detail']) for row in report['failures']],
+                         [('helper-integrity', 'Game.exe: its appended data changed while staging')])
+        with self.assertRaisesRegex(ValueError, 'appended data changed'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'), appended=appended, strip=rewrite)
 
     def test_a_scratch_outside_the_build_leaves_nothing(self):
         self.make(planted=self.originals['disc'][1000:1064])
