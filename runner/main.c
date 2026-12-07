@@ -2625,7 +2625,10 @@ int main(int argc, char *argv[])
 {
     /* First: capture console output from launch (console_capture.h). */
     (void)console_capture_install();
+#if (defined(GENESIS_REVIEW_INTERFACE) && GENESIS_REVIEW_INTERFACE) || \
+    (defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE)
     cmd_server_owner_review_init(getenv("GENESIS_OWNER_REVIEW"));
+#endif
     init_exe_dir(argv[0]);
     const char *user_dir=getenv("GENESIS_USER_DIR");
     if(user_dir && *user_dir) {

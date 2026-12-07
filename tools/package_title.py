@@ -648,6 +648,41 @@ def documentation_update(source: Path, built_commit: str, requested: str,
     return overrides, identity
 
 
+def reject_developer_runtime(executables: list[Path], cache: dict) -> None:
+    """Inspect the unstripped staged programs before the existing strip step."""
+    for flag in ('GENESIS_DEBUG_RINGS', 'GENESIS_REVIEW_INTERFACE',
+                 'GEN_ENABLE_TRACE', 'GEN_DEV_TRACE', 'SONIC_REVERSE_DEBUG'):
+        if str(cache.get(flag, '')).upper() in ('1', 'ON', 'TRUE', 'YES'):
+            raise ValueError('Player build contains a development option: ' + flag)
+    nm = cache.get('CMAKE_NM')
+    if not nm or not Path(nm).is_file():
+        raise ValueError('Release inspection requires the build toolchain nm executable')
+    forbidden_symbols = ('s_bus_ring', 'bus_ring_push', 'review_listen',
+                         'review_client', 'review_recv', 'review_dispatch')
+    forbidden_text = (b'Bus ring (last ', b'[owner_review] Listening on ',
+                      b'owner review requires GENESIS_OWNER_REVIEW=1')
+    for executable in executables:
+        data = executable.read_bytes()
+        if any(marker in data for marker in forbidden_text):
+            raise ValueError(executable.name + ': development bus history or listener remains')
+        del data
+        found = set()
+        with subprocess.Popen([nm, '--defined-only', str(executable)], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, errors='replace') as symbols:
+            for line in symbols.stdout:
+                fields = line.split()
+                if not fields:
+                    continue
+                symbol = fields[-1].lstrip('_')
+                for forbidden in forbidden_symbols:
+                    if symbol == forbidden or symbol.startswith(forbidden + '.'):
+                        found.add(forbidden)
+            if symbols.wait():
+                raise ValueError('Cannot inspect native symbols: ' + executable.name)
+        if found:
+            raise ValueError(executable.name + ': development symbols remain: ' + ', '.join(sorted(found)))
+
+
 def strip_natives(stage: Path, cache: dict) -> None:
     strip = cache.get('CMAKE_STRIP')
     if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
@@ -1141,6 +1176,9 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
                 readme += ' and select your original game image. Use the launcher Mods page for optional features.\n'
                 (stage / 'README.txt').write_text(readme, encoding='utf-8')
         run('readme', 'README.txt', readme, needs=('stage', 'title-fields'))
+        run('developer-boundary', 'No developer bus history or owner-review listener',
+            lambda: reject_developer_runtime([stage / path.name for path in executable_paths], cache),
+            needs=('stage', 'build-record'))
         runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
         owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
         if args.platform == 'windows':
