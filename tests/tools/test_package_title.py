@@ -321,14 +321,26 @@ class CheckOnlyTests(unittest.TestCase):
         self.originals = {}
         pairs = []
         for name in ('bios', 'disc'):
-            data = bytearray(hashlib.shake_256(('check ' + name).encode()).digest(4096))
-            immediates = (0x12ab, 0x97f3, 0x6de1, 0x84bc, 0x3267, 0xeffa, 0x510e, 0xc983)
-            data[32:64] = b''.join(bytes.fromhex('303c') + i.to_bytes(2, 'big') for i in immediates)
+            # The disc is an SGCD container (header, one track entry, 7 raw sectors);
+            # move.w #imm,d0 instructions fill 32-64 and, on the disc, 8192-12352.
+            size = 4096 if name == 'bios' else 128 + 7 * 2352
+            data = bytearray(hashlib.shake_256(('check ' + name).encode()).digest(size))
+            spans = [(32, 64)] + ([(8192, 12352)] if name == 'disc' else [])
+            for start, end in spans:
+                for at in range(start, end, 4):
+                    data[at:at+4] = bytes.fromhex('303c') + hashlib.shake_256(b'%d' % at).digest(2)
+            if name == 'disc':
+                from segacd.disc_image import ENTRY, HEADER, MAGIC
+                payload = bytes(data[128:])
+                data[:128] = HEADER.pack(MAGIC, 1, 128, 2352, 1, -150, -143, 128, len(payload),
+                                         hashlib.sha256(payload).digest(), bytes(16)) + \
+                    ENTRY.pack(1, 1, -150, -150, -143, bytes(12))
             image = self.inputs / (name + '.img')
             image.write_bytes(data)
             code = self.inputs / (name + '.map')
-            code.write_text('# Genesis decoded instruction bytes v1; original_size=4096\n' +
-                            ''.join(f'rom {at:06X} {data[at:at+4].hex()}\n' for at in range(32, 64, 4)))
+            code.write_text(f'# Genesis decoded instruction bytes v1; original_size={size}\n' +
+                            ''.join(f'rom {at:06X} {data[at:at+4].hex()}\n'
+                                    for start, end in spans for at in range(start, end, 4)))
             item = self.inputs / (name + '-input.json')
             item.write_text(json.dumps({'format': 1, 'kind': 'segacd-original-instructions', 'image': str(image),
                 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'name': name,
@@ -385,9 +397,9 @@ class CheckOnlyTests(unittest.TestCase):
                 mock.patch('sys.stdout', new=__import__('io').StringIO()):
             return package_title.main()
 
-    def check(self):
+    def check(self, *extra):
         report = self.root / 'reports/check.json'
-        status = self.run_tool('--check-only', '--report', str(report))
+        status = self.run_tool('--check-only', '--report', str(report), *extra)
         return status, json.loads(report.read_text(encoding='utf-8'))
 
     def assert_nothing_left(self):
@@ -424,7 +436,8 @@ class CheckOnlyTests(unittest.TestCase):
         self.assertIn('unknown.dll', failures[('runtime-notices', 'failed')]['detail'])
         self.assertEqual(failures[('original-bytes', 'failed')]['item'], 'Game.exe')
         self.assertEqual(failures[('original-bytes', 'failed')]['detail'],
-                         'disc native: 64 original bytes at original offsets 1000-1063')
+                         'disc native 1000-1063 (64 bytes) original-content: '
+                         'not an identity record, guard words or a reviewed exception')
         self.assertEqual(failures[('readme', 'blocked')]['detail'][:8], 'not run:')
         self.assert_nothing_left()
         with self.assertRaisesRegex(ValueError, 'missing required field "name"'):
@@ -453,6 +466,131 @@ class CheckOnlyTests(unittest.TestCase):
                              git(self.title, 'remote', 'get-url', 'origin')][0] + ' or its exact detached commit'])
         with self.assertRaisesRegex(ValueError, 'check out .*exact detached commit'):
             self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
+    def exceptions(self, *entries):
+        return {'release-exceptions.json': json.dumps({'format': 1, 'kind': 'release-exceptions', 'entries': [
+            {'file': name, 'length': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'reason': reason}
+            for name, data, reason in entries]}, indent=2)}
+
+    def planted(self, *slices):
+        # Original slices separated by synthetic bytes, so each is its own range.
+        return b''.join(piece + hashlib.shake_256(b'gap %d' % index).digest(24) for index, piece in enumerate(slices))
+
+    def classes(self, report):
+        return sorted((item['input'], item['start'], item['length'], item['class'], item['failed'])
+                      for item in report['original_bytes'])
+
+    def test_identity_guard_and_reviewed_ranges_are_reported_and_pass(self):
+        disc, bios = self.originals['disc'], self.originals['bios']
+        self.make(extra_title_files=self.exceptions(('Game.exe', bios[2000:2032], 'Synthetic reviewed signature')),
+                  planted=self.planted(disc[44:80], disc[8200:8240], bios[2000:2032]))
+        status, report = self.check()
+        self.assertEqual((status, report['failures'], report['refused_until_merged']), (0, [], []), report)
+        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'reviewed', False),
+                                                ('disc', 44, 36, 'identity', False),
+                                                ('disc', 8200, 40, 'guard', False)])
+        identity = next(item for item in report['original_bytes'] if item['class'] == 'identity')
+        self.assertEqual(identity['reason'], 'container identity record: payload_bytes, payload_sha256')
+        reviewed = next(item for item in report['original_bytes'] if item['class'] == 'reviewed')
+        self.assertEqual((reviewed['hex'], reviewed['reason']), (bios[2000:2032].hex(), 'Synthetic reviewed signature'))
+        classes = report['original_byte_classes']
+        self.assertEqual({k: v['ranges'] for k, v in classes['classes'].items()},
+                         {'identity': 1, 'guard': 1, 'reviewed': 1, 'original-content': 0})
+        self.assertEqual(classes['exempted_bytes'], {'Game.exe': 108})
+        self.assert_nothing_left()
+        output = self.root / 'out/Game.zip'
+        self.assertEqual(self.run_tool('--output', str(output)), 0)
+        audit = json.loads((self.build / 'package-reports/Game.zip.audit.json').read_text(encoding='utf-8'))
+        self.assertEqual(sorted((i['class'], i['length']) for row in audit for i in row['ranges']),
+                         [('guard', 40), ('identity', 36), ('reviewed', 32)])
+
+    def test_a_4_kib_slice_of_guard_words_still_fails(self):
+        self.make(planted=self.originals['disc'][8192:12288])
+        status, report = self.check()
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertEqual(self.classes(report), [('disc', 8192, 4096, 'guard', True)])
+        self.assertEqual([(row['check'], row['item']) for row in report['failures']], [('original-bytes', 'Game.exe')])
+        self.assertIn('refused: 4096 bytes is over the 64-byte bound', report['failures'][0]['detail'])
+        with self.assertRaisesRegex(ValueError, 'over the 64-byte bound'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
+    def test_a_reviewed_entry_matches_only_its_exact_bytes(self):
+        bios = self.originals['bios']
+        changed = bytearray(bios[2000:2032])
+        changed[17] ^= 1
+        self.make(extra_title_files=self.exceptions(('Game.exe', bytes(changed), 'One byte differs')),
+                  planted=self.planted(bios[2000:2032]))
+        status, report = self.check()
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'original-content', True)])
+        with self.assertRaisesRegex(ValueError, 'original-content'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
+    def test_without_an_exceptions_file_original_bytes_fail_as_before(self):
+        bios = self.originals['bios']
+        self.make(planted=self.planted(bios[2000:2032]))
+        status, report = self.check()
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'original-content', True)])
+        self.assertEqual([row['check'] for row in report['failures']], ['original-bytes'])
+        self.assertIn('release-exceptions', {row['check'] for row in report['checks'] if row['status'] == 'passed'})
+
+    def test_an_oversized_reviewed_entry_is_refused(self):
+        bios = self.originals['bios']
+        self.make(extra_title_files=self.exceptions(('Game.exe', bios[2000:2065], 'Too long')),
+                  planted=self.planted(bios[2000:2065]))
+        status, report = self.check()
+        failures = {row['check']: row['detail'] for row in report['failures']}
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertIn('refused, 65 bytes is over the 64-byte bound', failures['release-exceptions'])
+        self.assertIn('original-bytes', failures)
+        with self.assertRaisesRegex(ValueError, 'over the 64-byte bound'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
+    def test_a_malformed_exceptions_file_fails(self):
+        self.make(extra_title_files={'release-exceptions.json': '{"format": 1, "kind": "release-exceptions"'})
+        status, report = self.check()
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertEqual([(row['check'], row['detail'][:43]) for row in report['failures']],
+                         [('release-exceptions', 'release-exceptions.json is not valid JSON: ')])
+        with self.assertRaisesRegex(ValueError, 'not valid JSON'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
+    def test_exceptions_from_an_unmerged_title_commit_are_listed_until_merged(self):
+        bios = self.originals['bios']
+        self.make(planted=self.planted(bios[2000:2032]))
+        built = git(self.title, 'rev-parse', 'HEAD')
+        branch = git(self.title, 'symbolic-ref', '--short', 'HEAD')
+        git(self.title, 'checkout', '-q', '-b', 'exceptions')
+        (self.title / 'release-exceptions.json').write_text(
+            self.exceptions(('Game.exe', bios[2000:2032], 'Reviewed on a branch'))['release-exceptions.json'])
+        git(self.title, 'add', 'release-exceptions.json')
+        git(self.title, 'commit', '-q', '-m', 'exceptions')
+        pending = git(self.title, 'rev-parse', 'HEAD')
+        git(self.title, 'checkout', '-q', branch)
+        status, report = self.check('--exceptions-commit', pending)
+        self.assertEqual((status, report['failures']), (0, []), report)
+        self.assertEqual(self.classes(report), [('bios', 2000, 32, 'reviewed', False)])
+        [item] = report['refused_until_merged']
+        self.assertEqual(item['commit'], pending)
+        self.assertEqual(item['reason'], f'release-exceptions.json read from this commit: not yet in {branch}; '
+                                         f'the build is from {built[:12]}; rebuild from a title commit that contains it')
+        with self.assertRaisesRegex(SystemExit, '2'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', pending)
+
+
+class ViewPositionTests(unittest.TestCase):
+    def test_positions_match_every_scanned_view(self):
+        from check_embedded_data import view_positions
+        from segacd.release_images import swap
+        for size in (16, 17, 18, 19, 21, 23):
+            data = bytes(range(size))
+            for group in (1, 2, 4):
+                view = swap(data, group)
+                for start in range(size):
+                    for end in range(start, size + 1):
+                        positions = view_positions(start, end, group, size)
+                        self.assertEqual(bytes(data[at] for at in positions), view[start:end])
 
 
 if __name__ == "__main__":

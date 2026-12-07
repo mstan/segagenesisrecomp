@@ -5,14 +5,24 @@ window of both complete originals in all three byte orders. Exact comparisons,
 instruction exemptions and software-constant proofs stay in the common checker.
 """
 from array import array
+from bisect import bisect_right
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 
-from check_embedded_data import (ReleaseImageCheck, SoftwareConstants, WINDOW,
-                                 classify, path_hits, trivial, wanted_windows)
+from check_embedded_data import (BYTE_ORDERS, ReleaseImageCheck, SoftwareConstants, WINDOW,
+                                 classify, path_hits, trivial, view_positions, wanted_windows)
 from title_resources import digest
+try:
+    from .sgcd_owned_extract import ENTRY, HEADER, MAGIC, SGCD
+except ImportError:
+    from sgcd_owned_extract import ENTRY, HEADER, MAGIC, SGCD
+
+HEADER_FIELDS = ('magic', 'version', 'table_end', 'sector_bytes', 'track_count', 'first_lba', 'leadout',
+                 'payload_offset', 'payload_bytes', 'payload_sha256', 'reserved')
 
 
 def swap(data, group):
@@ -23,6 +33,26 @@ def swap(data, group):
     words.frombytes(data[:n])
     words.byteswap()
     return words.tobytes() + data[n:][::-1]
+
+
+def identity_record(image):
+    """The SGCD container header and track table: the converter writes them and the
+    runtime validates them and compares payload_sha256 against the title's qualified
+    disc. Field extents come from the container's own struct layout. None for a raw input."""
+    with Path(image).open('rb') as stream:
+        if stream.read(len(MAGIC)) != MAGIC:
+            return None
+    disc = SGCD(image)
+    fields, at = [], 0
+    for name, code in zip(HEADER_FIELDS, ('8s', 'I', 'I', 'I', 'I', 'i', 'i', 'Q', 'Q', '32s', '16s')):
+        size = struct.calcsize('<' + code)
+        fields.append((name, at, at + size))
+        at += size
+    if at != HEADER.size:
+        raise ValueError('SGCD header layout changed; update the release identity record')
+    fields += [(f'track {n} entry', at + (n - 1) * ENTRY.size, at + n * ENTRY.size)
+               for n in range(1, (disc.payload_offset - at) // ENTRY.size + 1)]
+    return {'end': disc.payload_offset, 'fields': fields}
 
 
 def merged(ranges):
@@ -36,7 +66,9 @@ def merged(ranges):
 
 
 class SegaCDReleaseImageCheck:
-    def __init__(self, images, paths, compiler, build, payloads, work=None):
+    def __init__(self, images, paths, compiler, build, payloads, work=None, copies=None):
+        # copies: optional directory; the originals are copied there once, verified
+        # against their recorded identity, and every byte read below uses the copy.
         self.paths = list(paths)
         self.originals, self.parts = [], {1: [], 2: [], 4: []}
         self.code = {1: set(), 2: set(), 4: set()}
@@ -53,8 +85,17 @@ class SegaCDReleaseImageCheck:
                 raise ValueError('Sega CD original input identity changed')
             self.originals.append(spec)
             self.paths += [image.resolve(), image.resolve().parent]
+            spec['read_from'] = image
+            if copies is not None:
+                copy = Path(copies) / (str(len(self.originals)) + '-' + spec['sha256'][:16] + '.bin')
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(image, copy)
+                if digest(copy) != spec['sha256']:
+                    raise ValueError('Copied Sega CD original differs from its recorded identity')
+                spec['read_from'] = copy
+            spec['identity_record'] = identity_record(spec['read_from'])
             ranges, evidence = [], []
-            with image.open('rb') as original:
+            with spec['read_from'].open('rb') as original:
                 for record in spec['maps']:
                     source, code_map = Path(record['image']), Path(record['map'])
                     data = source.read_bytes()
@@ -80,6 +121,7 @@ class SegaCDReleaseImageCheck:
                             ranges.append((at+start, at+end))
                             start = mask.find(b'\x01', end)
                 intervals = merged(ranges)
+                spec['code_intervals'] = intervals
                 spec['code_positions'] = sum(end-start for start, end in intervals)
                 spec['instruction_evidence'] = evidence
                 for start, end in intervals:
@@ -111,10 +153,10 @@ class SegaCDReleaseImageCheck:
                 raise ValueError('Invalid newline in release input path')
             path.write_text(''.join(p+'\n' for p in values), encoding='utf-8')
         write_list(payload_list, self.payloads)
-        write_list(input_list, [p for p, _ in images])
+        write_list(input_list, [spec['read_from'] for spec in self.originals])
         subprocess.run([str(tool), str(payload_list), str(input_list), str(matches)], check=True)
         for spec in self.originals:
-            if digest(Path(spec['image'])) != spec['sha256']:
+            if digest(spec['read_from']) != spec['sha256']:
                 raise ValueError('Original image changed during the release audit')
         seen = set()
         with matches.open(encoding='ascii') as stream:
@@ -138,6 +180,29 @@ class SegaCDReleaseImageCheck:
 
     def identities(self):
         return [{'name': p['name'], 'sha256': p['sha256']} for p in self.originals]
+
+    def describe_range(self, name, order, start, end):
+        """Facts for view bytes [start, end) of one original: the bytes, whether every byte
+        is an instruction position in the build's code maps, and the identity-record fields
+        that hold all of them (None when any byte lies outside the record)."""
+        spec = next((s for s in self.originals if s['name'] == name), None)
+        if spec is None:
+            return None
+        positions = view_positions(start, end, BYTE_ORDERS[order], spec['size'])
+        low, high = min(positions), max(positions) + 1
+        with spec['read_from'].open('rb') as original:
+            original.seek(low)
+            data = original.read(high - low)
+        intervals = spec['code_intervals']
+        starts = [a for a, _ in intervals]
+        def code(at):
+            index = bisect_right(starts, at) - 1
+            return index >= 0 and at < intervals[index][1]
+        record, identity = spec['identity_record'], None
+        if record and high <= record['end']:
+            identity = [field for field, a, b in record['fields'] if a < high and low < b]
+        return {'bytes': bytes(data[at - low] for at in positions),
+                'code': all(code(at) for at in positions), 'identity': identity}
 
     def scan(self, file, *, compiled):
         blob = file.read_bytes()
