@@ -88,6 +88,30 @@ existing build. `SOURCE.json` records that packaging tool commit separately
 from the exact title/engine/UI commits compiled into the program. The original
 build source checkouts and their pins must remain clean and unchanged.
 
+## Check a release tree before handing it in
+
+Run the packager's check-only mode before every hand-in of a release tree,
+including on the unmerged pull-request heads that produced it:
+
+```
+python segagenesisrecomp/tools/package_title.py --title title.json \
+    --build-dir /path/to/build --platform windows --check-only \
+    --report /path/to/check/package-check.json
+```
+
+It runs every check a packaging run performs and reports all failures in one
+list (JSON plus a `.txt` summary beside it) instead of stopping at the first.
+Commits that are not yet on their default branch are listed separately as
+refused until merged; everything else is still checked. It writes no package
+and deletes its scratch stage. Exit status: 0 when a packaging run would
+succeed apart from those unmerged commits, 2 when anything else fails, 1 when
+the check itself cannot finish. A packaging run stays exactly as strict.
+`--scratch DIR` puts the stage and verified copies of the originals on a faster
+disk; `--exceptions-commit SHA` previews a title's unmerged exceptions file.
+
+The original-content rule "covers assets a program carries and uses; guard/compare values are not findings and never hold a draft" (owner, 2026-12-05).
+Every confirmed range is classed identity, guard, reviewed (the title's `release-exceptions.json`: file pattern, matched on the file name unless it holds a `/`, SHA-256 of the exact bytes, length, reason) or original-content, which fails; any range over 64 bytes fails whatever its class.
+
 ## Quick pre-publish audit
 
 - Review the packager's source identities, binary-quality check, runtime

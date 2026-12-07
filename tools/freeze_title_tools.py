@@ -35,7 +35,8 @@ def selected_tools(title: dict, programs: list[str]) -> list[dict]:
     return result
 
 
-def build_tool(spec: dict, roots: dict, suffix: str) -> dict:
+def build_tool(spec: dict, roots: dict, suffix: str, scratch: Path | None = None) -> dict:
+    """Reuse the build's current freeze, or freeze into the build (a package check: into scratch)."""
     versions = {'Python': sys.version.split()[0]}
     requirements = {}
     for line in (ENGINE / 'tools/release/requirements.txt').read_text().splitlines():
@@ -69,7 +70,8 @@ def build_tool(spec: dict, roots: dict, suffix: str) -> dict:
                 'entrypoint_sha256': digest(entry), 'inputs': {name: digest(path) for name, path in sorted(data.items())}}
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     work = roots['build'] / 'frozen-tools' / spec['name']
-    work.mkdir(parents=True, exist_ok=True)
+    if scratch is None:
+        work.mkdir(parents=True, exist_ok=True)
     executable = roots['build'] / 'bin' / (spec['name'] + suffix)
     receipt = work / 'build.json'
     if receipt.is_file() and executable.is_file():
@@ -77,6 +79,13 @@ def build_tool(spec: dict, roots: dict, suffix: str) -> dict:
         if cached.get('fingerprint') == fingerprint and cached.get('sha256') == digest(executable):
             if all(Path(item['source']).is_file() and digest(Path(item['source'])) == item['sha256'] for item in cached['licenses']):
                 return cached
+    if scratch is not None:
+        # A package check freezes a stale converter in its own scratch, which
+        # it deletes; the build's freeze and receipt are left untouched.
+        work = scratch / 'frozen-tools' / spec['name']
+        work.mkdir(parents=True, exist_ok=True)
+        executable = scratch / 'bin' / (spec['name'] + suffix)
+        receipt = work / 'build.json'
     data_root = work / 'data'
     for destination, source in data.items():
         target = data_root / destination
@@ -144,6 +153,8 @@ def main() -> int:
     parser.add_argument('--engine-root', type=Path, default=ENGINE)
     parser.add_argument('--program', action='append', default=[])
     parser.add_argument('--python', help='Installed build-host Python containing the release requirements')
+    parser.add_argument('--scratch', type=Path, help='Package check: reuse a current freeze read-only, freeze a stale '
+                        'one here, and write the artifact list here instead of into the build')
     args = parser.parse_args()
     if args.python and Path(args.python).resolve() != Path(sys.executable).resolve():
         argv = sys.argv[1:]
@@ -157,10 +168,12 @@ def main() -> int:
     programs = args.program or [p['target'] for p in title['programs']]
     roots = {'source': manifest.parent, 'engine': args.engine_root.resolve(),
              'ui': manifest.parent / 'recomp-ui', 'build': args.build_dir.resolve()}
-    artifacts = [build_tool(spec, roots, '.exe' if sys.platform == 'win32' else '')
+    scratch = args.scratch.resolve() if args.scratch else None
+    artifacts = [build_tool(spec, roots, '.exe' if sys.platform == 'win32' else '', scratch)
                  for spec in selected_tools(title, programs)]
-    roots['build'].mkdir(parents=True, exist_ok=True)
-    (roots['build'] / 'frozen-title-tools.json').write_text(json.dumps(artifacts, indent=2) + '\n', encoding='utf-8')
+    listing = scratch or roots['build']
+    listing.mkdir(parents=True, exist_ok=True)
+    (listing / 'frozen-title-tools.json').write_text(json.dumps(artifacts, indent=2) + '\n', encoding='utf-8')
     print('Prepared converters: ' + ', '.join(a['name'] for a in artifacts))
     return 0
 

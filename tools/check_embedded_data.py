@@ -354,6 +354,42 @@ def path_hits(blob: bytes, paths: list[Path]) -> list[str]:
     return sorted(set(hits))
 
 
+BYTE_ORDERS = {'native': 1, 'swap16': 2, 'swap32': 4}
+
+
+def view_positions(start: int, end: int, group: int, size: int) -> list[int]:
+    """Original positions behind bytes [start, end) of a view whose groups are byte-reversed
+    (the last, partial group reversed as a whole), as every scanned view is built."""
+    if not 0 <= start <= end <= size:
+        raise ValueError('Matched range outside its original')
+    result = []
+    for at in range(start, end):
+        base = at - at % group
+        result.append(base + min(group, size - base) - 1 - (at - base))
+    return result
+
+
+def data_ranges(row: dict) -> list[tuple[str, str, int, int]]:
+    """Maximal contiguous ranges of confirmed original data bytes in one scanned file,
+    as (input, byte order, start, end) in view offsets; adjacent windows join."""
+    runs = {}
+    for image in row['inputs']:
+        for case in image.get('cases', ()):
+            if case['case'] == 'asset_or_data_bytes':
+                runs.setdefault((image['input'], image.get('byte_order', 'native')), []).append(
+                    (case['offset'], case['offset'] + case['length']))
+    result = []
+    for (name, order), spans in sorted(runs.items()):
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(end, merged[-1][1])
+            else:
+                merged.append([start, end])
+        result += [(name, order, start, end) for start, end in merged]
+    return result
+
+
 def wanted_windows(parts: list[dict], window: int) -> dict:
     # Defer the more expensive low-information classification until a window
     # actually occurs in a payload. This preserves the NES checker's rules.
@@ -465,6 +501,16 @@ class ReleaseImageCheck:
 
     def identities(self):
         return [{'name': p['name'], 'sha256': hashlib.sha256(p['data']).hexdigest()} for p in self.parts]
+
+    def describe_range(self, name: str, order: str, start: int, end: int) -> dict | None:
+        """Facts for view bytes [start, end) of one input: the bytes and whether every one
+        is an instruction position in the build's maps. Raw cartridges carry no identity record."""
+        part = next((p for p in self.parts if p['name'] == name), None)
+        if part is None:
+            return None
+        positions = view_positions(start, end, BYTE_ORDERS[order], len(part['data']))
+        return {'bytes': bytes(part['data'][at] for at in positions),
+                'code': all(part['code'][at] for at in positions), 'identity': None}
 
     def scan(self, file: Path, *, compiled: bool) -> dict:
         blob = file.read_bytes()
