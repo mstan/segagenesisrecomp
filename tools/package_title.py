@@ -683,12 +683,126 @@ def reject_developer_runtime(executables: list[Path], cache: dict) -> None:
             raise ValueError(executable.name + ': development symbols remain: ' + ', '.join(sorted(found)))
 
 
-def strip_natives(stage: Path, cache: dict) -> None:
+def pe_appended_bytes(path: Path) -> int:
+    """Bytes of a PE file that lie past its sections and its COFF symbol/string table.
+
+    strip rewrites a PE from its sections and keeps nothing else, so anything
+    appended to the file (a PyInstaller one-file archive, an installer or
+    self-extractor payload, an Authenticode signature) is silently dropped.
+    """
+    with path.open('rb') as stream:
+        data = stream.read(65536)
+        size = stream.seek(0, os.SEEK_END)
+
+        def fail(why):
+            raise ValueError(f'{path.name}: not a readable PE image ({why})')
+        if len(data) < 64 or data[:2] != b'MZ':
+            fail('no MZ header')
+        header = struct.unpack_from('<I', data, 0x3C)[0]
+        if header + 24 > len(data) or data[header:header + 4] != b'PE\0\0':
+            fail('no PE header')
+        sections, symbols_at, symbols, optional = struct.unpack_from('<2xHxxxxIIH', data, header + 4)
+        table = header + 24 + optional
+        if table + 40 * sections > len(data):
+            fail('section table out of range')
+        end = 0
+        for index in range(sections):
+            raw_size, raw_at = struct.unpack_from('<II', data, table + 40 * index + 16)
+            if raw_size:
+                end = max(end, raw_at + raw_size)
+        if symbols_at:
+            strings_at = symbols_at + 18 * symbols
+            if strings_at + 4 > size:
+                fail('symbol table out of range')
+            stream.seek(strings_at)
+            end = max(end, strings_at + struct.unpack('<I', stream.read(4))[0])
+    if end > size:
+        fail('sections extend past the end of the file')
+    return size - end
+
+
+# PyInstaller's CArchive cookie: magic, package length, TOC offset, TOC length,
+# Python version, Python library name. TOC rows: row length, offset, stored
+# length, unpacked length, compression flag, type code, then the name.
+PYINSTALLER_COOKIE = struct.Struct('!8sIIii64s')
+PYINSTALLER_MAGIC = b'MEI\014\013\012\013\016'
+PYINSTALLER_ROW = struct.Struct('!IIIIBc')
+
+
+def verify_pyinstaller_archive(path: Path) -> int:
+    """Walk a frozen program's embedded archive; return its member count."""
+    data = path.read_bytes()
+    cookie = data.rfind(PYINSTALLER_MAGIC)
+    if cookie < 0 or cookie + PYINSTALLER_COOKIE.size > len(data):
+        raise ValueError(path.name + ': its embedded Python archive is missing')
+    _, length, toc_at, toc_length, _, library = PYINSTALLER_COOKIE.unpack_from(data, cookie)
+    start = cookie + PYINSTALLER_COOKIE.size - length
+    if start < 0 or toc_at + toc_length > length:
+        raise ValueError(path.name + ': its embedded Python archive is truncated')
+    library = library.split(b'\0', 1)[0].decode('utf-8', 'replace')
+    names, at = set(), start + toc_at
+    while at < start + toc_at + toc_length:
+        row, offset, stored, _, _, _ = PYINSTALLER_ROW.unpack_from(data, at)
+        if row < PYINSTALLER_ROW.size or offset + stored > length:
+            raise ValueError(path.name + ': its embedded Python archive has an invalid member')
+        names.add(data[at + PYINSTALLER_ROW.size:at + row].split(b'\0', 1)[0].decode('utf-8', 'replace'))
+        at += row
+    if library and not any(Path(name).name.casefold() == library.casefold() for name in names):
+        raise ValueError(path.name + ': its embedded Python archive lacks ' + library)
+    return len(names)
+
+
+def snapshot_natives(stage: Path, platform: str) -> dict:
+    """Record every staged program that carries appended data, before anything rewrites it."""
+    if platform != 'windows':
+        return {}
+    return {native.relative_to(stage).as_posix(): digest(native) for native in sorted(stage.rglob('*'))
+            if native.suffix.lower() in ('.exe', '.dll') and pe_appended_bytes(native)}
+
+
+def strip_natives(stage: Path, cache: dict) -> list[str]:
+    """Strip symbols from staged programs, leaving any program with appended data untouched."""
     strip = cache.get('CMAKE_STRIP')
     if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
-    for native in stage.rglob('*'):
+    kept = []
+    for native in sorted(stage.rglob('*')):
         if native.suffix.lower() in ('.exe', '.dll'):
+            if pe_appended_bytes(native):
+                kept.append(native.relative_to(stage).as_posix())
+                continue
             subprocess.run([strip, '--strip-unneeded', str(native)], check=True)
+    return kept
+
+
+def verify_helpers(stage: Path, appended: dict, frozen: list[dict], title: dict, platform: str,
+                   scratch: Path) -> str:
+    """Fail unless every bundled helper program is still byte-identical to what was built."""
+    for name, expected in appended.items():
+        if not (stage / name).is_file() or digest(stage / name) != expected:
+            raise ValueError(name + ': its appended data changed while staging')
+    specs = {spec['name']: spec for spec in title.get('distribution', {}).get('python_tools', [])}
+    suffix = '.exe' if platform == 'windows' else ''
+    checked = []
+    for artifact in frozen:
+        staged = stage / (artifact['name'] + suffix)
+        if not staged.is_file() or digest(staged) != artifact['sha256']:
+            raise ValueError(staged.name + ': differs from the frozen build output')
+        members = verify_pyinstaller_archive(staged)
+        detail = f'{staged.name} {members} archive members'
+        command = specs.get(artifact['name'], {}).get('self_check')
+        if command:
+            if (platform == 'windows') != (sys.platform == 'win32'):
+                raise ValueError(staged.name + ': its declared self-check needs a ' + platform + ' host')
+            temp = scratch / 'helper-self-check' / artifact['name']
+            temp.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ, TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
+            result = subprocess.run([str(staged), *command], cwd=temp, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True)
+            if result.returncode or not (result.stdout.strip() or result.stderr.strip()):
+                raise ValueError(f'{staged.name}: self-check {" ".join(command)} exited {result.returncode}')
+            detail += ', self-check ' + ' '.join(command) + ' passed'
+        checked.append(detail)
+    return '; '.join(checked + [name + ' appended data unchanged' for name in appended]) or 'no bundled helper programs'
 
 
 # Exit status of a check-only run that found anything other than commits
@@ -822,6 +936,9 @@ def title_field_errors(title, manifest: Path, platform: str, chosen: list[str]) 
         field(tool, 'name', str, where)
         field(tool, 'entrypoint', str, where)
         field(tool, 'programs', list, where, required=False)
+        check = field(tool, 'self_check', list, where, required=False)
+        if check is not None and (not check or not all(isinstance(a, str) and a for a in check)):
+            errors.append(f'{where}: field "self_check" must list the non-empty arguments of a quick command')
         resource_specs(field(tool, 'resources', list, where, required=False), where + '.resources')
     return [f'{manifest}: {error}' for error in errors]
 
@@ -1211,7 +1328,12 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             run('runtime-notices', 'Licence notices for every bundled runtime DLL and the static CRT',
                 lambda: stage_windows_notices(stage, cache, runtime_dirs, owned_libraries),
                 needs=('stage', 'runtime-closure'))
-            run('strip', 'Strip native images', lambda: strip_natives(stage, cache), needs=('stage',))
+            appended = run('appended-data', 'Programs carrying appended data (archives, payloads, signatures)',
+                           lambda: snapshot_natives(stage, args.platform), needs=('stage',))
+            kept = run('strip', 'Strip native images; never a program carrying appended data',
+                       lambda: strip_natives(stage, cache), needs=('stage', 'appended-data'))
+            if collect and kept:
+                checks.note('strip', 'Left unstripped: appended data', ', '.join(kept))
         else:
             run('runtime-closure', 'Linux runtime closure and notices',
                 lambda: linux_closure(stage, runtime_dirs, owned_libraries), needs=('stage',))
@@ -1225,6 +1347,15 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
                             'exec "$HERE/' + program['target'] + '" "$@"\n', encoding='utf-8')
                         wrapper.chmod(0o755)
                 run('launch-scripts', 'Linux launch scripts', wrappers, needs=('stage',))
+        if args.platform != 'windows':
+            appended = {}
+        helpers = run('helper-integrity', 'Bundled helper programs intact: byte-identical to the build, archive whole, '
+                      'declared self-check passes', lambda: verify_helpers(
+                          stage, appended or {}, frozen_artifacts, title, args.platform, work),
+                      needs=('stage', 'strip', 'converter-freeze') if args.platform == 'windows' else
+                      ('stage', 'converter-freeze'))
+        if collect and helpers:
+            checks.note('helper-integrity', 'Bundled helper programs checked', helpers)
         private_paths = [build, build.parent, *(roots[key] for key in ('source', 'engine', 'ui') if key in roots),
                          Path.home()]
         private_paths += [image.resolve() for image, _ in images]
