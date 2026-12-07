@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import time
 import uuid
 import zipfile
 
@@ -649,12 +650,15 @@ class Checks:
             self.fail(key, item, 'not run: ' + '; '.join(f'{name} {self.not_passed[name]}' for name in missing),
                       status='blocked')
             return None
+        started = time.monotonic()
         try:
             value = action()
         except Exception as error:  # noqa: BLE001 - each failure is reported; none hides a later check
             self.fail(key, item, describe(error))
+            self.results[-1]['seconds'] = round(time.monotonic() - started, 1)
             return None
-        self.results.append({'check': key, 'item': item, 'status': 'passed'})
+        self.results.append({'check': key, 'item': item, 'status': 'passed',
+                             'seconds': round(time.monotonic() - started, 1)})
         return value
 
     def fail(self, key: str, item: str, detail: str, *, status: str = 'failed') -> None:

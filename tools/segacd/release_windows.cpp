@@ -14,6 +14,7 @@
 // Any allocation or I/O failure exits 1, which stops packaging.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -24,6 +25,39 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
+
+// Diagnostic only: this process's peak memory in bytes, or 0 when unknown.
+static unsigned long long peak_bytes() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
+        return counters.PeakPagefileUsage;
+    return 0;
+#else
+    struct rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) != 0) return 0;
+#if defined(__APPLE__)
+    return (unsigned long long)usage.ru_maxrss;
+#else
+    return (unsigned long long)usage.ru_maxrss * 1024ull;
+#endif
+#endif
+}
 
 static constexpr unsigned width = 16;
 static constexpr uint64_t base = 257;
@@ -178,6 +212,7 @@ static void merge(const std::vector<std::filesystem::path>& spills, std::ostream
 }
 
 int main(int argc, char** argv) {
+    const auto started = std::chrono::steady_clock::now();
     std::vector<std::filesystem::path> spills;
     auto remove_spills = [&]() {
         for (const auto& spill : spills) {
@@ -224,7 +259,9 @@ int main(int argc, char** argv) {
         if (!output) throw std::runtime_error("scan list/output failed");
         remove_spills();
         std::cerr << "release windows: " << useful_windows << " payload windows in " << partitions
-                  << " exact partition pass(es)\n";
+                  << " exact partition pass(es); peak " << peak_bytes() << " bytes; "
+                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
+                  << " s\n";
         return 0;
     } catch (const std::exception& error) {
         remove_spills();
