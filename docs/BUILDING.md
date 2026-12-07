@@ -56,8 +56,13 @@ python segagenesisrecomp/tools/build_title.py --title . --rom "/path/to/original
 
 ## Profiles and dependencies
 
-`--profile quick` is the default for development and review. It uses `-O1`,
-without IPO/PGO, and includes diagnostic rings. `--profile release` uses full
+`--profile quick` is the default for development. It uses `-O1`,
+without IPO/PGO, and includes diagnostic rings. `--profile review` uses normal
+Release optimization with diagnostic rings off. It exposes the narrow
+`GENESIS_REVIEW_INTERFACE` capability for companion engines' existing loopback
+review controls. Its profile and compiled capability stamp are rejected by
+player packaging, including after a cache-only reconfiguration to release.
+`--profile release` uses full
 optimization and the supported native IPO policy, with diagnostic rings and
 reverse-debug instrumentation removed. `CMAKE_BUILD_TYPE=Release` alone does
 not select the engine's release profile.

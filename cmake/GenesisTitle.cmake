@@ -274,6 +274,7 @@ function(_genesis_title_program program)
     target_compile_definitions(${target} PRIVATE
         INCLUDE_GENERATED_CODE=1 ENABLE_RECOMPILED_CODE=1 OWN_BACKEND=1 DEFAULT_DEBUG_PORT=${port}
         $<$<BOOL:${GEN_ENABLE_TRACE}>:GEN_ENABLE_TRACE=1>
+        $<$<BOOL:${GENESIS_REVIEW_INTERFACE}>:GENESIS_REVIEW_INTERFACE=1>
         $<$<BOOL:${GEN_DEV_TRACE}>:GEN_DEV_TRACE=1>
         $<$<BOOL:${SONIC_REVERSE_DEBUG}>:SONIC_REVERSE_DEBUG=1>)
     _genesis_title_list(definitions "${program}" definitions)

@@ -57,7 +57,7 @@ def main():
     ap.add_argument('--android-sdk', type=Path)
     ap.add_argument('--android-mode', default='sonic3k')
     ap.add_argument('--android-abi', choices=('arm64-v8a','armeabi-v7a','x86_64'), default='arm64-v8a')
-    ap.add_argument('--profile', choices=('quick', 'release'), default='quick')
+    ap.add_argument('--profile', choices=('quick', 'review', 'release'), default='quick')
     ap.add_argument('--execution', choices=('hle', 'lle', 'qa-stop'), default='hle')
     ap.add_argument('--jobs', type=int, default=3)
     ap.add_argument('--cache-dir', type=Path, help='Shared engine/compiler cache (default: sibling engine-cache)')
