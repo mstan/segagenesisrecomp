@@ -147,6 +147,13 @@ function(_genesis_title_program program)
     foreach(key target prefix game rom cover)
         string(JSON ${key} GET "${program}" ${key})
     endforeach()
+    # Configure only the programs selected by the shared build driver.
+    # Other programs may require different original cartridges even when the
+    # selected target does not build them. Direct CMake keeps its all-program
+    # default when no selection is supplied.
+    if(GENESIS_BUILD_TARGETS AND NOT target IN_LIST GENESIS_BUILD_TARGETS)
+        return()
+    endif()
     if(ANDROID AND GENESIS_ANDROID_TARGET AND NOT target STREQUAL GENESIS_ANDROID_TARGET)
         return()
     endif()

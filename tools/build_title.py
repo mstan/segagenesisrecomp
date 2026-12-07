@@ -145,7 +145,8 @@ def main():
     configure = [cmake, '-S', title, '-B', build, '-G', 'Ninja',
         '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
         '-DGENESIS_BUILD_PROFILE=' + args.profile,
-        '-DGENESIS_EXECUTION_PROFILE=' + args.execution]
+        '-DGENESIS_EXECUTION_PROFILE=' + args.execution,
+        '-DGENESIS_BUILD_TARGETS=' + ';'.join(args.target)]
     configure += ['-DGENESIS_BUILD_ROM_' + prefix + '=' + str(rom)
                   for prefix, rom in zip(args.prefix, roms)]
     if len(roms) == 1:
