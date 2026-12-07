@@ -791,7 +791,7 @@ def check_only(args) -> int:
     lines += [f'{row["status"].upper()} {row["check"]}: {row["item"]}: {row["detail"]}' for row in failures]
     if checks.unmerged:
         lines += ['', 'Refused until merged (a package run stops here until these are on the default branch):']
-        lines += [f'  {u["repository"]} {u["commit"]} is not in {u["default_branch"]} at {u["default_commit"]}'
+        lines += [f'  {u["repository"]} {u["commit"]}: {u["reason"]} ({u["default_branch"]} is {u["default_commit"]})'
                   for u in checks.unmerged]
     passed = sum(1 for row in checks.results if row['status'] == 'passed')
     lines += ['', f'{passed} checks passed, {len(failures)} did not.']
@@ -1215,6 +1215,8 @@ def classify_rows(checks: Checks, rows, report: dict) -> None:
                         ranges[-1][1] = at
                     else:
                         ranges.append([at, at])
+                report.setdefault('original_bytes', []).append({'file': row['file'], 'input': name, 'byte_order': order,
+                                                                 'bytes': len(ordered), 'ranges': ranges})
                 shown = ', '.join(f'{a}-{b}' if a != b else str(a) for a, b in ranges[:12])
                 more = f' and {len(ranges) - 12} more ranges' if len(ranges) > 12 else ''
                 details.append(f'{name} {order}: {len(ordered)} original bytes at original offsets {shown}{more}')

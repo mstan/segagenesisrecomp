@@ -443,6 +443,17 @@ class CheckOnlyTests(unittest.TestCase):
             self.run_tool('--output', str(self.root / 'out/Game.zip'))
         self.assertFalse((self.root / 'out/Game.zip').exists())
 
+    def test_a_pull_request_branch_checkout_is_listed_and_still_refused(self):
+        self.make()
+        git(self.title, 'checkout', '-q', '-b', 'topic')
+        status, report = self.check()
+        self.assertEqual((status, report['failures']), (0, []))
+        self.assertEqual([u['reason'] for u in report['refused_until_merged']],
+                         ['checked out on branch topic; package from ' + self.remote[
+                             git(self.title, 'remote', 'get-url', 'origin')][0] + ' or its exact detached commit'])
+        with self.assertRaisesRegex(ValueError, 'check out .*exact detached commit'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -122,12 +122,17 @@ def default_lineage(directory: Path, commit: str, *, title: bool = False, unmerg
         if unmerged is None:
             raise ValueError(f'{repo}: source is not proven on current {branch}; fetch its default and recheck')
         unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
-                  'checkout': str(directory)})
+                  'checkout': str(directory), 'reason': f'not yet in {branch}'})
     if title:
         symbolic = subprocess.run(['git', '-C', str(directory), 'symbolic-ref', '--short', '-q', 'HEAD'],
                                  capture_output=True, text=True)
         if symbolic.returncode == 0 and symbolic.stdout.strip() != branch:
-            raise ValueError(f'{repo}: check out {branch}, or its exact detached commit, before packaging')
+            if unmerged is None:
+                raise ValueError(f'{repo}: check out {branch}, or its exact detached commit, before packaging')
+            unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
+                      'checkout': str(directory),
+                      'reason': f'checked out on branch {symbolic.stdout.strip()}; package from {branch} '
+                                'or its exact detached commit'})
     return {'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current}
 
 
