@@ -797,7 +797,16 @@ def check_only(args) -> int:
     lines += ['', f'{passed} checks passed, {len(failures)} did not.']
     path = args.report.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    try:
+        write_json(path, report)
+    except (MemoryError, OSError, TypeError, ValueError) as error:
+        # Keep the failure list even when the full report cannot be written.
+        status = 1
+        brief = {key: report.get(key) for key in ('format', 'kind', 'title', 'build', 'platform',
+                                                   'refused_until_merged', 'failures')}
+        brief.update({'result': 'fail', 'exit_code': status, 'report_error': describe(error)})
+        write_json(path, brief)
+        lines.insert(0, 'Full report could not be written (' + describe(error) + '); failures only.')
     path.with_suffix('.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     print('\n'.join(lines))
     return status
@@ -1110,14 +1119,15 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             rows = []
             for path in sorted(p for p in stage.rglob('*') if p.is_file()):
                 safe_name(path.relative_to(stage).as_posix())
-                rows.append(check.scan(path, compiled=path.parent == stage and path.name in {p.name for p in executable_paths}))
+                row = check.scan(path, compiled=path.parent == stage and path.name in {p.name for p in executable_paths})
+                rows.append(compact_scan(row) if collect else row)
             return rows
         report_rows = run('package-scan', 'Original bytes, machine paths and classification of every staged file',
                           scan, needs=('original-image-check',))
         if not collect:
             reports = build / 'package-reports'
             reports.mkdir(exist_ok=True)
-            (reports / (output.name + '.audit.json')).write_text(json.dumps(report_rows, indent=2) + '\n', encoding='utf-8')
+            write_json(reports / (output.name + '.audit.json'), report_rows)
             if not all(row['passed'] for row in report_rows):
                 failed = ', '.join(row['file'] for row in report_rows if not row['passed'])
                 raise ValueError('Release contains cartridge assets/data or private build paths: ' + failed)
@@ -1164,6 +1174,24 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
             except (OSError, ValueError) as error:
                 print('Package scratch retained: ' + str(work) + ': ' + str(error), file=sys.stderr)
     return 0
+
+
+def write_json(path: Path, value) -> None:
+    # Streams the same text json.dumps(value, indent=2) + newline would build in memory.
+    with path.open('w', encoding='utf-8') as stream:
+        json.dump(value, stream, indent=2)
+        stream.write('\n')
+
+
+def compact_scan(row: dict) -> dict:
+    """Check-only: keep each file's findings, not one row per original window checked."""
+    found = [{key: image.get(key) for key in ('input', 'byte_order', 'source_window_offset', 'data_bytes_found',
+                                               'code_bytes_found', 'first_data_offsets')}
+             for image in row['inputs'] if image.get('data_bytes_found') or image.get('code_bytes_found')]
+    result = {key: value for key, value in row.items() if key not in ('inputs', 'independent_software_constants')}
+    result.update({'inputs': found, 'original_windows_checked': len(row['inputs']),
+                   'independent_software_constants': len(row.get('independent_software_constants') or [])})
+    return result
 
 
 def classify_rows(checks: Checks, rows, report: dict) -> None:
