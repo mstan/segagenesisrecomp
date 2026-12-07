@@ -3234,6 +3234,15 @@ int main(int argc, char *argv[])
         }
     }
 
+    if (g_game_spec.prepare_original_image &&
+        !g_game_spec.prepare_original_image(rom_raw, rom_raw_len)) {
+        fprintf(stderr, "Cannot prepare compiled native modules for %s from the verified original image.\n",
+                g_game_spec.display_name ? g_game_spec.display_name : "game");
+        free(rom_buf);
+        free(rom_raw);
+        return 1;
+    }
+
     if(replay_path) {
 #if RECOMP_LAUNCHER
         const RecompLauncherCModProvider *p=app_config_video_mods(g_game_spec.video,settings_ini);
