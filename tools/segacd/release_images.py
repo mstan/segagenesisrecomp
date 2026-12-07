@@ -36,7 +36,7 @@ def merged(ranges):
 
 
 class SegaCDReleaseImageCheck:
-    def __init__(self, images, paths, compiler, build, payloads):
+    def __init__(self, images, paths, compiler, build, payloads, work=None):
         self.paths = list(paths)
         self.originals, self.parts = [], {1: [], 2: [], 4: []}
         self.code = {1: set(), 2: set(), 4: set()}
@@ -95,7 +95,8 @@ class SegaCDReleaseImageCheck:
                                 self.code[group].add(view[at:at+WINDOW])
             print('Sega CD release input:', spec['name'], 'bytes='+str(spec['size']),
                   'maps='+str(len(spec['maps'])), 'mapped_code_bytes='+str(spec['code_positions']), flush=True)
-        work = Path(build) / 'package-tools/segacd-input-check'
+        # A check-only run passes its own scratch directory and leaves no tool behind.
+        work = Path(work) if work is not None else Path(build) / 'package-tools/segacd-input-check'
         work.mkdir(parents=True, exist_ok=True)
         source = Path(__file__).with_name('release_windows.cpp')
         tool = work / ('release-windows-' + digest(source)[:16] + ('.exe' if __import__('os').name == 'nt' else ''))

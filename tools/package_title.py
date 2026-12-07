@@ -66,12 +66,12 @@ def program_image_pairs(record: dict) -> list[tuple[Path, Path]]:
     return [(Path(record['rom']), Path(record['code_map']))]
 
 
-def release_image_checker(images, paths, decoders, cache, build, payloads):
+def release_image_checker(images, paths, decoders, cache, build, payloads, work=None):
     cd = [pair for pair in images if pair[1].suffix.lower() == '.json' and
           json.loads(pair[1].read_text(encoding='utf-8')).get('kind') == 'segacd-original-instructions']
     if cd:
         from segacd.release_images import SegaCDReleaseImageCheck
-        checks = [SegaCDReleaseImageCheck(cd, paths, cache.get('CMAKE_CXX_COMPILER'), build, payloads)]
+        checks = [SegaCDReleaseImageCheck(cd, paths, cache.get('CMAKE_CXX_COMPILER'), build, payloads, work)]
         other = [pair for pair in images if pair not in cd]
         if other:
             checks.append(ReleaseImageCheck(other, paths, decoders))
@@ -564,13 +564,13 @@ def common_notices(stage: Path, roots: dict) -> None:
 
 
 def documentation_update(source: Path, built_commit: str, requested: str,
-                         declared: set[Path], payload: dict[str, Path]) -> tuple[dict[Path, bytes], dict]:
+                         declared: set[Path], payload: dict[str, Path], *, unmerged=None) -> tuple[dict[Path, bytes], dict]:
     """Read only existing shipped Markdown changes from verified default history."""
     commit = git(source, 'rev-parse', '--verify', '--end-of-options', requested + '^{commit}')
     if subprocess.run(['git', '-C', str(source), 'merge-base', '--is-ancestor', built_commit, commit],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         raise ValueError('Documentation ref must descend from the compiled title commit')
-    identity = default_lineage(source, commit)
+    identity = default_lineage(source, commit, unmerged=unmerged)
     allowed = {path.resolve().relative_to(source).as_posix(): path.resolve()
                for path in payload.values() if path.resolve() in declared}
     changes = subprocess.check_output(['git', '-C', str(source), 'diff', '--raw', '-z',
@@ -597,11 +597,152 @@ def documentation_update(source: Path, built_commit: str, requested: str,
     return overrides, identity
 
 
+def strip_natives(stage: Path, cache: dict) -> None:
+    strip = cache.get('CMAKE_STRIP')
+    if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
+    for native in stage.rglob('*'):
+        if native.suffix.lower() in ('.exe', '.dll'):
+            subprocess.run([strip, '--strip-unneeded', str(native)], check=True)
+
+
+# Exit status of a check-only run that found anything other than commits
+# waiting for their merge. A check-only run that cannot finish exits 1.
+CHECK_FAILED = 2
+
+
+def describe(error: BaseException) -> str:
+    if isinstance(error, subprocess.CalledProcessError):
+        command = error.cmd if isinstance(error.cmd, str) else ' '.join(str(c) for c in error.cmd)
+        return f'command exited {error.returncode}: {command}'
+    if isinstance(error, KeyError):
+        return f'missing field {error}'
+    if isinstance(error, (ValueError, OSError)):
+        return str(error)
+    return f'{type(error).__name__}: {error}'
+
+
+class Checks:
+    """Ordered release checks shared by packaging and the check-only report.
+
+    Packaging (collect=False) calls each action directly, so the first failure
+    stops it exactly as before and nothing is relaxed. A check-only run
+    (collect=True) records every outcome instead, marks checks that cannot run
+    because one they need did not pass, and lists commits that are refused only
+    until they are on their default branch. It never reaches the archive code.
+    """
+
+    def __init__(self, collect: bool):
+        self.collect = collect
+        self.results: list[dict] = []
+        self.unmerged: list[dict] = []
+        self.not_passed: dict[str, str] = {}
+
+    def record_unmerged(self, identity: dict) -> None:
+        if identity not in self.unmerged:
+            self.unmerged.append(identity)
+
+    def run(self, key: str, item: str, action, *, needs=()):
+        if not self.collect:
+            return action()
+        missing = [name for name in needs if name in self.not_passed]
+        if missing:
+            self.fail(key, item, 'not run: ' + '; '.join(f'{name} {self.not_passed[name]}' for name in missing),
+                      status='blocked')
+            return None
+        try:
+            value = action()
+        except Exception as error:  # noqa: BLE001 - each failure is reported; none hides a later check
+            self.fail(key, item, describe(error))
+            return None
+        self.results.append({'check': key, 'item': item, 'status': 'passed'})
+        return value
+
+    def fail(self, key: str, item: str, detail: str, *, status: str = 'failed') -> None:
+        self.results.append({'check': key, 'item': item, 'status': status, 'detail': detail})
+        self.not_passed.setdefault(key, 'did not pass (' + item + ')' if status == 'failed' else 'was blocked')
+
+    def note(self, key: str, item: str, detail: str) -> None:
+        self.results.append({'check': key, 'item': item, 'status': 'passed', 'detail': detail})
+
+    def failures(self) -> list[dict]:
+        return [row for row in self.results if row['status'] != 'passed']
+
+
+FIELD_KINDS = {str: 'non-empty text', list: 'list', dict: 'object', bool: 'true or false'}
+
+
+def title_field_errors(title, manifest: Path, platform: str, chosen: list[str]) -> list[str]:
+    """Every title.json field the packager and converter freezer read, checked up front."""
+    errors = []
+
+    def field(container, name, kind, where, *, required=True):
+        if not isinstance(container, dict):
+            return None
+        if name not in container:
+            if required:
+                errors.append(f'{where}: missing required field "{name}" ({FIELD_KINDS[kind]})')
+            return None
+        value = container[name]
+        if not isinstance(value, kind) or (kind is str and not value) or (kind is not bool and isinstance(value, bool)):
+            errors.append(f'{where}: field "{name}" must be {FIELD_KINDS[kind]}')
+            return None
+        return value
+
+    def resource_specs(specs, where):
+        for index, spec in enumerate(specs or []):
+            at = f'{where}[{index}]'
+            if not isinstance(spec, dict):
+                errors.append(f'{at}: must be an object')
+                continue
+            field(spec, 'source', str, at)
+            field(spec, 'destination', str, at)
+            field(spec, 'programs', list, at, required=False)
+            field(spec, 'extensions', list, at, required=False)
+            field(spec, 'substitute_version', bool, at, required=False)
+
+    if not isinstance(title, dict):
+        return [f'{manifest}: must hold a JSON object']
+    programs = field(title, 'programs', list, 'title')
+    if programs is not None and not programs:
+        errors.append('title: field "programs" must list at least one program')
+    targets = []
+    for index, program in enumerate(programs or []):
+        where = f'programs[{index}]'
+        if not isinstance(program, dict):
+            errors.append(f'{where}: must be an object')
+            continue
+        target = field(program, 'target', str, where)
+        targets.append(target)
+        if target:
+            where += f' ({target})'
+        if target is None or not chosen or target in chosen:
+            field(program, 'name', str, where)
+            field(program, 'cover', str, where)
+            for optional in ('brand', 'cover_name', 'icon', 'machine'):
+                field(program, optional, str, where, required=False)
+            resource_specs(field(program, 'resources', list, where, required=False), where + '.resources')
+    distribution = field(title, 'distribution', dict, 'title', required=False) or {}
+    resource_specs(field(distribution, 'resources', list, 'distribution', required=False), 'distribution.resources')
+    host = field(distribution, platform, dict, 'distribution', required=False) or {}
+    resource_specs(field(host, 'resources', list, f'distribution.{platform}', required=False),
+                   f'distribution.{platform}.resources')
+    for index, tool in enumerate(field(distribution, 'python_tools', list, 'distribution', required=False) or []):
+        where = f'distribution.python_tools[{index}]'
+        if not isinstance(tool, dict):
+            errors.append(f'{where}: must be an object')
+            continue
+        field(tool, 'name', str, where)
+        field(tool, 'entrypoint', str, where)
+        field(tool, 'programs', list, where, required=False)
+        resource_specs(field(tool, 'resources', list, where, required=False), where + '.resources')
+    return [f'{manifest}: {error}' for error in errors]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--title', type=Path, required=True)
     parser.add_argument('--build-dir', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path, help='Package to write (required unless --check-only)')
     parser.add_argument('--platform', choices=('windows', 'linux'), required=True)
     parser.add_argument('--format', choices=('zip', 'tar', 'appimage'))
     parser.add_argument('--program', action='append', default=[])
@@ -610,52 +751,160 @@ def main() -> int:
     parser.add_argument('--tools-python', help='Build-host Python containing the engine release requirements')
     parser.add_argument('--documentation-ref', help='Merged title ref containing only shipped Markdown updates')
     parser.add_argument('--replace', action='store_true')
+    parser.add_argument('--check-only', action='store_true',
+                        help='Run every packaging check, report all failures and write no package')
+    parser.add_argument('--report', type=Path, help='--check-only: JSON report path; a text summary goes beside it')
     args = parser.parse_args()
-    build, output, manifest = args.build_dir.resolve(), args.output.resolve(), args.title.resolve()
-    if output.exists() and not args.replace:
+    if args.check_only:
+        if not args.report:
+            parser.error('--check-only requires --report')
+        if args.replace:
+            parser.error('--check-only never writes a package; --replace does not apply')
+        return check_only(args)
+    if args.report:
+        parser.error('--report belongs to --check-only')
+    if not args.output:
+        parser.error('the following arguments are required: --output')
+    return package(args, Checks(collect=False))
+
+
+def check_only(args) -> int:
+    checks = Checks(collect=True)
+    report = {'format': 1, 'kind': 'genesis-package-check', 'title': str(args.title.resolve()),
+              'build': str(args.build_dir.resolve()), 'platform': args.platform}
+    try:
+        package(args, checks, report)
+        internal = None
+    except Exception as error:  # noqa: BLE001 - reported, then exit 1
+        internal = describe(error)
+        checks.fail('internal', 'Package check could not finish', internal)
+    failures = checks.failures()
+    status = 1 if internal else (CHECK_FAILED if failures else 0)
+    report.update({'result': 'pass' if status == 0 else 'fail', 'exit_code': status,
+                   'refused_until_merged': checks.unmerged, 'failures': failures, 'checks': checks.results})
+    lines = [f'Package check: {report["result"].upper()} (exit {status}) for {report["title"]}',
+             f'Build: {report["build"]}', '']
+    lines += [f'{row["status"].upper()} {row["check"]}: {row["item"]}: {row["detail"]}' for row in failures]
+    if checks.unmerged:
+        lines += ['', 'Refused until merged (a package run stops here until these are on the default branch):']
+        lines += [f'  {u["repository"]} {u["commit"]} is not in {u["default_branch"]} at {u["default_commit"]}'
+                  for u in checks.unmerged]
+    passed = sum(1 for row in checks.results if row['status'] == 'passed')
+    lines += ['', f'{passed} checks passed, {len(failures)} did not.']
+    path = args.report.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    path.with_suffix('.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    print('\n'.join(lines))
+    return status
+
+
+def package(args, checks: Checks, report: dict | None = None) -> int:
+    """Packaging, or with checks.collect the check-only report; one sequence for both."""
+    collect = checks.collect
+    build, manifest = args.build_dir.resolve(), args.title.resolve()
+    output = args.output.resolve() if args.output else build / 'check-only.package'
+    if not collect and output.exists() and not args.replace:
         raise ValueError('Output already exists; use --replace to replace it after successful verification')
-    subprocess.run(['cmake', '-DGENESIS_RELEASE_BUILD_DIR=' + str(build), '-P',
-                    str(ENGINE / 'cmake/GenesisRequireRelease.cmake')], check=True)
-    info = read_build_info(build, args.configuration)
-    if Path(info['title_manifest']).resolve() != manifest:
-        raise ValueError('The build belongs to a different title manifest')
-    if info['system'] != ('Windows' if args.platform == 'windows' else 'Linux'):
-        raise ValueError('Package platform does not match the configured build')
-    if info['configuration'] != 'Release' or info['profile'] != 'release':
-        raise ValueError('Only an optimized Release configuration may be packaged')
-    reject_source_overrides(info, cmake_cache(build))
-    title = json.loads(manifest.read_text(encoding='utf-8'))
-    if title.get('format') != 1:
-        raise ValueError('Unsupported title manifest format')
-    available = {p['target']: p for p in title['programs']}
-    selected = args.program or list(available)
-    if len(set(selected)) != len(selected) or any(p not in available for p in selected):
-        raise ValueError('Unknown or repeated program selection')
-    programs = [available[p] for p in selected]
-    kind = args.format or ('zip' if args.platform == 'windows' else 'appimage')
-    if args.platform == 'windows' and kind != 'zip' or kind == 'appimage' and len(programs) != 1:
-        raise ValueError('Windows uses ZIP; an AppImage contains exactly one selected program')
-    public = verify_sources(info)
+    # A check-only run owns one scratch directory from the start; packaging
+    # creates its own just before staging, exactly as before.
+    work = build / 'package-work' / uuid.uuid4().hex if collect and build.is_dir() else None
+    if work is not None:
+        work.mkdir(parents=True)
+    try:
+        return _package(args, checks, report, build, manifest, output, work)
+    finally:
+        if work is not None and work.exists():
+            try:
+                cleanup_owned(work)
+            except (OSError, ValueError) as error:
+                checks.fail('cleanup', 'Delete the check scratch', 'retained ' + str(work) + ': ' + str(error))
+
+
+def _package(args, checks, report, build, manifest, output, work) -> int:
+    collect = checks.collect
+    unmerged = checks.record_unmerged if collect else None
+    run = checks.run
+    if collect and work is None:
+        checks.fail('build-record', 'Build directory', f'{build} is not a directory')
+    run('release-profile', 'Release, HLE, no debug rings (GenesisRequireRelease)',
+        lambda: subprocess.run(['cmake', '-DGENESIS_RELEASE_BUILD_DIR=' + str(build), '-P',
+                                str(ENGINE / 'cmake/GenesisRequireRelease.cmake')], check=True))
+
+    def build_record():
+        info = read_build_info(build, args.configuration)
+        if Path(info['title_manifest']).resolve() != manifest:
+            raise ValueError('The build belongs to a different title manifest')
+        if info['system'] != ('Windows' if args.platform == 'windows' else 'Linux'):
+            raise ValueError('Package platform does not match the configured build')
+        if info['configuration'] != 'Release' or info['profile'] != 'release':
+            raise ValueError('Only an optimized Release configuration may be packaged')
+        return info
+    info = run('build-record', 'Shared title build record: this title, platform, optimized Release', build_record)
+    cache = run('build-record', 'CMake cache readable', lambda: cmake_cache(build)) or {}
+    run('source-overrides', 'No development source overrides', lambda: reject_source_overrides(info, cache),
+        needs=('build-record',))
+
+    def load_title():
+        title = json.loads(manifest.read_text(encoding='utf-8'))
+        if not isinstance(title, dict) or title.get('format') != 1:
+            raise ValueError('Unsupported title manifest format')
+        return title
+    title = run('title-manifest', 'title.json readable, format 1', load_title)
+
+    def fields():
+        errors = title_field_errors(title, manifest, args.platform, args.program)
+        if errors:
+            raise ValueError('Invalid title manifest fields: ' + '; '.join(errors))
+    run('title-fields', 'Every title.json field the packager reads', fields, needs=('title-manifest',))
+
+    def selection():
+        available = {p['target']: p for p in title['programs']}
+        selected = args.program or list(available)
+        if len(set(selected)) != len(selected) or any(p not in available for p in selected):
+            raise ValueError('Unknown or repeated program selection')
+        programs = [available[p] for p in selected]
+        kind = args.format or ('zip' if args.platform == 'windows' else 'appimage')
+        if args.platform == 'windows' and kind != 'zip' or kind == 'appimage' and len(programs) != 1:
+            raise ValueError('Windows uses ZIP; an AppImage contains exactly one selected program')
+        return selected, programs, kind
+    selected, programs, kind = run('program-selection', 'Program selection and package format', selection,
+                                   needs=('title-manifest',)) or ([], [], None)
+    public = run('sources', 'Title, engine, UI and companion sources clean, pinned and on default history',
+                 lambda: verify_sources(info, unmerged=unmerged), needs=('build-record',))
+
     # Packaging tools may advance without recompiling unchanged game code.
     # Keep their clean default-branch identity separate from the build's pins.
-    tooling_commit = git(ENGINE, 'rev-parse', 'HEAD')
-    assert_clean(ENGINE, tooling_commit)
-    public['packaging_tool'] = default_lineage(ENGINE, tooling_commit, title=True)
-    roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
+    def tool_identity():
+        tooling_commit = git(ENGINE, 'rev-parse', 'HEAD')
+        assert_clean(ENGINE, tooling_commit)
+        return default_lineage(ENGINE, tooling_commit, title=True, unmerged=unmerged)
+    tooling = run('packaging-tool', 'Packaging tool checkout clean and on default history', tool_identity)
+    if public is not None:
+        public['packaging_tool'] = tooling
+    roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')} if info else {}
     roots['build'] = build
-    cache = cmake_cache(build)
     suffix = '.exe' if args.platform == 'windows' else ''
-    built = {p['target']: p for p in info['programs']}
+    built = {p['target']: p for p in info['programs']} if info else {}
     for program in programs:
-        verify_binary_quality(Path(built[program['target']]['executable']))
-    frozen_artifacts = []
-    if selected_tools(title, selected):
+        run('binary-quality', program['target'] + ': optimized release/HLE quality record',
+            lambda program=program: verify_binary_quality(Path(built[program['target']]['executable'])),
+            needs=('build-record',))
+
+    def freeze():
+        if not selected_tools(title, selected):
+            return []
         command = [args.tools_python or sys.executable, '-B', str(ENGINE / 'tools/freeze_title_tools.py'),
                    '--title', str(manifest), '--build-dir', str(build), '--engine-root', str(roots['engine'])]
         for program in selected:
             command += ['--program', program]
+        if collect:
+            command += ['--scratch', str(work / 'converters')]
         subprocess.run(command, check=True)
-        frozen_artifacts = json.loads((build / 'frozen-title-tools.json').read_text(encoding='utf-8'))
+        listing = (work / 'converters' if collect else build) / 'frozen-title-tools.json'
+        return json.loads(listing.read_text(encoding='utf-8'))
+    frozen_artifacts = run('converter-freeze', 'Converters frozen from committed sources, with runtime notices',
+                           freeze, needs=('build-record', 'program-selection')) or []
     images = []
     executable_paths = []
     payload = {}
@@ -680,24 +929,39 @@ def main() -> int:
                     not path.resolve().is_relative_to(build)):
                 declared_documentation.add(path.resolve())
 
+    def declare(item, action):
+        return run('payload', item, action, needs=('build-record', 'program-selection'))
+
     for program in programs:
-        record = built[program['target']]
+        target = program['target']
+        record = built.get(target) if collect else built[target]
+        if record is None:
+            checks.fail('payload', target + ': build record', 'the build records no program ' + target)
+            continue
         executable = Path(record['executable'])
-        verify_binary_stamps(executable, info)
-        add(executable, executable.name)
+        run('binary-stamps', target + ': source/engine (and UI/companion) commit stamps',
+            lambda executable=executable: verify_binary_stamps(executable, info), needs=('build-record',))
+        declare(target + ': executable', lambda executable=executable: add(executable, executable.name))
         executable_paths.append(executable)
-        images.extend(program_image_pairs(record))
-        cover = resource_path(program['cover'], roots, suffix)
-        add(cover, 'assets/img/' + program.get('cover_name', cover.name))
+        images.extend(run('original-inputs', target + ': original input records',
+                          lambda record=record: program_image_pairs(record)) or [])
+
+        def cover(program=program):
+            path = resource_path(program['cover'], roots, suffix)
+            add(path, 'assets/img/' + program.get('cover_name', path.name))
+        declare(target + ': cover', cover)
         if program.get('brand'):
-            add(resource_path(program['brand'], roots, suffix), 'assets/img/brand_game.tga')
+            declare(target + ': brand', lambda program=program:
+                    add(resource_path(program['brand'], roots, suffix), 'assets/img/brand_game.tga'))
     for artifact in frozen_artifacts:
-        executable = Path(artifact['executable'])
-        if digest(executable) != artifact['sha256']:
-            raise ValueError('Frozen converter changed after its source build')
-        add(executable, executable.name)
-        for notice in artifact['licenses']:
-            add(Path(notice['source']), notice['destination'])
+        def converter(artifact=artifact):
+            executable = Path(artifact['executable'])
+            if digest(executable) != artifact['sha256']:
+                raise ValueError('Frozen converter changed after its source build')
+            add(executable, executable.name)
+            for notice in artifact['licenses']:
+                add(Path(notice['source']), notice['destination'])
+        declare('converter ' + artifact['name'] + ': executable and runtime notices', converter)
     # Common source assets are an engine-owned explicit list, independent of any
     # leftovers in a reused build/bin. Title resources extend this list.
     # Each program's declared cover was added above. The shared UI's sample
@@ -706,116 +970,177 @@ def main() -> int:
     for relative, destination in [('assets/common/fonts', 'assets/fonts'), ('assets/common/img', 'assets/img'),
         ('assets/consoles/genesis/img', 'assets/img'),
         ('LICENSE', 'licenses/recomp-ui.txt'), ('src/third_party/imgui/LICENSE.txt', 'licenses/Dear-ImGui.txt')]:
-        add(roots['ui'] / relative, destination, exclude=excluded_covers)
+        declare('UI ' + relative, lambda relative=relative, destination=destination:
+                add(roots['ui'] / relative, destination, exclude=excluded_covers))
     accessories = feedback_accessories(programs)
     for relative in accessories:
-        add(roots['engine'] / relative, relative)
-    license = roots['source'] / 'LICENSE.md'
-    if not license.is_file():
-        license = roots['engine'] / 'LICENSE.md'
-    license_text = license.read_text(encoding='utf-8').upper()
-    if 'POLYFORM NONCOMMERCIAL' not in license_text or 'AFFERO GENERAL PUBLIC LICENSE' in license_text:
-        raise ValueError('Game package license must be the native release license')
-    add(license, 'LICENSE')
-    add(roots['engine'] / 'THIRD-PARTY-LICENSES.md', 'THIRD-PARTY-LICENSES.md')
-    permissions = roots['source'] / 'PERMISSIONS.md'
-    if not permissions.is_file():
-        permissions = roots['engine'] / 'PERMISSIONS.md'
-    if permissions.is_file():
-        add(permissions, 'PERMISSIONS.md')
-    distribution = title.get('distribution', {})
-    specs = list(distribution.get('resources', []))
-    specs += distribution.get(args.platform, {}).get('resources', [])
-    for program in programs:
-        specs += program.get('resources', [])
-    for spec in specs:
+        declare('feedback accessory ' + relative, lambda relative=relative: add(roots['engine'] / relative, relative))
+
+    def native_license():
+        license = roots['source'] / 'LICENSE.md'
+        if not license.is_file():
+            license = roots['engine'] / 'LICENSE.md'
+        license_text = license.read_text(encoding='utf-8').upper()
+        if 'POLYFORM NONCOMMERCIAL' not in license_text or 'AFFERO GENERAL PUBLIC LICENSE' in license_text:
+            raise ValueError('Game package license must be the native release license')
+        add(license, 'LICENSE')
+    declare('LICENSE: the native release licence', native_license)
+    declare('THIRD-PARTY-LICENSES.md', lambda: add(roots['engine'] / 'THIRD-PARTY-LICENSES.md', 'THIRD-PARTY-LICENSES.md'))
+
+    def permissions():
+        path = roots['source'] / 'PERMISSIONS.md'
+        if not path.is_file():
+            path = roots['engine'] / 'PERMISSIONS.md'
+        if path.is_file():
+            add(path, 'PERMISSIONS.md')
+    declare('PERMISSIONS.md', permissions)
+
+    def declarations():
+        distribution = title.get('distribution', {})
+        specs = list(distribution.get('resources', []))
+        specs += distribution.get(args.platform, {}).get('resources', [])
+        for program in programs:
+            specs += program.get('resources', [])
+        return specs
+    for spec in run('payload', 'title resource declarations', declarations, needs=('title-manifest',)) or []:
         if spec.get('programs') and not set(spec['programs']).intersection(selected):
             continue
-        source = resource_path(spec['source'], roots, suffix)
-        add(source, spec['destination'].replace('@exe@', suffix), spec.get('extensions'),
-            substitute_version=spec.get('substitute_version', False), documentation=bool(args.documentation_ref))
-    music_payload, music_identity = custom_music_resources(programs, built, roots, cache, args.platform)
+        declare('title resource ' + str(spec.get('destination')), lambda spec=spec: add(
+            resource_path(spec['source'], roots, suffix), spec['destination'].replace('@exe@', suffix),
+            spec.get('extensions'), substitute_version=spec.get('substitute_version', False),
+            documentation=bool(args.documentation_ref)))
+    music_payload, music_identity = declare('custom music', lambda: custom_music_resources(
+        programs, built, roots, cache, args.platform)) or ([], {})
     for source, destination in music_payload:
-        add(source, destination)
-    if music_identity:
+        declare('custom music ' + destination, lambda source=source, destination=destination: add(source, destination))
+    if music_identity and public is not None:
         public['custom_music'] = music_identity
-    check_feedback_accessories(payload, accessories, roots['engine'])
-    if any(name.casefold() == 'source.json' for name in payload):
-        raise ValueError('SOURCE.json is generated from the checked build, not a title resource')
+    declare('feedback accessories fit the report format',
+            lambda: check_feedback_accessories(payload, accessories, roots['engine']))
+
+    def no_source_record():
+        if any(name.casefold() == 'source.json' for name in payload):
+            raise ValueError('SOURCE.json is generated from the checked build, not a title resource')
+    declare('SOURCE.json is generated, not a resource', no_source_record)
     documentation = {}
     if args.documentation_ref:
-        documentation, public['documentation'] = documentation_update(
-            roots['source'], info['source_commit'], args.documentation_ref, declared_documentation, payload)
-    work = build / 'package-work' / uuid.uuid4().hex
-    stage = work / 'stage'
-    stage.mkdir(parents=True)
+        def documentation_ref():
+            overrides, identity = documentation_update(roots['source'], info['source_commit'],
+                                                       args.documentation_ref, declared_documentation, payload,
+                                                       unmerged=unmerged)
+            if public is not None:
+                public['documentation'] = identity
+            return overrides
+        documentation = run('documentation', 'Documentation ref: shipped Markdown only, on default history',
+                            documentation_ref, needs=('build-record',)) or {}
+    if not collect:
+        work = build / 'package-work' / uuid.uuid4().hex
+    stage = work / 'stage' if work is not None else build / 'package-work' / 'unavailable'
+    if not collect:
+        stage.mkdir(parents=True)
     pending = None
     try:
-        for name, source in payload.items():
-            destination = stage / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if source.resolve() in documentation:
-                data = documentation[source.resolve()]
-                if name in version_templates:
-                    data = data.replace(b'@VERSION@', info['version'].encode('utf-8'))
-                destination.write_bytes(data)
-            elif name in version_templates:
-                text = source.read_text(encoding='utf-8').replace('@VERSION@', info['version'])
-                destination.write_text(text, encoding='utf-8')
-            else:
-                shutil.copy2(source, destination)
-        common_notices(stage, roots)
-        if 'README.txt' not in payload:
-            names = ', '.join(p['name'] for p in programs)
-            launch = executable_paths[0].name if args.platform == 'windows' else (
-                output.name if kind == 'appimage' else './run.sh')
-            readme = names + '\n\nOpen ' + launch
-            readme += ' and select your original game image. Use the launcher Mods page for optional features.\n'
-            (stage / 'README.txt').write_text(readme, encoding='utf-8')
+        def copy_payload():
+            if collect:
+                stage.mkdir(parents=True)
+            for name, source in payload.items():
+                destination = stage / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if source.resolve() in documentation:
+                    data = documentation[source.resolve()]
+                    if name in version_templates:
+                        data = data.replace(b'@VERSION@', info['version'].encode('utf-8'))
+                    destination.write_bytes(data)
+                elif name in version_templates:
+                    text = source.read_text(encoding='utf-8').replace('@VERSION@', info['version'])
+                    destination.write_text(text, encoding='utf-8')
+                else:
+                    shutil.copy2(source, destination)
+        run('stage', 'Copy the payload into the package stage', copy_payload,
+            needs=('build-record', 'program-selection'))
+        run('common-notices', 'Engine and UI third-party notices', lambda: common_notices(stage, roots),
+            needs=('stage',))
+
+        def readme():
+            if 'README.txt' not in payload:
+                names = ', '.join(p['name'] for p in programs)
+                launch = executable_paths[0].name if args.platform == 'windows' else (
+                    output.name if kind == 'appimage' else './run.sh')
+                readme = names + '\n\nOpen ' + launch
+                readme += ' and select your original game image. Use the launcher Mods page for optional features.\n'
+                (stage / 'README.txt').write_text(readme, encoding='utf-8')
+        run('readme', 'README.txt', readme, needs=('stage', 'title-fields'))
         runtime_dirs = args.runtime_dir + [p.parent for p in executable_paths]
         owned_libraries = {music_identity['library']: music_identity['sha256']} if music_identity else {}
         if args.platform == 'windows':
-            windows_closure(stage, cache, runtime_dirs)
-            stage_windows_notices(stage, cache, runtime_dirs, owned_libraries)
-            strip = cache.get('CMAKE_STRIP')
-            if not strip or not Path(strip).is_file(): raise ValueError('Release packaging requires the build toolchain strip executable')
-            for native in stage.rglob('*'):
-                if native.suffix.lower() in ('.exe', '.dll'):
-                    subprocess.run([strip, '--strip-unneeded', str(native)], check=True)
-
+            run('runtime-closure', 'Windows runtime DLL closure and architecture',
+                lambda: windows_closure(stage, cache, runtime_dirs), needs=('stage',))
+            run('runtime-notices', 'Licence notices for every bundled runtime DLL and the static CRT',
+                lambda: stage_windows_notices(stage, cache, runtime_dirs, owned_libraries),
+                needs=('stage', 'runtime-closure'))
+            run('strip', 'Strip native images', lambda: strip_natives(stage, cache), needs=('stage',))
         else:
-            linux_closure(stage, runtime_dirs, owned_libraries)
+            run('runtime-closure', 'Linux runtime closure and notices',
+                lambda: linux_closure(stage, runtime_dirs, owned_libraries), needs=('stage',))
             if kind != 'appimage':
-                for index, program in enumerate(programs):
-                    name = 'run.sh' if index == 0 else 'run-' + program['target'] + '.sh'
-                    wrapper = stage / name
-                    wrapper.write_text('#!/bin/sh\nset -eu\nHERE="$(dirname "$(readlink -f "$0")")"\n'
-                        'export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-                        'exec "$HERE/' + program['target'] + '" "$@"\n', encoding='utf-8')
-                    wrapper.chmod(0o755)
-        private_paths = [build, build.parent, roots['source'], roots['engine'], roots['ui'], Path.home()]
+                def wrappers():
+                    for index, program in enumerate(programs):
+                        name = 'run.sh' if index == 0 else 'run-' + program['target'] + '.sh'
+                        wrapper = stage / name
+                        wrapper.write_text('#!/bin/sh\nset -eu\nHERE="$(dirname "$(readlink -f "$0")")"\n'
+                            'export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                            'exec "$HERE/' + program['target'] + '" "$@"\n', encoding='utf-8')
+                        wrapper.chmod(0o755)
+                run('launch-scripts', 'Linux launch scripts', wrappers, needs=('stage',))
+        private_paths = [build, build.parent, *(roots[key] for key in ('source', 'engine', 'ui') if key in roots),
+                         Path.home()]
         private_paths += [image.resolve() for image, _ in images]
         private_paths += [image.parent for image, _ in images]
-        check = release_image_checker(images, private_paths,
-            {str(Path(p['code_map'])): p.get('decoder') for p in info['programs']},
-            cache, build, list(stage.rglob('*')))
-        report = []
-        for path in sorted(p for p in stage.rglob('*') if p.is_file()):
-            safe_name(path.relative_to(stage).as_posix())
-            report.append(check.scan(path, compiled=path.parent == stage and path.name in {p.name for p in executable_paths}))
-        reports = build / 'package-reports'
-        reports.mkdir(exist_ok=True)
-        (reports / (output.name + '.audit.json')).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        if not all(row['passed'] for row in report):
-            failed = ', '.join(row['file'] for row in report if not row['passed'])
-            raise ValueError('Release contains cartridge assets/data or private build paths: ' + failed)
-        public['format'] = 1
-        public['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(stage / Path(built[p['target']]['executable']).name), 'build_sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
-        public['version'] = info['version']
-        public['profile'] = 'release'
-        public['inputs'] = check.identities()
-        public['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
-        (stage / 'SOURCE.json').write_text(json.dumps(public, indent=2) + '\n', encoding='utf-8')
+        check = run('original-image-check', 'Index of the complete originals against every staged file',
+            lambda: release_image_checker(images, private_paths,
+                {str(Path(p['code_map'])): p.get('decoder') for p in info['programs']},
+                cache, build, list(stage.rglob('*')), work=work / 'input-check' if collect else None),
+            needs=('stage', 'build-record', 'original-inputs'))
+
+        def scan():
+            rows = []
+            for path in sorted(p for p in stage.rglob('*') if p.is_file()):
+                safe_name(path.relative_to(stage).as_posix())
+                rows.append(check.scan(path, compiled=path.parent == stage and path.name in {p.name for p in executable_paths}))
+            return rows
+        report_rows = run('package-scan', 'Original bytes, machine paths and classification of every staged file',
+                          scan, needs=('original-image-check',))
+        if not collect:
+            reports = build / 'package-reports'
+            reports.mkdir(exist_ok=True)
+            (reports / (output.name + '.audit.json')).write_text(json.dumps(report_rows, indent=2) + '\n', encoding='utf-8')
+            if not all(row['passed'] for row in report_rows):
+                failed = ', '.join(row['file'] for row in report_rows if not row['passed'])
+                raise ValueError('Release contains cartridge assets/data or private build paths: ' + failed)
+        else:
+            classify_rows(checks, report_rows, report)
+            files = sorted((p for p in stage.rglob('*') if p.is_file()), key=lambda p: -p.stat().st_size) if stage.is_dir() else []
+            report['sizes'] = {'stage_bytes': sum(p.stat().st_size for p in files),
+                               'files': [{'name': p.relative_to(stage).as_posix(), 'bytes': p.stat().st_size} for p in files]}
+            checks.note('sizes', 'Staged payload size (packaging sets no size limit)',
+                        f'{len(files)} files, {report["sizes"]["stage_bytes"]} bytes')
+
+        def source_record():
+            record = dict(public)
+            record['format'] = 1
+            record['programs'] = [{'target': p['target'], 'name': p['name'], 'sha256': digest(stage / Path(built[p['target']]['executable']).name), 'build_sha256': digest(Path(built[p['target']]['executable']))} for p in programs]
+            record['version'] = info['version']
+            record['profile'] = 'release'
+            record['inputs'] = check.identities()
+            record['converters'] = [{'name': item['name'], 'sha256': item['sha256']} for item in frozen_artifacts]
+            return record
+        record = run('source-record', 'SOURCE.json provenance record', source_record,
+                     needs=('sources', 'packaging-tool', 'title-fields', 'stage', 'original-image-check'))
+        if collect:
+            report['source_record'] = record
+            # A check-only run ends here: no SOURCE.json is staged and no archive is written.
+            return 0
+        (stage / 'SOURCE.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
         output.parent.mkdir(parents=True, exist_ok=True)
         pending = output.with_name(output.name + '.pending-' + uuid.uuid4().hex)
         if kind == 'appimage':
@@ -829,11 +1154,47 @@ def main() -> int:
     finally:
         if pending and pending.exists():
             pending.unlink()
-        try:
-            cleanup_owned(work)
-        except (OSError, ValueError) as error:
-            print('Package scratch retained: ' + str(work) + ': ' + str(error), file=sys.stderr)
+        if not collect:
+            try:
+                cleanup_owned(work)
+            except (OSError, ValueError) as error:
+                print('Package scratch retained: ' + str(work) + ': ' + str(error), file=sys.stderr)
     return 0
+
+
+def classify_rows(checks: Checks, rows, report: dict) -> None:
+    """Check-only: one result per staged file for original bytes, machine paths and classification."""
+    if rows is None:
+        return
+    report['audit'] = rows
+    for row in rows:
+        found = [image for image in row['inputs'] if image['data_bytes_found']]
+        if found:
+            # One row per matched original window: merge them into original byte ranges.
+            offsets = {}
+            for image in found:
+                offsets.setdefault((image['input'], image.get('byte_order', 'native')), set()).update(
+                    image['first_data_offsets'])
+            details = []
+            for (name, order), positions in offsets.items():
+                ranges, ordered = [], sorted(positions)
+                for at in ordered:
+                    if ranges and at == ranges[-1][1] + 1:
+                        ranges[-1][1] = at
+                    else:
+                        ranges.append([at, at])
+                shown = ', '.join(f'{a}-{b}' if a != b else str(a) for a, b in ranges[:12])
+                more = f' and {len(ranges) - 12} more ranges' if len(ranges) > 12 else ''
+                details.append(f'{name} {order}: {len(ordered)} original bytes at original offsets {shown}{more}')
+            checks.fail('original-bytes', row['file'], '; '.join(details))
+        if row['build_paths']:
+            checks.fail('machine-paths', row['file'], 'contains ' + ', '.join(str(p) for p in row['build_paths']))
+        if not row['passed'] and not found and not row['build_paths']:
+            checks.fail('classification', row['file'], 'refused by the release classifier (no comparable windows)')
+    clean = sum(1 for row in rows if row['passed'])
+    exempt = sum(1 for row in rows if row.get('compiled_instruction_exemption'))
+    checks.note('classification', 'Every staged file classified',
+                f'{clean} of {len(rows)} files passed; {exempt} compiled with the instruction exemption')
 
 
 if __name__ == '__main__':

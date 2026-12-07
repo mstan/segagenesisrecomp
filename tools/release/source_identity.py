@@ -92,9 +92,8 @@ def repository(directory: Path) -> str:
     return found[1]
 
 
-def default_lineage(directory: Path, commit: str, *, title: bool = False) -> dict:
-    repo = repository(directory)
-    url = 'https://github.com/' + repo + '.git'
+def remote_default(url: str) -> tuple[str | None, str | None]:
+    """(default branch, its current commit) of a remote repository."""
     output = subprocess.check_output(['git', 'ls-remote', '--symref', url, 'HEAD'], text=True)
     branch, current = None, None
     for line in output.splitlines():
@@ -102,12 +101,28 @@ def default_lineage(directory: Path, commit: str, *, title: bool = False) -> dic
             branch = line.removeprefix('ref: refs/heads/').split('\t')[0]
         elif line.endswith('\tHEAD'):
             current = line.split('\t')[0]
+    return branch, current
+
+
+def default_lineage(directory: Path, commit: str, *, title: bool = False, unmerged=None) -> dict:
+    """Prove a commit is on its repository's current default branch.
+
+    A packaging run passes no `unmerged` and is refused here. Only the package
+    check-only report passes a recorder, which lists the commit as waiting for
+    its merge and continues; that mode never writes a package.
+    """
+    repo = repository(directory)
+    url = 'https://github.com/' + repo + '.git'
+    branch, current = remote_default(url)
     if not branch or not re.fullmatch(r'[0-9a-f]{40}', current or ''):
         raise ValueError(f'Cannot resolve default branch for {repo}')
     ancestor = subprocess.run(['git', '-C', str(directory), 'merge-base', '--is-ancestor', commit, current],
                               capture_output=True, text=True)
     if ancestor.returncode:
-        raise ValueError(f'{repo}: source is not proven on current {branch}; fetch its default and recheck')
+        if unmerged is None:
+            raise ValueError(f'{repo}: source is not proven on current {branch}; fetch its default and recheck')
+        unmerged({'repository': repo, 'commit': commit, 'default_branch': branch, 'default_commit': current,
+                  'checkout': str(directory)})
     if title:
         symbolic = subprocess.run(['git', '-C', str(directory), 'symbolic-ref', '--short', '-q', 'HEAD'],
                                  capture_output=True, text=True)
@@ -167,7 +182,7 @@ def gitlink_chain(source: Path, destination: Path) -> list[dict]:
     return chain
 
 
-def verify_sources(info: dict) -> dict:
+def verify_sources(info: dict, *, unmerged=None) -> dict:
     roots = {key: Path(info[key + '_root']).resolve() for key in ('source', 'engine', 'ui')}
     source = roots['source']
     manifest = Path(info['title_manifest']).resolve()
@@ -179,7 +194,7 @@ def verify_sources(info: dict) -> dict:
         if not re.fullmatch(r'[0-9a-f]{40}', commit):
             raise ValueError('Missing configured source identity; reconfigure and rebuild')
         proofs = assert_clean(directory, commit)
-        public[key] = default_lineage(directory, commit, title=key == 'source')
+        public[key] = default_lineage(directory, commit, title=key == 'source', unmerged=unmerged)
         if proofs:
             public[key]['raw_blob_proofs'] = proofs
         if key != 'source':
@@ -189,7 +204,7 @@ def verify_sources(info: dict) -> dict:
             public[key]['gitlink_chain'] = []
             for link in chain:
                 assert_clean(link['root'], link['commit'])
-                identity = default_lineage(link['root'], link['commit'])
+                identity = default_lineage(link['root'], link['commit'], unmerged=unmerged)
                 public[key]['gitlink_chain'].append({**identity, 'path': link['root'].relative_to(source).as_posix()})
     if info.get('companion_root'):
         companion = Path(info['companion_root']).resolve()
@@ -197,7 +212,7 @@ def verify_sources(info: dict) -> dict:
         if not chain or chain[-1]['commit'] != info['companion_commit']:
             raise ValueError('Companion engine differs from the recorded source pin')
         assert_clean(companion, info['companion_commit'])
-        public['companion'] = default_lineage(companion, info['companion_commit'])
+        public['companion'] = default_lineage(companion, info['companion_commit'], unmerged=unmerged)
     public['dependencies'] = verify_submodules(source, info['source_commit'], set())
     return public
 
