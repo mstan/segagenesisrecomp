@@ -556,27 +556,86 @@ class CheckOnlyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not valid JSON'):
             self.run_tool('--output', str(self.root / 'out/Game.zip'))
 
-    def test_exceptions_from_an_unmerged_title_commit_are_listed_until_merged(self):
-        bios = self.originals['bios']
-        self.make(planted=self.planted(bios[2000:2032]))
+    def later_commit(self, files, *, branch=None, orphan=False):
+        """A title commit after the build; the checkout returns to the built commit, detached."""
         built = git(self.title, 'rev-parse', 'HEAD')
-        branch = git(self.title, 'symbolic-ref', '--short', 'HEAD')
-        git(self.title, 'checkout', '-q', '-b', 'exceptions')
-        (self.title / 'release-exceptions.json').write_text(
-            self.exceptions(('Game.exe', bios[2000:2032], 'Reviewed on a branch'))['release-exceptions.json'])
-        git(self.title, 'add', 'release-exceptions.json')
-        git(self.title, 'commit', '-q', '-m', 'exceptions')
-        pending = git(self.title, 'rev-parse', 'HEAD')
-        git(self.title, 'checkout', '-q', branch)
+        if orphan:
+            git(self.title, 'checkout', '-q', '--orphan', 'unrelated')
+            git(self.title, 'read-tree', '--empty')
+        elif branch:
+            git(self.title, 'checkout', '-q', '-b', branch)
+        for relative, data in files.items():
+            path = self.title / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode('utf-8'))
+            git(self.title, 'add', relative)
+        git(self.title, 'commit', '-q', '-m', 'later')
+        commit = git(self.title, 'rev-parse', 'HEAD')
+        git(self.title, 'checkout', '-q', '-f', '--detach', built)
+        git(self.title, 'clean', '-q', '-fdx')
+        return built, commit
+
+    def publish_default(self, commit):
+        url = git(self.title, 'remote', 'get-url', 'origin')
+        self.remote[url] = (self.remote[url][0], commit)
+
+    def reviewed_bios(self, reason='Reviewed after the build'):
+        return self.exceptions(('Game.exe', self.originals['bios'][2000:2032], reason))
+
+    def test_exceptions_from_an_unmerged_title_commit_are_listed_until_merged(self):
+        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
+        branch = self.remote[git(self.title, 'remote', 'get-url', 'origin')][0]
+        built, pending = self.later_commit(self.reviewed_bios(), branch='exceptions')
         status, report = self.check('--exceptions-commit', pending)
         self.assertEqual((status, report['failures']), (0, []), report)
         self.assertEqual(self.classes(report), [('bios', 2000, 32, 'reviewed', False)])
         [item] = report['refused_until_merged']
-        self.assertEqual(item['commit'], pending)
-        self.assertEqual(item['reason'], f'release-exceptions.json read from this commit: not yet in {branch}; '
-                                         f'the build is from {built[:12]}; rebuild from a title commit that contains it')
-        with self.assertRaisesRegex(SystemExit, '2'):
+        self.assertEqual((item['commit'], item['reason']),
+                         (pending, f'release-exceptions.json read from this commit: not yet in {branch}'))
+        with self.assertRaisesRegex(ValueError, 'not proven on current'):
             self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', pending)
+        self.assertFalse((self.root / 'out/Game.zip').exists())
+
+    def test_a_package_run_reads_exceptions_from_a_later_default_commit(self):
+        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
+        files = dict(self.reviewed_bios())
+        files['docs/REVIEW.md'] = 'Why the entry is not an asset' + chr(10)
+        built, later = self.later_commit(files)
+        self.publish_default(later)
+        output = self.root / 'out/Game.zip'
+        with self.assertRaisesRegex(ValueError, 'original-content'):
+            self.run_tool('--output', str(output))
+        self.assertEqual(self.run_tool('--output', str(output), '--exceptions-commit', later), 0)
+        with zipfile.ZipFile(output) as archive:
+            record = json.loads(archive.read('SOURCE.json'))
+        self.assertEqual(record['release_exceptions'], {
+            'file': 'release-exceptions.json', 'commit': later, 'build_title_commit': built,
+            'changed_since_build': ['docs/REVIEW.md', 'release-exceptions.json']})
+        self.assertEqual(record['source']['commit'], built)
+
+    def test_a_package_run_refuses_exceptions_not_descended_from_the_build(self):
+        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
+        built, unrelated = self.later_commit(self.reviewed_bios(), orphan=True)
+        # The default branch holds both histories, so only descent is wrong.
+        git(self.title, 'checkout', '-q', '-b', 'joined')
+        git(self.title, 'merge', '-q', '--allow-unrelated-histories', '-m', 'join', unrelated)
+        joined = git(self.title, 'rev-parse', 'HEAD')
+        git(self.title, 'checkout', '-q', '--detach', built)
+        git(self.title, 'clean', '-q', '-fdx')
+        self.publish_default(joined)
+        with self.assertRaisesRegex(ValueError, 'does not descend from the build title commit'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', unrelated)
+        self.assertFalse((self.root / 'out/Game.zip').exists())
+
+    def test_a_package_run_refuses_exceptions_when_build_inputs_changed(self):
+        self.make(planted=self.planted(self.originals['bios'][2000:2032]))
+        files = dict(self.reviewed_bios())
+        files['cover.png'] = b'a different cover'
+        built, later = self.later_commit(files)
+        self.publish_default(later)
+        with self.assertRaisesRegex(ValueError, 'changes build inputs since the build title commit .*: cover.png;'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'), '--exceptions-commit', later)
+        self.assertFalse((self.root / 'out/Game.zip').exists())
 
     def test_a_scratch_outside_the_build_reads_copies_and_leaves_nothing(self):
         disc = self.originals['disc']
