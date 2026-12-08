@@ -8,6 +8,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <limits.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 /* Single translation unit: checks the production implementations,
  * including ownership state. No production substitutions except an I/O gate
@@ -53,7 +56,6 @@ static void *format_malloc(size_t size)
 #undef fwrite
 #include "../../runner/persist_writer.c"
 #include "../../runner/host_atomic_file.c"
-#include "../../runner/cd/backup.c"
 
 static unsigned checks;
 static void fixture_fail(int line,const char *condition)
@@ -86,7 +88,7 @@ static SDL_Thread *release_thread(Gate *g)
 }
 static void wait_started(Gate *g)
 {
-    CHECK(SDL_SemWaitTimeout(g->started, 5000) == 0);
+    CHECK(SDL_SemWait(g->started) == 0);
 }
 #endif
 static void exact_file(FILE *f, const void *expected, size_t n)
@@ -246,9 +248,12 @@ static void stream_checks(void)
 static unsigned char durable[64];
 static char callback_path[128];
 static SDL_atomic_t fail_write;
+static SDL_atomic_t pending_byte,writer_off_main;
 static unsigned writes;
 static int fake_atomic_write(const char *path, const void *p, size_t n)
 {
+    SDL_AtomicSet(&pending_byte,n?*(const unsigned char *)p:-1);
+    SDL_AtomicSet(&writer_off_main,SDL_ThreadID()!=main_thread);
     gate_wait(&persist_gate);
     ++writes;
     if (SDL_AtomicGet(&fail_write)) return 0;
@@ -263,7 +268,9 @@ static GenesisPersistWriter *make_persist(void)
     memcpy(durable, initial, sizeof durable);
     GenesisPersistWriter *p = genesis_persist_create(path, initial, sizeof initial, fake_atomic_write);
     CHECK(p); memset(initial, 'Z', sizeof initial); memset(path, 'Z', sizeof path - 1);
-    CHECK(p->committed[0] == 'A'); CHECK(!strcmp(p->path, "immutable-progress.srm"));
+    unsigned prior=writes;
+    CHECK(genesis_persist_submit(p,durable)==1);CHECK(genesis_persist_wait(p));
+    CHECK(writes==prior); /* copied initial image is already committed */
     return p;
 }
 static void persist_checks(void)
@@ -278,9 +285,9 @@ static void persist_checks(void)
     CHECK(genesis_persist_submit(p, live) == 1);
     memset(live, 'Z', sizeof live);
 #if GENESIS_ENGINE_WORKERS
-    CHECK(p->worker != NULL); wait_started(&persist_gate);
-    CHECK(genesis_persist_poll(p) == 1); CHECK(p->inflight);
-    CHECK(p->committed[0] == 'A' && p->pending[0] == 'B');
+    wait_started(&persist_gate);CHECK(SDL_AtomicGet(&writer_off_main));
+    CHECK(genesis_persist_poll(p) == 1);
+    CHECK(durable[0] == 'A' && SDL_AtomicGet(&pending_byte) == 'B');
     CHECK(genesis_persist_submit(p, latest) == 0);
     SDL_Thread *release = release_thread(&persist_gate);
 #endif
@@ -288,7 +295,7 @@ static void persist_checks(void)
 #if GENESIS_ENGINE_WORKERS
     SDL_WaitThread(release, NULL);
 #endif
-    CHECK(!memcmp(durable, latest, sizeof durable)); CHECK(!memcmp(p->committed, latest, sizeof durable));
+    CHECK(!memcmp(durable, latest, sizeof durable));
     CHECK(!strcmp(callback_path, "immutable-progress.srm"));
     unsigned before = writes; CHECK(genesis_persist_submit(p, latest) == 1); CHECK(writes == before);
     CHECK(genesis_persist_destroy(p));
@@ -311,7 +318,7 @@ static void persist_checks(void)
     p = make_persist(); SDL_AtomicSet(&fail_write, 1); memset(live, 'F', sizeof live);
     int accepted = genesis_persist_submit(p, live); CHECK(accepted == 1 || accepted == -1);
     CHECK(!genesis_persist_flush(p, live)); CHECK(!genesis_persist_poll(p));
-    CHECK(p->committed[0] == 'A' && durable[0] == 'A');
+    CHECK(durable[0] == 'A');
     CHECK(genesis_persist_submit(p, latest) == -1); CHECK(!genesis_persist_destroy(p));
     SDL_AtomicSet(&fail_write, 0);
 }
@@ -321,7 +328,7 @@ static int atomic_job(void *context)
     AtomicJob *j = context; j->ok = 1;
     for (unsigned i = 0; i < 16; ++i) {
         j->payload[0] = (unsigned char)i;
-        if (!segacd_atomic_file_store(j->path, j->payload, sizeof j->payload)) j->ok = 0;
+        if (!genesis_atomic_file_store(j->path, j->payload, sizeof j->payload)) j->ok = 0;
     }
     return 0;
 }
@@ -346,7 +353,10 @@ static void real_file_checks(const char *dir)
     }
     for (int i = 0; i < 2; ++i) {
         SDL_WaitThread(threads[i], NULL); CHECK(jobs[i].ok);
-        unsigned char got[8192]; CHECK(segacd_backup_load(jobs[i].path, got) == SEGACD_BACKUP_OK);
+        unsigned char got[8192];
+        FILE *saved = fopen(jobs[i].path, "rb"); CHECK(saved);
+        CHECK(fread(got, 1, sizeof got, saved) == sizeof got);
+        CHECK(fgetc(saved) == EOF && !ferror(saved)); CHECK(!fclose(saved));
         CHECK(!memcmp(got, jobs[i].payload, sizeof got));
     }
 #ifdef _WIN32
@@ -354,12 +364,15 @@ static void real_file_checks(const char *dir)
     HANDLE hold = CreateFileA(jobs[0].path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     CHECK(hold != INVALID_HANDLE_VALUE);
     unsigned char changed[8192]; memset(changed, 'X', sizeof changed);
-    CHECK(!segacd_atomic_file_store(jobs[0].path, changed, sizeof changed)); CloseHandle(hold);
-    unsigned char unchanged[8192]; CHECK(segacd_backup_load(jobs[0].path, unchanged) == SEGACD_BACKUP_OK);
+    CHECK(!genesis_atomic_file_store(jobs[0].path, changed, sizeof changed)); CloseHandle(hold);
+    unsigned char unchanged[8192];
+    FILE *saved = fopen(jobs[0].path, "rb"); CHECK(saved);
+    CHECK(fread(unchanged, 1, sizeof unchanged, saved) == sizeof unchanged);
+    CHECK(fgetc(saved) == EOF && !ferror(saved)); CHECK(!fclose(saved));
     CHECK(!memcmp(unchanged, jobs[0].payload, sizeof unchanged));
 #endif
     snprintf(path, sizeof path, "%s/absent-parent/file.srm", dir);
-    CHECK(!segacd_atomic_file_store(path, "x", 1));
+    CHECK(!genesis_atomic_file_store(path, "x", 1));
 }
 int main(int argc, char **argv)
 {

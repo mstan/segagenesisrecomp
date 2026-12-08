@@ -5,8 +5,8 @@
  * shipping build). It satisfies every public cmd_server_* symbol referenced by
  * the always-compiled runner (main.c, glue.c) so the native target links while
  * carrying NO TCP command server, NO history ring, and NO dev tracing. The
- * release binary opens no port during normal launches. An explicit offline
- * owner-review launch enables only its small interactive-control bridge.
+ * release binary opens no port during normal launches. The optimized review profile alone includes the small offline
+ * owner-review control bridge.
  *
  * This is purely additive to the RELEASING.md prod config (which already builds
  * with GEN_DEV_TRACE=OFF / SONIC_REVERSE_DEBUG=OFF): it also strips the cmd
@@ -19,7 +19,19 @@
 /* The runner publishes session state even when the debug server is stripped. */
 int (*g_cmd_server_online)(void);
 #include <stdint.h>
+#if defined(GENESIS_REVIEW_INTERFACE) && GENESIS_REVIEW_INTERFACE
 #include "owner_review_server.inc"
+#else
+void cmd_server_owner_review_init(const char *value) { (void)value; }
+bool cmd_server_is_paused(void) { return false; }
+bool cmd_server_owner_review_can_advance(void) { return true; }
+void cmd_server_owner_review_frame_done(uint32_t frames) { (void)frames; }
+void cmd_server_init(int port) { (void)port; }
+CmdResult cmd_server_poll(void) { return (CmdResult){0}; }
+void cmd_server_shutdown(void) {}
+void cmd_send_response(const char *json) { (void)json; }
+void cmd_send_err(int id, const char *message) { (void)id; (void)message; }
+#endif
 
 /* Per-game TCP command handlers (sonic_extras.c) emit replies via these two
  * helpers; in a server-less prod build they discard. */

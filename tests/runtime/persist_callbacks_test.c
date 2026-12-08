@@ -48,8 +48,9 @@ int main(void)
     CHECK(genesis_persist_submit_force(p, live) == 1);
     memset(live, 'Z', sizeof live);
 #if GENESIS_ENGINE_WORKERS
-    CHECK(p->worker != NULL); wait_started(&persist_gate);
-    CHECK(genesis_persist_poll(p) && p->inflight && completed_count == 1);
+    wait_started(&persist_gate);CHECK(SDL_AtomicGet(&writer_off_main));
+    CHECK(genesis_persist_poll(p) && completed_count == 1);
+    CHECK(SDL_AtomicGet(&pending_byte)=='B');
     CHECK(genesis_persist_submit_force(p, newer) == 0);
     SDL_Thread *release = release_thread(&persist_gate);
 #endif
@@ -57,7 +58,10 @@ int main(void)
 #if GENESIS_ENGINE_WORKERS
     SDL_WaitThread(release, NULL);
 #endif
-    CHECK(completed_count == 2 && durable[0] == 'B' && p->committed[0] == 'B');
+    CHECK(completed_count == 2 && durable[0] == 'B');
+    unsigned committed_writes=writes;
+    CHECK(genesis_persist_submit(p,expected_payload)==1 && genesis_persist_wait(p));
+    CHECK(writes==committed_writes && completed_count==2);
     CHECK(genesis_persist_wait(p) && completed_count == 2);
 
     memcpy(expected_payload, newer, sizeof newer);
@@ -85,7 +89,7 @@ int main(void)
     int accepted = genesis_persist_submit_force(p, live);
     CHECK(accepted == 1 || accepted == -1);
     CHECK(!genesis_persist_wait(p));
-    CHECK(completed_count == 4 && durable[0] == 'A' && p->committed[0] == 'A');
+    CHECK(completed_count == 4 && durable[0] == 'A');
     CHECK(!genesis_persist_destroy(p)); SDL_AtomicSet(&fail_write, 0);
 
     SDL_DestroySemaphore(persist_gate.started); SDL_DestroySemaphore(persist_gate.allow);

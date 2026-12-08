@@ -54,6 +54,7 @@ typedef enum GenesisStage {
     GSTAGE_PACER,        /* waiting for the frame deadline */
     GSTAGE_REWIND,       /* rewind snapshot capture */
     GSTAGE_NETPLAY,      /* netplay admission / transport (replayed ticks charge their own stages) */
+    GSTAGE_M68K_FLOOR,   /* interpreted capsules, including RAM and IRQ handlers */
     GSTAGE_COUNT
 } GenesisStage;
 

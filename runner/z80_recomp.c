@@ -7,6 +7,7 @@
  * counted interpreter fallback for a PC outside the generated driver image.
  */
 #include "z80_recomp.h"
+#include "z80_interpreter_bridge.h"
 
 #include "game_spec.h"
 #include "video/genesis_machine.h"
@@ -26,47 +27,10 @@ static uint64_t s_native_steps;
 static uint32_t s_fallback_unique_pcs;
 static uint8_t s_fallback_seen[0x10000 / 8];
 
-static uint8_t pack_flags(const z80 *z)
-{
-    return (uint8_t)((z->sf << 7) | (z->zf << 6) | (z->yf << 5) |
-                     (z->hf << 4) | (z->xf << 3) | (z->pf << 2) |
-                     (z->nf << 1) | z->cf);
-}
-
-static void unpack_flags(z80 *z, uint8_t f)
-{
-    z->sf=(f>>7)&1; z->zf=(f>>6)&1; z->yf=(f>>5)&1; z->hf=(f>>4)&1;
-    z->xf=(f>>3)&1; z->pf=(f>>2)&1; z->nf=(f>>1)&1; z->cf=f&1;
-}
-
 void z80_recomp_mirror_to_interpreter(z80 *z)
-{
-    z->cyc=(unsigned long)g_z80.cyc;
-    z->pc=g_z80.pc; z->sp=g_z80.sp; z->ix=g_z80.ix; z->iy=g_z80.iy;
-    z->mem_ptr=g_z80.wz;
-    z->a=g_z80.a; z->b=g_z80.b; z->c=g_z80.c; z->d=g_z80.d;
-    z->e=g_z80.e; z->h=g_z80.h; z->l=g_z80.l;
-    z->a_=g_z80.a_; z->f_=g_z80.f_; z->b_=g_z80.b_; z->c_=g_z80.c_;
-    z->d_=g_z80.d_; z->e_=g_z80.e_; z->h_=g_z80.h_; z->l_=g_z80.l_;
-    z->i=g_z80.i; z->r=g_z80.r; unpack_flags(z,g_z80.f);
-    z->iff1=g_z80.iff1; z->iff2=g_z80.iff2;
-    z->interrupt_mode=g_z80.im; z->halted=g_z80.halted;
-    z->iff_delay=g_z80.ei_block;
-}
-
+{recomp_z80_to_interpreter(z,&g_z80);}
 void z80_recomp_restore_from_interpreter(const z80 *z)
-{
-    g_z80.cyc=z->cyc;
-    g_z80.pc=z->pc; g_z80.sp=z->sp; g_z80.ix=z->ix; g_z80.iy=z->iy;
-    g_z80.wz=z->mem_ptr;
-    g_z80.a=z->a; g_z80.f=pack_flags(z); g_z80.b=z->b; g_z80.c=z->c;
-    g_z80.d=z->d; g_z80.e=z->e; g_z80.h=z->h; g_z80.l=z->l;
-    g_z80.a_=z->a_; g_z80.f_=z->f_; g_z80.b_=z->b_; g_z80.c_=z->c_;
-    g_z80.d_=z->d_; g_z80.e_=z->e_; g_z80.h_=z->h_; g_z80.l_=z->l_;
-    g_z80.i=z->i; g_z80.r=z->r; g_z80.iff1=z->iff1; g_z80.iff2=z->iff2;
-    g_z80.im=z->interrupt_mode; g_z80.halted=z->halted;
-    g_z80.ei_block=z->iff_delay;
-}
+{recomp_z80_from_interpreter(&g_z80,z);}
 
 uint8_t sms_read8(uint16_t addr)
 {
@@ -135,19 +99,7 @@ void sms_dispatch_miss(uint16_t addr)
     }
 
     z80 *fallback = &g_machine.z80;
-    z80_recomp_mirror_to_interpreter(fallback);
-    /* One real interpreted instruction, with interrupt acceptance still owned
-     * by the outer scheduler. Preserve the EI boundary itself, not just its
-     * already-decremented delay counter; this also handles prefixed EI.
-     * Latches stay live throughout the capsule, including newly asserted IRQs. */
-    uint64_t native_before=g_z80.cyc;
-    unsigned long legacy_before=fallback->cyc;
-    int ei_boundary=z80_step_no_interrupts(fallback);
-    unsigned long elapsed=fallback->cyc-legacy_before;
-    z80_recomp_restore_from_interpreter(fallback);
-    /* unsigned long is32 bits on Windows, while native time is64 bits. */
-    g_z80.cyc=native_before+elapsed;
-    g_z80.ei_block=(uint8_t)ei_boundary;
+    recomp_z80_interpret_one(fallback,&g_z80);
     s_fallback_steps++;
 }
 

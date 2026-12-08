@@ -36,6 +36,12 @@ add_executable(M68kStepRecomp src/main_step.c src/rom_parser.c
     ${M68K_RECOMP_CORE_SOURCES} src/game_config.c src/toml.c)
 target_include_directories(M68kStepRecomp PRIVATE src ${M68K_RECOMP_CORE_INCLUDE_DIRS})
 set_target_properties(M68kStepRecomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# Function-level recompilation of one program image loaded at a fixed address
+# (disc and RAM-resident programs), with the cartridge discovery and emitter.
+add_executable(M68kModuleRecomp src/main_module.c src/rom_parser.c
+    ${M68K_RECOMP_CORE_SOURCES} src/game_config.c src/toml.c)
+target_include_directories(M68kModuleRecomp PRIVATE src ${M68K_RECOMP_CORE_INCLUDE_DIRS})
+set_target_properties(M68kModuleRecomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(M68kSpanRecomp src/main_spans.c src/rom_parser.c
     ${M68K_RECOMP_CORE_SOURCES} src/game_config.c src/toml.c)
 target_include_directories(M68kSpanRecomp PRIVATE src ${M68K_RECOMP_CORE_INCLUDE_DIRS})

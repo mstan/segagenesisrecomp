@@ -72,7 +72,7 @@ void genesis_stage_begin(void)
 
 static const char *const k_stage_names[GSTAGE_COUNT] = {
     "host", "sim", "m68k", "z80", "vdp", "title_video", "audio_synth", "replay",
-    "audio_out", "present", "pacer", "rewind", "netplay"
+    "audio_out", "present", "pacer", "rewind", "netplay", "m68k_floor"
 };
 static const char *const k_unit_names[GUNIT_COUNT] = {
     "ticks", "z80_insns", "z80_cycles", "vdp_rows", "vdp_eval_rows", "producer_rows",
@@ -116,7 +116,7 @@ void genesis_stage_report(FILE *out, uint32_t frames)
         for (int i = 0; i < GSTAGE_COUNT; ++i) counted += g_gstage_ticks[b][i];
     /* The sim group of every tick, split in the proportions measured on the
      * marked ticks (each bank separately). Totals are unchanged. */
-    static const int group[] = { GSTAGE_SIM, GSTAGE_M68K, GSTAGE_Z80, GSTAGE_VDP, GSTAGE_TITLE_VIDEO };
+    static const int group[] = { GSTAGE_SIM, GSTAGE_M68K, GSTAGE_Z80, GSTAGE_VDP, GSTAGE_TITLE_VIDEO, GSTAGE_M68K_FLOOR };
     for (int b = 0; b < 2; ++b) {
         uint64_t all = 0, fine = 0;
         for (unsigned g = 0; g < sizeof group / sizeof group[0]; ++g) {

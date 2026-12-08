@@ -13,6 +13,57 @@ import zlib
 from pathlib import Path
 
 
+def create_bios_title(args, image, engine):
+    """Companion data/hooks on the same title template and app provider."""
+    if len(image) != 128 * 1024:
+        raise ValueError('Supply an original 128 KiB Sega CD BIOS')
+    args.directory.mkdir(parents=True, exist_ok=True)
+    game = args.directory / 'game'
+    game.mkdir()
+    template = (engine / 'templates/title/CMakeLists.txt.in').read_text(encoding='utf-8')
+    template = template.replace('${CMAKE_CURRENT_SOURCE_DIR}/segagenesisrecomp',
+        '${CMAKE_CURRENT_SOURCE_DIR}/external/segacdrecomp/external/segagenesisrecomp')
+    (args.directory / 'CMakeLists.txt').write_text(template, encoding='utf-8')
+    cover = 'boxart' + args.cover.suffix.lower()
+    shutil.copyfile(args.cover, args.directory / cover)
+    digest = hashlib.sha256(image).hexdigest()
+    manifest = dict(format=1, project=args.project, version=args.version,
+        ui='external/recomp-ui',
+        machine_providers=['external/segacdrecomp/cmake/SegaCDTitle.cmake'],
+        programs=[dict(target=args.project, name=args.name, prefix=args.prefix,
+            game='game', rom=args.prefix+'.bin', cover=cover,
+            machine='segacd', bios_only=True, sources=['game/'+args.prefix+'_spec.c'],
+            includes=['game'], bios=[dict(sha256=digest, size=len(image))])])
+    (args.directory / 'title.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+    name, version = json.dumps(args.name), json.dumps('v'+args.version)
+    spec = f'''/* Title identities and BIOS binding hooks; no firmware bytes. */
+#include "app_title.h"
+#include "program_inputs.h"
+#include "segacd_bios.h"
+static int accept_bios(const uint8_t *bytes,size_t size)
+{{return size=={len(image)}u&&segacd_program_image_matches(bytes,size,"{digest}");}}
+static int bind_inputs(const uint8_t *bytes,size_t size,SegaCDImage *image)
+{{(void)image;return accept_bios(bytes,size)&&segacd_bios_bind_image(bytes,size);}}
+static const SegaCDNativeProgram *program(void)
+{{
+    static const M68kStepModule *const main_modules[]={{&segacd_bios_module}};
+    static const SegaCDNativeProgram value={{main_modules,NULL,1,0,NULL}};
+    return &value;
+}}
+const SegaCDAppTitle segacd_app_title={{
+    {name},{version},"{args.prefix}.brm","{args.prefix}-settings.ini","{cover}",320,0,
+    program,bind_inputs,accept_bios,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+}};
+'''
+    (game/(args.prefix+'_spec.c')).write_text(spec,encoding='utf-8')
+    (args.directory/'.gitmodules').write_text(
+        '[submodule "external/segacdrecomp"]\n\tpath = external/segacdrecomp\n'
+        '\turl = https://github.com/mstan/segacdrecomp.git\n'
+        '[submodule "external/recomp-ui"]\n\tpath = external/recomp-ui\n'
+        '\turl = https://github.com/RetroPortingToolKit/recomp-ui.git\n',encoding='utf-8')
+    (args.directory/'.gitignore').write_text('/build*/\n/game/*.bin\n',encoding='utf-8')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
@@ -22,19 +73,28 @@ def main():
     parser.add_argument('--rom', required=True, type=Path)
     parser.add_argument('--cover', required=True, type=Path)
     parser.add_argument('--version', default='0.1.0')
+    parser.add_argument('--machine',choices=('genesis','segacd-bios'),default='genesis')
+    parser.add_argument('--existing-empty-repository',action='store_true',
+        help='Allow an existing repository containing only .git and README.md')
     args = parser.parse_args()
     if (not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', args.project)
             or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', args.prefix)):
         parser.error('Project and prefix must each start with a letter and use letters, numbers and underscores')
-    if args.directory.exists():
-        parser.error('Destination must not already exist')
+    if args.directory.exists() and not (args.existing_empty_repository and
+            all(p.name in ('.git','README.md') for p in args.directory.iterdir())):
+        parser.error('Destination must be new or an explicitly selected empty repository')
     image = args.rom.read_bytes()
-    if len(image) < 0x200 or image[0x100:0x104] != b'SEGA':
+    if args.machine=='genesis' and (len(image) < 0x200 or image[0x100:0x104] != b'SEGA'):
         parser.error('Supply the original raw Genesis cartridge image')
     if args.cover.suffix.lower() not in ('.tga', '.png', '.jpg', '.jpeg'):
         parser.error('Cover must be a TGA, PNG or JPEG image')
     engine = Path(__file__).resolve().parents[1]
-    args.directory.mkdir(parents=True)
+    if args.machine=='segacd-bios':
+        try:create_bios_title(args,image,engine)
+        except ValueError as error:parser.error(str(error))
+        print('Created BIOS title data/hooks from the common title template; pin its engine and UI.')
+        return
+    args.directory.mkdir(parents=True,exist_ok=args.existing_empty_repository)
     game = args.directory / 'game'
     game.mkdir()
     template = (engine / 'templates/title/CMakeLists.txt.in').read_text(encoding='utf-8')
