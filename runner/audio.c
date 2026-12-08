@@ -44,6 +44,11 @@ static Uint64     s_perf_freq = 0;
 static uint32_t   s_callback_peak_us = 0; /* device lock protects callback data */
 static AudioHostTiming s_host_timing;   /* written/read on the main thread */
 static int s_buffer_trace;
+/* GENESIS_AUDIO_POSTDUMP=<path>: raw stereo-S16 dump of exactly what the
+ * bridge hands the device (post-resample, post-conceal). Unbuffered so a
+ * killed process still leaves a usable tail. Device rate is in the name only
+ * because the callback knows got.freq; tag analytically. */
+static FILE *s_post_dump = NULL;
 static uint64_t s_trace_callbacks,s_trace_callback_peak_us;
 static uint64_t s_trace_wait_peak_us,s_trace_conceals,s_trace_repeated;
 static uint64_t s_trace_underruns,s_trace_overflows;
@@ -60,6 +65,7 @@ static void genesis_audio_callback(void *user, Uint8 *stream, int len)
     int frames = len / (int)(2 * sizeof(int16_t)); /* stereo S16 */
     Uint64 begin = SDL_GetPerformanceCounter();
     rab_pull(&s_bridge, (int16_t *)stream, frames);
+    if (s_post_dump) fwrite(stream, 1, (size_t)len, s_post_dump);
     uint32_t elapsed = (uint32_t)((SDL_GetPerformanceCounter() - begin)
                                 * 1000000ull / s_perf_freq);
     if (elapsed > s_callback_peak_us) s_callback_peak_us = elapsed;
@@ -147,6 +153,12 @@ int audio_init(int psg_sample_rate)
     s_mix_rate = (double)psg_sample_rate;
     const char *buffer_trace = getenv("GENESIS_AUDIO_BUFFER_TRACE");
     s_buffer_trace = buffer_trace && *buffer_trace && strcmp(buffer_trace, "0");
+    const char *post_dump = getenv("GENESIS_AUDIO_POSTDUMP");
+    if (post_dump && *post_dump && strcmp(post_dump, "0")) {
+        s_post_dump = fopen(post_dump, "wb");
+        if (s_post_dump) setvbuf(s_post_dump, NULL, _IONBF, 0);
+        else fprintf(stderr, "audio: cannot open POSTDUMP %s\n", post_dump);
+    }
     s_prepare_ticks = s_publish_ticks = s_publish_max_ticks = 0;
     s_exclusion_ticks = 0;
     s_prepared_blocks = s_legacy_blocks = 0;
@@ -232,6 +244,7 @@ void audio_close(void)
         rab_free(&s_bridge);
         s_playback_enabled = 0;
     }
+    if (s_post_dump) { fclose(s_post_dump); s_post_dump = NULL; }
     if (s_buffer_trace && s_perf_freq) {
         uint64_t blocks = s_prepared_blocks + s_legacy_blocks;
         fprintf(stderr, "[audio buffer ownership] prepared=%llu fallback=%llu "
@@ -422,6 +435,14 @@ void audio_flush(uint32_t wall_frame, int realtime,
             }
         }
         s_prev_underruns = bst.underrun_events;
+        if (s_buffer_trace && (s_stats.total_flushes % 600) == 0)
+            fprintf(stderr, "[audio bridge] flush=%u fill_ms=%u corr=%.4f "
+                    "conceals=%llu repeated=%llu underruns=%llu overflows=%llu\n",
+                    s_stats.total_flushes, fill_ms, bst.last_correction,
+                    (unsigned long long)bst.stretch_events,
+                    (unsigned long long)bst.stretch_frames,
+                    (unsigned long long)bst.underrun_events,
+                    (unsigned long long)bst.overflow_drops);
     } else if (!realtime) {
         s_stats.turbo_dropped_flushes++;
     }
