@@ -110,6 +110,16 @@ extern uint64_t g_m68ki_insn_count;  /* instructions retired by the last run    
 extern uint64_t g_m68ki_retired_accounted_insns;
 extern uint64_t g_m68ki_retired_capsule_returns;
 
+/* Local change: RTE inside m68k_interp_run_framed. When the caller sets
+ * g_m68ki_rte_exit (the run is part of an exception handler), an RTE whose
+ * frame is at or above the run's entry stack level ends the run: SR and PC are
+ * popped as usual, g_m68ki_exit_rte is set and *out_exit_pc is the popped PC.
+ * ESWAT's V-int handler jumps through a table (JMP (A2)) into handler code
+ * the recompiler did not reach, which ends in MOVEM + RTE; the run went on at
+ * the interrupted PC and ran off into data. */
+extern int g_m68ki_rte_exit;
+extern int g_m68ki_exit_rte;
+
 /* Coverage discovery: the distinct JSR/BSR/JMP targets traversed during the
  * last m68k_interp_run() — i.e. the missed function's call/jump subtree. The
  * coverage-manifest layer records these as new leads: because the interpreter

@@ -720,7 +720,10 @@ static void sprite_render_slice(GVDP *v, int line, int total, int offset, bool e
 
     for (int n = 0; n < max_sprites; n++) {
         uint16_t e = (uint16_t)(sat + link * 8);
-        int y      = (vram_read_word(v, e) & 0x3FF) - (im2 ? 256 : 128);
+        /* Local change: sprite Y is 9 bits outside interlace mode 2 (10 bits
+         * in it). Fire Shark and Hellfire leave bit 9 set; with a 10-bit read
+         * their sprites landed below the screen. */
+        int y      = (vram_read_word(v, e) & (im2 ? 0x3FF : 0x1FF)) - (im2 ? 256 : 128);
         uint8_t sz = v->vram[(uint16_t)(e + 2)];
         unsigned pattern_bytes;
         const uint8_t *patterns=gvdp_sprite_patterns(sz,&pattern_bytes);

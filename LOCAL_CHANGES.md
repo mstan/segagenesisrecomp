@@ -83,11 +83,61 @@ this branch takes upstream's version.
     the interpreter, with calls to recompiled functions made natively and
     no run limit (`m68k_interp_run_resume`): Elemental Master's main loop at
     `$000C18`, reached after START on the title
+- fixes for the user's ports (6 Dec 2026, `runner/glue.c` and
+  `runner/m68k_interp.c`):
+  - the HV counter during atomic interrupt service advances with the
+    handler's cycles (`service_hv_read`): Gaiares' V-int handler waits for a
+    line change and froze the game
+  - the interpreter fallback accepts a run that pops saved registers and
+    returns through the routine's own slot above its entry level, when the
+    entry word is not a return address and the exit is one
+    (`returned_above`): the decompressor jump table at `$01238C` in Golden
+    Axe III (and `$004514` in M.U.S.H.A.)
+  - interrupt delivery restores the RTE flag pointer it found instead of
+    the main program's: a V-int inside a TRAP handler made the TRAP's RTE
+    look like a main-program RTE, and QuackShot aborted at boot ("handler
+    returned without RTE")
+  - 68000 user mode: the stacks swap whenever S changes (interpreter
+    `interp_set_sr`, interrupt entry `irq_enter_supervisor`, TRAP), and a
+    main-program RTE into user mode runs the task in the interpreter
+    (`run_user_task`) until its supervisor-mode return: Sol-Deace runs its
+    game task in user mode and yields with TRAP #0
+  - pushed continuations may be return addresses of a faked call: Sword of
+    Vermilion's sound driver pushes `$092A74` and branches into the body of
+    `$092A84`; the leaked push broke its channel loop counter and the sound
+    driver ran away
+  - one nested interpreter run from interrupt context, with the outer run's
+    state saved around it: Panorama Cotton's main program waits in the
+    interpreter for its V-int handler (`$001EF2`, through a RAM vector),
+    which was skipped every frame (black screen)
+  - RTE inside interpreter runs that are part of an exception handler ends
+    the run like a generated RTE (`g_m68ki_rte_exit`): ESWAT's V-int handler
+    jumps through a table into handler code the recompiler did not reach;
+    the run went on past the RTE into data (stuck on the START/OPTIONS
+    screen, garbled intro)
+  - register keep on interrupt exit: when a handler's own RTE returns to its
+    entry frame, D0-D7/A0-A6 keep the handler's values (RTE restores only
+    SR and PC). Gunstar Heroes' and Panorama Cotton's H-int handlers step A6
+    through a per-line scroll table that their V-int handler sets; with the
+    full restore every line read the same entry (Gunstar's title logo in a
+    black box, Cotton's story picture replaced by leftover VRAM). An
+    interpreted handler that stops at its own RTE back at its entry stack
+    level counts as such a return, and so does the RTE of a handler run from
+    RAM (`recomp_dispatch_ram_stub`): Gunstar's H-int handler is copied to
+    `$FFEE00`, and without that the keep never applied to it
+  - H-int delivery checks the VDP's H-int enable (reg 0 bit 4) when it
+    delivers, not only when the line counter expired; a request made while
+    it is off stays pending until it is on again
+  - TAS writes bit 7 back only to a data register, as on the Genesis bus,
+    in both the code generator and the interpreter: Gargoyles returns its
+    damage result with TAS on two RAM flags, and the write-back killed the
+    player on the first hit (black level, no control)
+  - sprite Y is 9 bits outside interlace mode 2 (`runner/video/
+    genesis_vdp.c`): Fire Shark and Hellfire leave bit 9 set and their
+    sprites were drawn below the screen
 
 **Not carried over yet**: nested interrupts on the game fiber, the
-snapshot's interrupted-PC tracking for handler redirects (Ristar) and
-register keep on interrupt exit, RTE inside fallback
-runs, user mode, the HV counter during interrupt service, and the
+snapshot's interrupted-PC tracking for handler redirects (Ristar), and the
 `force_interp` spec flag (upstream has an interpreter-only build profile
 instead; the Darius II and DJ Boy ports use the flag). They are listed in
 the sections below, which describe the snapshot, and in
