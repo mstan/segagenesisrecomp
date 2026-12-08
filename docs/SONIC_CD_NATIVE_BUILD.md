@@ -12,8 +12,12 @@ content hashes. The portable launcher uses that identity for conversion caches.
 
 ## Generate from the owned inputs
 
-Use this checkout and its pinned M68K/Z80 core submodules. Build the diagnostic
-tools from `tests/segacd`, targeting `segacd_module_recompiler` and
+The machine and generation tools now live in
+[`segacdrecomp`](https://github.com/mstan/segacdrecomp); title data lives in
+[`SonicCDRecomp`](https://github.com/mstan/SonicCDRecomp). The commands below
+are historical usage from a recursive **segacdrecomp** checkout; resolve title
+recipes and game sources in SonicCDRecomp. Use the machine's pinned M68K/Z80
+core submodules. Build its diagnostic tools, targeting `segacd_module_recompiler` and
 `segacd_bios_floor_probe`. The floor probe is an explicit discovery tool;
 the shipping `SonicCD` runner has strict native Main/Sub/Z80 execution.
 
@@ -37,7 +41,7 @@ foreach ($name in @('TEMP','TMP','TMPDIR','APPDATA','LOCALAPPDATA',
   New-Item -ItemType Directory -Path $location -Force | Out-Null
   [Environment]::SetEnvironmentVariable($name, $location, 'Process')
 }
-& $cdCmake -S tests/segacd -B "$cdWork/tools"
+& $cdCmake -S . -B "$cdWork/tools" -DGENESIS_BUILD_PROFILE=quick
 & $cdCmake --build "$cdWork/tools" --config Release `
   --target segacd_module_recompiler segacd_bios_floor_probe --parallel 2
 & $cdCmake -S G:/Tools/smsggrecomp/recompiler -B "$cdWork/z80-frontend"

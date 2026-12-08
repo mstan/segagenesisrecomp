@@ -105,7 +105,38 @@ def operations(text: str, prefix: str, effects: dict | None = None):
         yield symbol, None if UNSAFE.search(body) else digest(body.encode("utf-8"))
 
 
-def entries(text: str, prefix: str, aliases: dict):
+def entries(text: str, prefix: str, aliases: dict, code_map: str | None = None):
+    if '_bind_image(' in text:
+        metadata = re.search(r'M68kStepModule ' + re.escape(prefix) +
+            r'_module=\{"' + re.escape(prefix) + r'",0x([0-9A-Fa-f]+)u,(\d+)u,0x[0-9A-Fa-f]+u,NULL,(\d+)\};', text)
+        if metadata is None or code_map is None:
+            raise CatalogError('bound module requires its build-tree instruction map')
+        base, size, expected_count = (int(metadata[1], 16), int(metadata[2]), int(metadata[3]))
+        guards = {}
+        for line in code_map.splitlines():
+            if not line or line.startswith('#'):
+                continue
+            kind, offset, raw = line.split()
+            data = bytes.fromhex(raw)
+            pc = base + int(offset, 16)
+            if kind != 'rom' or pc in guards or len(data) % 2 or not data:
+                raise CatalogError('invalid instruction map')
+            guards[pc] = tuple(int.from_bytes(data[i:i+2], 'big') for i in range(0, len(data), 2))
+        result, previous = [], -1
+        for match in ENTRY.finditer(text):
+            pc, count, cycles, symbol = int(match[1],16), int(match[3]), int(match[4]), match[5]
+            words = guards.get(pc, ())
+            if match[2] != '0' or pc <= previous or pc & 1 or not 1 <= count <= 11 or len(words) != count:
+                raise CatalogError('invalid bound descriptor')
+            if pc < base or pc + count*2 > base + size or not 1 <= cycles <= 65535:
+                raise CatalogError('bound descriptor outside image/cycle range')
+            if symbol not in aliases and symbol not in BUILTINS:
+                raise CatalogError('bound descriptor operation is not qualified')
+            result.append((pc, words, cycles, aliases.get(symbol, symbol)))
+            previous = pc
+        if len(result) != expected_count or {row[0] for row in result} != set(guards):
+            raise CatalogError('bound instruction-map/descriptor sets differ')
+        return result
     clean = COMMENTS.sub("", text).strip()
     start = '#include "' + prefix + '.h"'
     if not clean.startswith(start):
@@ -184,7 +215,10 @@ def compact(catalog_list: Path, output: Path, *, parts: int = 32, chunk_entries:
                     target = canonical.setdefault(body_hash, symbol) if body_hash else symbol
                     aliases[symbol] = target
                     audit.write((json.dumps([symbol, target, body_hash], separators=(",", ":")) + "\n").encode())
-            module = entries(read_source(directory / f"{prefix}_module.c", sources), prefix, aliases)
+            module_text = read_source(directory / f"{prefix}_module.c", sources)
+            code_map = (read_source(directory / f"{prefix}_code.map", sources)
+                        if '_bind_image(' in module_text else None)
+            module = entries(module_text, prefix, aliases, code_map)
             state = groups[group]
             state["input_entries"] += len(module)
             for record in module:
@@ -213,16 +247,29 @@ def compact(catalog_list: Path, output: Path, *, parts: int = 32, chunk_entries:
                     stream.write('/* Generated guarded metadata; operation bodies remain in their qualified objects. */\n#include "m68k_step.h"\n')
                     for target in sorted({r[3] for r in records} - BUILTINS):
                         stream.write(f"extern void {target}(M68kStepContext *);\n")
-                    stream.write("static const M68kStepEntry entries[]={\n")
+                    stream.write("static M68kStepEntry entries[]={\n")
                     for pc, words, cycles, target in records:
-                        values = ",".join(f"0x{w:04X}" for w in words)
-                        stream.write(f" {{0x{pc:06X}u,{{{values}}},{len(words)},{cycles},{target}}},\n")
-                    stream.write('};\nconst M68kStepModule ' + name + '_module={"' + name + '",0u,0x1000000u,0u,entries,sizeof entries/sizeof *entries};\n')
+                        stream.write(f" {{0x{pc:06X}u,{{0}},{len(words)},{cycles},{target}}},\n")
+                    stream.write('};\nM68kStepModule ' + name + '_module={"' + name + '",0u,0x1000000u,0u,NULL,sizeof entries/sizeof *entries};\n')
+                    stream.write(f'static unsigned char bound[{len(records)}];static size_t bound_count;\n')
+                    stream.write(f'int {name}_bind_entry(size_t index,const uint8_t *bytes,size_t size){{\n'
+                        ' if(index>=sizeof entries/sizeof *entries||!bytes||size!=(size_t)entries[index].word_count*2)return 0;\n'
+                        ' for(unsigned w=0;w<entries[index].word_count;++w)entries[index].words[w]=(uint16_t)(((unsigned)bytes[w*2]<<8)|bytes[w*2+1]);\n'
+                        ' if(!bound[index]){bound[index]=1;++bound_count;}\n'
+                        f' if(bound_count==sizeof entries/sizeof *entries){name}_module.entries=entries;return 1;\n}}\n')
                     stream.write('const uint8_t ' + name + '_register_effects[]={\n' +
                                  ','.join(str(effects.get(r[3], 0)) for r in records) + '\n};\n')
                 generated.append(path)
+                # Private build evidence only, never a compiled word table or
+                # package resource. Callers bind from verified original inputs.
+                code_path = output / f'{name}_code.map'
+                code_path.write_text('# Compact instruction identities; build data only\n' +
+                    ''.join(f'rom {pc:06X} ' + ''.join(f'{word:04X}' for word in words) + '\n'
+                            for pc, words, _, _ in records), encoding='ascii')
+                generated.append(code_path)
                 modules.append(name + "_module")
-                declarations.append("extern const M68kStepModule " + name + "_module;")
+                declarations.append("extern M68kStepModule " + name + "_module;")
+                declarations.append(f'int {name}_bind_entry(size_t,const uint8_t *,size_t);')
                 declarations.append("extern const uint8_t " + name + "_register_effects[];")
                 effect_modules.append("{&" + name + "_module," + name + "_register_effects}")
         macros.append("#define GENESIS_CATALOG_" + group + "_MODULES " + ",".join("&" + n for n in modules))

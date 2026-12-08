@@ -56,8 +56,13 @@ python segagenesisrecomp/tools/build_title.py --title . --rom "/path/to/original
 
 ## Profiles and dependencies
 
-`--profile quick` is the default for development and review. It uses `-O1`,
-without IPO/PGO, and includes diagnostic rings. `--profile release` uses full
+`--profile quick` is the default for development. It uses `-O1`,
+without IPO/PGO, and includes diagnostic rings. `--profile review` uses normal
+Release optimization with diagnostic rings off. It exposes the narrow
+`GENESIS_REVIEW_INTERFACE` capability for companion engines' existing loopback
+review controls. Its profile and compiled capability stamp are rejected by
+player packaging, including after a cache-only reconfiguration to release.
+`--profile release` uses full
 optimization and the supported native IPO policy, with diagnostic rings and
 reverse-debug instrumentation removed. `CMAKE_BUILD_TYPE=Release` alone does
 not select the engine's release profile.
@@ -204,10 +209,7 @@ Companion providers emit a build-tree `machine-instructions` JSON manifest as
 `generated_CODE_MAP`: original input paths, sizes, SHA-256 identities and roles
 (cartridge/BIOS), plus emitted per-processor instruction maps. Map lines bind
 an original input name and byte offset to the exact instruction guard bytes;
-they are derived from generated catalogs, never whole image ranges. The shared
-packager scans every original input and keeps case/range evidence privately.
-Static instruction maps do not establish execution: decoded guard bytes may
-include dead mistranslations. Assets receive no instruction exemption.
+they are derived from generated catalogs, never whole image ranges.
 
 Generated step modules no longer embed expected instruction words. Call each
 `PREFIX_bind_image(bytes, size)` once with its verified original input slice,
@@ -217,16 +219,14 @@ from a patched image. Until binding, a null entry pointer makes nonempty modules
 Instruction lengths stay in the existing entry metadata, without parallel
 flat arrays. Existing per-step exact-word comparisons remain unchanged.
 
-The release checker independently re-decodes map records with build-host tools,
-scans native/16-bit-swapped/32-bit-swapped byte order, and permits instruction
-matches only in native executable sections. Readable data arrays fail even if
-a map labels them as code. Reports count usable/excluded windows for small
-firmware, and refuse to qualify an input shorter than the scan window.
+Packaging does not scan package contents for original bytes. It refuses only
+a staged member that is an original input (whole-file SHA-256) or has a
+cartridge/disc image file type, and any build-machine path.
 The Windows packager strips staged PE images and records both packaged and
 unstripped build hashes; build outputs are not changed by packaging.
-
-Independently distributed launcher assets do not receive the instruction-code
-exemption. One coincident OpenMoji glyph is attributed only after both the full
-upstream font and its complete glyph object match their recorded hashes. The
-report identifies the immutable upstream source and CC BY-SA 4.0 license;
-matches outside that glyph, in a changed font, or in another file still fail.
+It never strips a PE that carries data past its sections and COFF symbol
+table (a frozen converter's archive, an installer payload, a signature):
+strip would drop it. Every bundled helper program must then match its
+build output byte for byte, a frozen converter's embedded archive must be
+whole, and a converter whose `python_tools` entry lists `self_check`
+arguments (for example `["--help"]`) must answer them with exit status 0.

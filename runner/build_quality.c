@@ -53,6 +53,11 @@
 #else
 #define GENESIS_QUALITY_NDEBUG "0"
 #endif
+#if defined(GENESIS_REVIEW_INTERFACE) && GENESIS_REVIEW_INTERFACE
+#define GENESIS_QUALITY_REVIEW "|review=1"
+#else
+#define GENESIS_QUALITY_REVIEW ""
+#endif
 
 static const char s_build_quality[] =
     "GENESIS_BUILD_QUALITY_V1|profile=" GENESIS_BUILD_PROFILE
@@ -64,7 +69,7 @@ static const char s_build_quality[] =
     "|qa_stop=" GENESIS_QUALITY_QA_STOP
     "|lle=" GENESIS_QUALITY_LLE
     "|optimized=" GENESIS_QUALITY_OPTIMIZED
-    "|ndebug=" GENESIS_QUALITY_NDEBUG "|END";
+    "|ndebug=" GENESIS_QUALITY_NDEBUG GENESIS_QUALITY_REVIEW "|END";
 
 #ifndef GENESIS_BUILD_UI_GIT
 #define GENESIS_BUILD_UI_GIT "unknown"

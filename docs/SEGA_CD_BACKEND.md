@@ -299,12 +299,14 @@ communication/timers/interrupts: pp28-30 and 60; font expansion: p34.
 The source scans are external references, not distribution inputs. Individual
 pages use `MegaCD/Hardware/Cdh-NN.gif` relative to the index directory.
 
-`tests/segacd` configures independently of the games and proprietary inputs:
+The machine checks now live in
+[`segacdrecomp`](https://github.com/mstan/segacdrecomp), independently of
+games and proprietary inputs. From a recursive checkout of that repository:
 
 ```text
-cmake -S tests/segacd -B build/segacd-tests
-cmake --build build/segacd-tests --config Release
-ctest --test-dir build/segacd-tests -C Release --output-on-failure
+cmake -S . -B build/segacd-tests -DGENESIS_BUILD_PROFILE=quick -DBUILD_TESTING=ON
+cmake --build build/segacd-tests --parallel 2
+ctest --test-dir build/segacd-tests --output-on-failure
 ```
 
 Tests use synthetic data and the manual's independent cell-map examples.

@@ -38,6 +38,13 @@ harnesses, and recomp-vs-interpreter co-simulation.
    Dear ImGui MIT, stb_image/stb_truetype public-domain, tinyfiledialogs zlib,
    Lato OFL-1.1 — full texts ship with the vendored components). The `assets/`
    folder (fonts/ + img/) ships next to the exe so the launcher can load.
+   Windows packages also carry `licenses/windows/`: for every bundled DLL and
+   the statically linked MinGW-w64 runtime, the owning MSYS2 package's own
+   licence files plus `packages.tsv` (package, version, source package). The
+   packager reads them from the build toolchain's package database and refuses
+   a DLL that is not an unmodified file of an installed MSYS2 package (other
+   than engine-owned build products with their own notices, such as libgme).
+   Package Windows releases with the MSYS2 MinGW toolchain.
 4. **No ROM, no dumps, no junk.** The zip contains **no** `*.bin/*.gen/*.smd`
    (ROM), `ramdump*`, `*_save_*.bin` / `savestate*` / `*.srm` (saves),
    `*.log`, or `*.map`. Users bring their own ROM.
@@ -47,7 +54,12 @@ harnesses, and recomp-vs-interpreter co-simulation.
    optimized/HLE marker with developer tracing, reverse debug and cosim off.
    [Replayable player feedback](docs/PLAYER_FEEDBACK.md) is a production
    feature and stays enabled by default. Never package recordings or their
-   sidecars; the packager rejects `*.replay*` and `*.sav`.
+   sidecars; the packager rejects `*.replay*` and `*.sav`. The guide and
+   `tools/replay_diagnostic.py` handle only the Genesis runner's report format,
+   so they ship only when a selected program is a Genesis machine program
+   (title.json `machine` absent or `genesis`). Companion-machine titles such as
+   32X document their own report format in their README; the packager refuses
+   the engine's Genesis-only copies for them.
 6. **README** states: bring-your-own-ROM, the project license, and where the
    source lives.
 
@@ -76,13 +88,36 @@ existing build. `SOURCE.json` records that packaging tool commit separately
 from the exact title/engine/UI commits compiled into the program. The original
 build source checkouts and their pins must remain clean and unchanged.
 
+## Check a release tree before handing it in
+
+Run the packager's check-only mode before every hand-in of a release tree,
+including on the unmerged pull-request heads that produced it:
+
+```
+python segagenesisrecomp/tools/package_title.py --title title.json \
+    --build-dir /path/to/build --platform windows --check-only \
+    --report /path/to/check/package-check.json
+```
+
+It runs every check a packaging run performs and reports all failures in one
+list (JSON plus a `.txt` summary beside it) instead of stopping at the first.
+Commits that are not yet on their default branch are listed separately as
+refused until merged; everything else is still checked. It writes no package
+and deletes its scratch stage. Exit status: 0 when a packaging run would
+succeed apart from those unmerged commits, 2 when anything else fails, 1 when
+the check itself cannot finish. A packaging run stays exactly as strict.
+`--scratch DIR` puts the check scratch on a faster disk.
+
+Packaging refuses a staged file that is an original disc, cartridge or BIOS
+image (same SHA-256 as a build input, or an image file type) or that contains
+a machine path. Original-content byte scanning is not a release requirement
+(owner, 2026-12-07).
+
 ## Quick pre-publish audit
 
 - Review the packager's source identities, binary-quality check, runtime
-  dependency closure, embedded-data report and final archive checksum.
+  dependency closure, staged-file audit and final archive checksum.
 - Cartridge tables and other game assets are read from the player's image.
-  Genuine decoded instruction bytes and complete, independently sourced
-  numeric library constants have separate attribution in the report.
 - Confirm the archive includes the declared title resources, launcher assets,
   README/docs, notices and `SOURCE.json`; it contains no images, saves,
   recordings or private build paths.

@@ -11,8 +11,18 @@ while(NOT EXISTS "${_build}/CMakeCache.txt")
     set(_build "${_parent}")
 endwhile()
 file(STRINGS "${_build}/CMakeCache.txt" _cache)
+if(NOT DEFINED GENESIS_PACKAGE_PURPOSE)
+    set(GENESIS_PACKAGE_PURPOSE release)
+endif()
+if(NOT GENESIS_PACKAGE_PURPOSE MATCHES "^(release|review)$")
+    message(FATAL_ERROR "Unknown Genesis package purpose")
+endif()
+set(_profile "release")
+if(GENESIS_PACKAGE_PURPOSE STREQUAL review)
+    set(_profile "(release|review)")
+endif()
 foreach(_setting
-    "GENESIS_BUILD_PROFILE:[^=]*=release"
+    "GENESIS_BUILD_PROFILE:[^=]*=${_profile}"
     "GENESIS_DEBUG_RINGS:[^=]*=OFF"
     "GENESIS_EXECUTION_PROFILE:[^=]*=hle")
     set(_matching "${_cache}")

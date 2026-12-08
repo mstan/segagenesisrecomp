@@ -8,8 +8,8 @@ import unittest
 from unittest import mock
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('segacd_disc_image', ROOT / 'tools/segacd/disc_image.py')
+ROOT = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('segacd_disc_image', ROOT / 'disc_image.py')
 disc = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = disc
 spec.loader.exec_module(disc)
@@ -181,6 +181,33 @@ class DiscImageTests(unittest.TestCase):
                 disc.convert(self.cue, self.output)
         self.assertEqual(self.output.read_bytes(), b'competing writer')
         self.assertFalse(list(self.root.glob('*.tmp')))
+
+
+class DiscCacheRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='segacd-cache-recovery-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.cue = self.root / 'original.cue'
+        self.track = self.root / 'original.bin'
+        self.track.write_bytes(bytes(range(256)) * (RAW // 256) + bytes(RAW % 256))
+        self.cue.write_text('FILE "original.bin" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n')
+        self.cache = self.root / 'cache'
+        self.original = self.track.read_bytes(), self.cue.read_bytes()
+
+    def test_orphaned_conversion_is_rebuilt(self):
+        image = disc.prepare_cached(self.cue, self.cache)
+        expected = image.read_bytes()
+        image.with_suffix('.json').unlink()
+        self.assertEqual(disc.prepare_cached(self.cue, self.cache).read_bytes(), expected)
+        self.assertEqual((self.track.read_bytes(), self.cue.read_bytes()), self.original)
+
+    def test_hash_mismatch_is_rebuilt(self):
+        image = disc.prepare_cached(self.cue, self.cache)
+        expected = image.read_bytes()
+        image.write_bytes(expected[:-1] + bytes([expected[-1] ^ 1]))
+        self.assertEqual(disc.prepare_cached(self.cue, self.cache).read_bytes(), expected)
+        self.assertEqual((self.track.read_bytes(), self.cue.read_bytes()), self.original)
 
 
 if __name__ == '__main__':
