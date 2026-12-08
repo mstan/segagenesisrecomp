@@ -856,3 +856,46 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   be exercised here because the pad opens on the first try in this harness.
 - `.local\` is git-ignored, so the regenerated Columns III executable is not
   published; the engine fix is the deliverable.
+
+## Fixed: garbled Strider music and SFX - the Z80 ran at ~47% of real speed (8 Dec 2026)
+
+- Symptom in `.local\ports\zz-Strider-USA-Europe`: garbled music and sound
+  effects once the game is started (the title screen is silent by design; the
+  game only makes sound after START, so title-only captures show nothing).
+- Cause: `runner/video/genesis_machine.c` budgeted the Z80
+  `Z80_PER_LINE = 228` cycles per scanline (master/15). On hardware the Z80 is
+  clocked from the same master/7 as the 68000 (7.67 MHz), i.e. the same
+  per-line budget as `M68K_PER_LINE = 488`. At 228 the Z80 ran at ~47% of
+  real speed (measured 56,226 Z80 cycles/frame vs 127,856 on hardware), so
+  Strider's real-time Z80 sound driver (mailbox-command driver waiting on
+  bit 7 of Z80 $1FFF, YM2612/PSG writes through the banked window) fell
+  behind: its chip-write stream stretched and sparsified inside every frame,
+  which is exactly the garbled-audio signature. Same defect hits other
+  real-time Z80-driver games (Streets of Rage 2, Shadow Dancer).
+- Fix: `Z80_PER_LINE` 228 -> 488 (= 3420/7, matching M68K_PER_LINE; the
+  4-cycle/line remainder is immaterial). One hunk in
+  `runner/video/genesis_machine.c`; everything else reverted.
+- Evidence: A/B of the same scripted gameplay segment (START at ~frame 600,
+  2900 frames, stage A-2 reached). Old rate: 56,226 Z80 cycles/frame and a
+  different (stretched) capture. New rate: 123,184 cycles/frame (96% of the
+  hardware budget; the remainder is legitimate busreq stalls while the 68K
+  owns the bus), the Z80 mailbox handshake fires ($68K writes $86 to $1FFF,
+  bit 7 seen by the driver) and the driver streams ~81k YM writes per segment.
+  Rebuilds at the new rate are byte-identical (MD5
+  6DF110736FC982503BEF937307470CFE for the gameplay WAV), so the audio path
+  is deterministic.
+- Dead end worth remembering: title-screen runs show the Z80 spinning at
+  $004E and zero mailbox writes - that is correct game behaviour (no sound
+  commands are issued before START), not a handshake bug. Diagnose driver
+  games with an input script that reaches gameplay, not headless title runs.
+- Side fix needed to build: the `[DMA-STALL]` debug print in
+  `runner/video/genesis_vdp.c` (GEN_DEV_TRACE builds only) referenced
+  `blanked` after it went out of scope at the end of the DMA-walk loop, so
+  any trace-enabled build failed to compile. The print drops that field;
+  runtime behaviour is unchanged.
+- Checked: port rebuilds clean with ninja; engine diff is the `Z80_PER_LINE`
+  hunk plus the one-line vdp print fix; all investigation scaffolding (bus
+  counters, Z80 PC histogram, write-log ring, exit dumps, 68K-read trace
+  events) removed. Post-clean smoke run (1200 frames, scripted START via
+  `refine.input`): ~116.6k Z80 cycles/frame (old rate ~56k) and a 17.9 MB
+  WAV captured, so the audio path is intact after the cleanup.
