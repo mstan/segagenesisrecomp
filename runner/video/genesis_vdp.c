@@ -283,10 +283,10 @@ static void dma_run_68k_to_vdp(GVDP *v)
         if (charge > 60000u) {
             extern unsigned long g_snd_frame;
             fprintf(stderr, "[DMA-STALL] wf=%lu len=%u words src=%06X dst=%04X "
-                            "code=%X blanked=%d charge=%u (pending=%u)\n",
+                            "code=%X charge=%u (pending=%u)\n",
                     g_snd_frame, (unsigned)len, (unsigned)dma_source_68k(v),
                     (unsigned)v->address, (unsigned)(v->code & 0x0F),
-                    blanked, (unsigned)charge, (unsigned)s_pending_68k_stall);
+                    (unsigned)charge, (unsigned)s_pending_68k_stall);
         }
 #endif
     }
