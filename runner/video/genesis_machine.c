@@ -417,15 +417,13 @@ void machine_set_pad_type(int port, int six_button)
 #define LINES_TOTAL     262
 #define MASTER_PER_LINE 3420u
 #define M68K_PER_LINE   488u
-/* The Z80 is clocked from the same master/7 as the 68000 on hardware
- * (7.67 MHz), so it owes the same per-line budget as the main CPU. The old
- * 228 (master/15) ran every Z80 at ~47% of real speed: games whose music
- * and SFX are a real-time Z80 driver (Strider, Streets of Rage 2, Shadow
- * Dancer) fell behind, stretching/sparsifying their YM2612+PSG write
- * streams into garbled audio. Engine fix: 3420/7 = 488 (integer; the
- * 4-cycle/line remainder is immaterial and matches M68K_PER_LINE). */
-#define Z80_PER_LINE    488u
-#define MASTER_PER_Z80  (MASTER_PER_LINE / Z80_PER_LINE)   /* 3420/488 = 7 master/Z80 cyc */
+/* The Z80 on Mega Drive hardware runs at 3.58 MHz = master/15, NOT the 68K's
+ * 7.6 MHz: 3420/15 = 228 master cycles per Z80 cycle. (An earlier local change
+ * to 488 = master/7 claimed the Z80 shared the 68K clock; that ran every
+ * Z80-driven driver at 2.14x real speed and made real-time sound drivers play
+ * their YM2612+PSG streams ~2x too fast. Reverted 8 Dec 2026.) */
+#define Z80_PER_LINE    228u
+#define MASTER_PER_Z80  (MASTER_PER_LINE / Z80_PER_LINE)   /* 3420/228 = 15 master/Z80 cyc */
 
 /* ---- Audio write stamping -------------------------------------------------
  * FM/PSG register writes are NOT applied to the chips here. They are pushed
