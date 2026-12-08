@@ -185,7 +185,7 @@ typedef struct {
  */
 typedef struct {
     char           output_prefix[64];
-    char           annotations_path[256];
+    char           annotations_path[512];
     char           symbols_path[256];       /* TOML symbols file (replaces extra_func) */
     JumpTableEntry *jump_tables;
     int            jump_table_count;
