@@ -616,6 +616,7 @@ static uint32_t s_sp_reset_pc = 0;        /* where the main program continues */
 static int      s_sp_reset_resume = 0;    /* the current resume is such a restart */
 static uint32_t s_guest_stack_base = 0;   /* 24-bit stack top the main program started at */
 static uint32_t stack_norm(uint32_t a) { return ((a - 1u) & 0xFFFFFFu) + 1u; }
+static int s_in_floor;   /* Local change: defined with the floor below */
 
 /* Local change: 1 when `addr` is the entry of a recompiled function. */
 int genesis_native_entry(uint32_t addr)
@@ -859,6 +860,10 @@ void glue_run_game_chunk(uint32_t cycles)
          * (genesis_sp_reload_from), keeping its registers. */
         M68KState keep = g_cpu;
         s_sp_reset_pending = 0;
+        /* The reset may come from an interpreter run (m68k_interp.c
+         * sp_reload_ea); that run is abandoned with the old stack. */
+        s_in_floor = 0;
+        g_m68ki_rte_exit = 0;
         glue_restart_game_fiber(s_sp_reset_pc);
         g_cpu = keep;
         s_sp_reset_resume = 1;

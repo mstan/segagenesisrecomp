@@ -702,6 +702,18 @@ static uint32_t interp_ssp(void)
     return ((g_cpu.SR & 0x2000u) ? g_cpu.A[7] : g_cpu.USP) & 0xFFFFFFu;
 }
 
+/* Local change: LEA/MOVEA that loads A7 from a source other than A7, as
+ * generated code checks (code_generator.c ea_uses_a7). The main program may
+ * abandon its whole stack this way: Landstalker's quit to title runs
+ * LEA $0.W,SP at $0004BE from script code the static recompiler did not
+ * emit, so it runs here. genesis_sp_reload_from decides and, for a reset,
+ * restarts the game fiber at the next instruction (it does not return). */
+static int sp_reload_ea(const M68KInstr *ins)
+{
+    int mode = (ins->src_ea >> 3) & 7, reg = ins->src_ea & 7;
+    return ins->reg == 7 && !(mode >= 1 && mode <= 6 && reg == 7);
+}
+
 static M68kiStatus exec_one(const M68KInstr *ins, uint32_t *next_pc) {
 #if GENESIS_QA_STOP
     fprintf(stderr, "[native 68K] unsupported code at %06X: %04X\n", ins->addr, ins->words[0]);
@@ -729,7 +741,9 @@ static M68kiStatus exec_one(const M68KInstr *ins, uint32_t *next_pc) {
     }
     case MN_MOVEA: {
         uint32_t v = read_ea(ins, ins->src_ea, sz, &er);
+        const uint32_t sp_prev = g_cpu.A[7];
         g_cpu.A[ins->reg] = sext(v, sz);   /* .W sign-extends to 32; no flags */
+        if (sp_reload_ea(ins)) genesis_sp_reload_from(fall, sp_prev);   /* Local change */
         return M68KI_OK;
     }
     case MN_MOVEQ:
@@ -737,9 +751,12 @@ static M68kiStatus exec_one(const M68KInstr *ins, uint32_t *next_pc) {
         flags_logic(g_cpu.D[ins->reg], M68K_SIZE_L);
         return M68KI_OK;
 
-    case MN_LEA:
+    case MN_LEA: {
+        const uint32_t sp_prev = g_cpu.A[7];
         g_cpu.A[ins->reg] = addr_ea(ins, ins->src_ea, &er);
+        if (sp_reload_ea(ins)) genesis_sp_reload_from(fall, sp_prev);   /* Local change */
         return M68KI_OK;
+    }
     case MN_PEA: {
         uint32_t a = addr_ea(ins, ins->src_ea, &er);
         push32(a);

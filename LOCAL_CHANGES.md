@@ -1024,3 +1024,35 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   III and IV attract loops (to frame 5400) look normal, with 0 misses.
   Panorama Cotton was not re-run: its port folder is no longer under
   `.local/ports`. Not yet confirmed by the user.
+
+## Fixed: Landstalker hung on a black screen after saving and declining to continue; the interpreter now honours main-program stack resets (10 Dec 2026)
+
+- Symptom: after saving at a church and answering "No" to "Are you going to
+  continue your adventure?", the screen went black and the title never came
+  back.
+- Cause: quitting to the title is a soft reset. The priest's script handler
+  `$024FE0` (reached through the jump table at `$02540E`, no generated
+  function) jumps to `$0004BE`, which does `LEA $0.W,SP` and re-runs the boot
+  sequence. Generated code reports such a reload through
+  `genesis_sp_reload_from`, which restarts the game fiber at the next
+  instruction. The handler runs on the interpreter floor, and the
+  interpreter's `LEA`/`MOVEA` did not make that call. The framed run then
+  ended on a return that did not match its caller (`$000B62`, A7 `$FFFFF2`),
+  so the floor rolled it back and blacklisted `$024FE0`. The game was left
+  half-way through the script, then dispatched to `$010000` (not code).
+- Fix in `runner/m68k_interp.c`: `LEA` and `MOVEA` to A7 from a source
+  other than A7 call `genesis_sp_reload_from`, as generated code does
+  (`code_generator.c`, `ea_uses_a7`). It decides as before: only a main
+  program reload to a new value at or above the stack base restarts the
+  fiber, never in an interrupt handler. `runner/glue.c` clears `s_in_floor`
+  and `g_m68ki_rte_exit` on that restart, since the interpreter run is
+  abandoned with the old stack. `tests/segacd/floor_divide_test.c` gets a
+  stub for the new call.
+- Check: the user's recorded session (`logs/GENERIC-feedback.replay`)
+  replayed on the fixed build, with the build-match and checkpoint checks
+  disabled in a temporary edit (reverted). At frame 10842 the runner logs
+  the stack reset and restarts at `$0004C2`; the SEGA and Climax logos and the
+  title screen follow. 0 dispatch misses. Phantasy Star II and III, Sword of
+  Vermilion and Thunder Force III and IV boot and play their attract loops
+  to frame 4200 with 0 misses and no stack-reset restarts. Not yet confirmed
+  in play by the user.
