@@ -88,13 +88,36 @@ existing build. `SOURCE.json` records that packaging tool commit separately
 from the exact title/engine/UI commits compiled into the program. The original
 build source checkouts and their pins must remain clean and unchanged.
 
+## Check a release tree before handing it in
+
+Run the packager's check-only mode before every hand-in of a release tree,
+including on the unmerged pull-request heads that produced it:
+
+```
+python segagenesisrecomp/tools/package_title.py --title title.json \
+    --build-dir /path/to/build --platform windows --check-only \
+    --report /path/to/check/package-check.json
+```
+
+It runs every check a packaging run performs and reports all failures in one
+list (JSON plus a `.txt` summary beside it) instead of stopping at the first.
+Commits that are not yet on their default branch are listed separately as
+refused until merged; everything else is still checked. It writes no package
+and deletes its scratch stage. Exit status: 0 when a packaging run would
+succeed apart from those unmerged commits, 2 when anything else fails, 1 when
+the check itself cannot finish. A packaging run stays exactly as strict.
+`--scratch DIR` puts the check scratch on a faster disk.
+
+Packaging refuses a staged file that is an original disc, cartridge or BIOS
+image (same SHA-256 as a build input, or an image file type) or that contains
+a machine path. Original-content byte scanning is not a release requirement
+(owner, 2026-12-07).
+
 ## Quick pre-publish audit
 
 - Review the packager's source identities, binary-quality check, runtime
-  dependency closure, embedded-data report and final archive checksum.
+  dependency closure, staged-file audit and final archive checksum.
 - Cartridge tables and other game assets are read from the player's image.
-  Genuine decoded instruction bytes and complete, independently sourced
-  numeric library constants have separate attribution in the report.
 - Confirm the archive includes the declared title resources, launcher assets,
   README/docs, notices and `SOURCE.json`; it contains no images, saves,
   recordings or private build paths.

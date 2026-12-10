@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report the Genesis title close-out checklist from source and fetched refs.
+"""Report the shared title close-out checklist from source and fetched refs.
 
 This reads project state. It does not build, launch games or replace owner QA.
 """
@@ -52,18 +52,71 @@ def check(title, args):
         notes['shared_tools'] = ', '.join(private)
     recipes = []
     for program in manifest['programs']:
-        if program.get('machine', 'genesis') != 'genesis':
+        if program.get('machine', 'genesis') not in ('genesis', 'segacd'):
             recipe = title / program.get('machine_recipe', '')
             recipes.append(json.loads(recipe.read_text(encoding='utf-8')) if recipe.is_file() else {})
         else:
             recipes.append(None)
-    result['mods_data'] = all(('mods' in p if recipe is None else
+    cd_provider = any(path.endswith('/cmake/SegaCDTitle.cmake') and (title / path).is_file()
+                      for path in manifest.get('machine_providers', []))
+    def cd_mods(program):
+        providers = [title / path for path in manifest.get('machine_providers', [])
+                     if path.endswith('/cmake/SegaCDTitle.cmake')]
+        if len(providers) != 1 or not providers[0].is_file():
+            return False
+        frontend = providers[0].parent.parent / 'runner/cd/app_frontend.c'
+        if not frontend.is_file() or 'app_config_machine_mods_supported(title->view_create!=NULL,0,0,0,settings_path)' not in frontend.read_text():
+            return False
+        cd = frontend.parent
+        required = {'app_frontend.c': ('genesis_preloaded_mod_initialize',),
+                    'app.c': ('segacd_mod_initialize', 'segacd_mod_bind_machine', 'genesis_preloaded_mod_bind_image'),
+                    'app_mods.cpp': ('rmod_bind_plan', 'rmod_apply', 'main-ram', 'prg-ram', 'word-ram', 'z80-ram')}
+        for filename, calls in required.items():
+            source = cd / filename
+            if not source.is_file() or not all(call in source.read_text() for call in calls):
+                return False
+        if 'app_mods.cpp' not in providers[0].read_text():
+            return False
+        if not program.get('bios_only', False) and 'segacd_mod_program' not in (cd/'original_inputs.cpp').read_text():
+            return False
+        bodies = '\n'.join((title / path).read_text() for path in program.get('sources', [])
+                           if (title / path).is_file())
+        initializer = re.search(r'const\s+SegaCDAppTitle\s+segacd_app_title\s*=\s*\{(.*?)\};', bodies, re.S)
+        if not initializer:
+            return False
+        fields = re.sub(r'"(?:\\.|[^"\\])*"', 'STRING', initializer[1]).split(',')
+        if len(fields) != 19:
+            return False
+        hooks = [field.strip() for field in fields[13:18]]
+        if program.get('bios_only', False):
+            return all(hook in ('0', 'NULL') for hook in hooks)
+        return all(re.fullmatch(r'[A-Za-z_]\w*', hook) and hook != 'NULL' and
+                   re.search(r'\b' + re.escape(hook) + r'\s*\(', bodies) for hook in hooks)
+    result['mods_data'] = all((cd_mods(p) if p.get('machine') == 'segacd' else
+        'mods' in p if recipe is None else
         all(isinstance(recipe.get(key), bool) for key in ('widescreen', 'interpolation')))
         for p, recipe in zip(manifest['programs'], recipes))
-    result['accessories'] = all(('cartridge' in p if recipe is None else
+    cartridge_programs = [(p, recipe) for p, recipe in zip(manifest['programs'], recipes)
+                          if p.get('machine') != 'segacd']
+    if cartridge_programs:
+        result['accessories'] = all(('cartridge' in p if recipe is None else
         recipe.get('players') in (1, 2) and recipe.get('pad_buttons') in (3, 6) and
         bool(recipe.get('inputs', {}).get('cartridge')))
-        for p, recipe in zip(manifest['programs'], recipes))
+        for p, recipe in cartridge_programs)
+    cd_programs = [p for p in manifest['programs'] if p.get('machine') == 'segacd']
+    if cd_programs:
+        def cd_inputs(program):
+            if not program.get('rom') or not isinstance(program.get('bios_only', False), bool):
+                return False
+            if program.get('bios_only', False):
+                identities = program.get('bios', [])
+                return bool(identities) and all(
+                    re.fullmatch(r'[0-9a-f]{64}', identity.get('sha256', '')) and
+                    identity.get('size') == 131072 for identity in identities)
+            return all(isinstance(manifest.get(key), str) and
+                       (title / manifest[key]).is_file()
+                       for key in ('native_recipe', 'input_preparer'))
+        result['bios_disc_inputs'] = cd_provider and all(cd_inputs(p) for p in cd_programs)
     include = re.search(r'include\(["\s]*([^"\s)]+/cmake/GenesisTitle\.cmake)', cmake)
     engine_path = 'segagenesisrecomp/cmake/GenesisTitle.cmake'
     if include:
@@ -71,15 +124,29 @@ def check(title, args):
         if '${' not in candidate:
             engine_path = candidate
     engine_root = (title / engine_path).parent.parent
+    if cd_programs:
+        # BIOS templates name the include through GENESIS_RECOMP_ROOT. Resolve
+        # the committed companion chain, rather than guessing a title folder.
+        for provider in manifest.get('machine_providers', []):
+            if provider.endswith('/cmake/SegaCDTitle.cmake'):
+                engine_root = (title / provider).parent.parent / 'external/segagenesisrecomp'
+                break
     for key, root, reference, ref_repo in (
             ('engine_pin', engine_root, args.engine_ref, args.engine),
             ('ui_pin', title / manifest.get('ui', 'recomp-ui'), args.ui_ref, args.ui)):
         try:
             chain = gitlink_chain(title, root)
             result[key] = bool(chain) and ancestor(ref_repo, chain[-1]['commit'], reference)
+            if key == 'engine_pin' and cd_programs:
+                result['companion_pin'] = False
             for link in chain:
                 assert_clean(link['root'], link['commit'])
-                if link != chain[-1]: default_lineage(link['root'], link['commit'])
+                if link != chain[-1]:
+                    default_lineage(link['root'], link['commit'])
+                    if key == 'engine_pin' and cd_programs and link == chain[0]:
+                        result['companion_pin'] = True
+            if key == 'engine_pin' and cd_programs:
+                result[key] = result[key] and result['companion_pin']
         except (ValueError, OSError) as error:
             result[key] = False
             notes[key] = str(error)
@@ -87,6 +154,11 @@ def check(title, args):
     result['engine_ownership'] = not any(f.startswith(('sonicthehedgehog/', 'rka/', 'puyo/'))
                                           or f == 'ghidra/annotations/sonic1.annotations.json'
                                           for f in engine_files)
+    if cd_programs:
+        result['segacd_machine_home'] = cd_provider and not any(
+            f.startswith(('runner/cd/', 'tests/segacd/')) for f in engine_files)
+        if not result['segacd_machine_home']:
+            notes['segacd_machine_home'] = 'Genesis reference still contains the retired Sega CD machine or companion provider is missing'
     if args.remote:
         remote = git(title, 'remote', 'get-url', 'origin') or ''
         match = re.search(r'[:/]([^/:]+/[^/]+?)(?:\.git)?$', remote)

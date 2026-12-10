@@ -3361,7 +3361,10 @@ int main(int argc, char *argv[])
 {
     /* First: capture console output from launch (console_capture.h). */
     (void)console_capture_install();
+#if (defined(GENESIS_REVIEW_INTERFACE) && GENESIS_REVIEW_INTERFACE) || \
+    (defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE)
     cmd_server_owner_review_init(getenv("GENESIS_OWNER_REVIEW"));
+#endif
     init_exe_dir(argv[0]);
     const char *user_dir=getenv("GENESIS_USER_DIR");
     if(user_dir && *user_dir) {
@@ -3965,6 +3968,15 @@ int main(int argc, char *argv[])
             free(rom_raw);
             return 1;
         }
+    }
+
+    if (g_game_spec.prepare_original_image &&
+        !g_game_spec.prepare_original_image(rom_raw, rom_raw_len)) {
+        fprintf(stderr, "Cannot prepare compiled native modules for %s from the verified original image.\n",
+                g_game_spec.display_name ? g_game_spec.display_name : "game");
+        free(rom_buf);
+        free(rom_raw);
+        return 1;
     }
 
     if(replay_path) {

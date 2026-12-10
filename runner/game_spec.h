@@ -202,6 +202,11 @@ typedef struct GameSpec {
     void      (*call_periodic)(void);
 
     /* ---- Lifecycle hooks ---- */
+    /* Bind generated native modules to the verified original image, before
+     * runtime initialization or writable mod overlays. The bytes remain owned
+     * by the runner and must not be retained. Zero fails startup loudly. */
+    int       (*prepare_original_image)(const uint8_t *image, size_t size);
+
     /* Called once after runtime_init() and ROM load, before the game
      * thread starts. Use for RAM seeding (e.g., Sonic 1 sets
      * g_ram[0xF009] = 0x80 so UpdateMusic exits cleanly given the

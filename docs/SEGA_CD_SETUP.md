@@ -162,9 +162,10 @@ or runtime behavior rather than hand-editing emitted C or suppressing misses.
 ## Start a different Sega CD title
 
 Keep the game-specific project separate from the engine and pin the engine,
-CPU cores and generation tools. The existing Sonic CD target is currently
-declared under `tests/segacd`; its game repository wraps that target. It is a
-working reference integration, not a universal disc-to-game project generator.
+CPU cores and generation tools. Sega CD titles use `genesisrecomp_add_title`
+with the machine provider in segacdrecomp's `cmake/SegaCDTitle.cmake`.
+The title repository supplies its data and game hooks; the engines own the
+application, generation and packaging pipeline.
 
 1. **Qualify inputs and inventory programs.** Record the owned BIOS and disc
    hashes. Convert supported CUE/BIN media with `tools/segacd/disc_image.py`.
@@ -201,15 +202,15 @@ gameplay acceptance and do not permit missing executed code to be skipped.
 
 ## Synthetic checks
 
-In a checkout of `feature/segacd-backend`, initialize its two CPU submodules:
+The Sega CD machine and its synthetic checks live in
+[`segacdrecomp`](https://github.com/mstan/segacdrecomp). Run them there:
 
 ```sh
-git clone --branch feature/segacd-backend https://github.com/mstan/segagenesisrecomp.git
-cd segagenesisrecomp
-git submodule update --init external/m68k-recomp-core external/z80-recomp-core
-cmake -S tests/segacd -B build/segacd-tests -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/segacd-tests --config Debug --target segacd_test_suite --parallel 4
-ctest --test-dir build/segacd-tests -C Debug --output-on-failure
+git clone --recurse-submodules https://github.com/mstan/segacdrecomp.git
+cd segacdrecomp
+cmake -S . -B build/segacd-tests -DGENESIS_BUILD_PROFILE=quick -DBUILD_TESTING=ON
+cmake --build build/segacd-tests --target segacd_test_suite --parallel 2
+ctest --test-dir build/segacd-tests --output-on-failure
 ```
 
 Use the same process-local scratch/cache redirection as above. These checks
