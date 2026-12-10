@@ -1778,6 +1778,7 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
         if (ins.mnemonic == MN_RTE && trap_depth == 0) {
             g_cpu.A[7] += 4u * (uint32_t)depth;
             g_rte_pending = 1;
+            genesis_rte_raised();   /* Local change: a real RTE (runner/glue.c) */
             interp_account_cycles(&ins);
             return M68KI_OK;
         }

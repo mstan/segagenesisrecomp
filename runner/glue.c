@@ -865,6 +865,16 @@ int glue_state_boundary_ready(void)
  * sound. glue_run_game_chunk drains this debt at M68K_PER_LINE per scanline
  * before resuming main-loop work. Only ever nonzero on the own backend. */
 static uint32_t s_irq_cycle_debt = 0;
+/* Local change: V-int service on its own fiber, given to the raster a frame
+ * at a time while its mask stays at 6 or above (see svc_slice_check). */
+static fiber_t  s_svc_fiber = NULL;
+static GVDP    *s_svc_fiber_vdp = NULL;
+static int      s_svc_fiber_running = 0;  /* own_deliver_vint runs on s_svc_fiber */
+static int      s_svc_sliced = 0;         /* ... and waits for the next V-int line */
+static uint32_t s_svc_passed = 0;         /* its cycles the raster has already run */
+static int32_t  s_svc_wait = 0;          /* raster cycles left before it resumes */
+static uint32_t s_svc_gaps = 0;          /* counter moves while it waited */
+static void svc_slice_check(void);
 /* Interrupt level whose atomically-executed handler owns the outstanding
  * raster debt. A second level-6 interrupt cannot be accepted while the real
  * 68000 would still be inside the previous level-6 handler. */
@@ -892,6 +902,13 @@ void glue_run_game_chunk(uint32_t cycles)
     if (s_state_parked && !state_boundary_frame_end()) return;
     if (!s_game_running || !s_game_fiber)
         return;
+    if (s_svc_sliced) {   /* Local change: the V-int handler holds the CPU */
+        s_svc_wait -= (int32_t)cycles;
+        if (s_svc_wait > 0) return;
+        s_svc_sliced = 0;
+        fiber_switch(s_svc_fiber);   /* see svc_slice_check */
+        return;
+    }
     if (s_sp_reset_pending) {
         /* Local change: restart the main program where it reset its stack
          * (genesis_sp_reload_from), keeping its registers. */
@@ -970,6 +987,7 @@ void glue_run_game_chunk(uint32_t cycles)
 uint64_t g_chunk_yield_count = 0;
 static void check_cycle_budget(void)
 {
+    if (s_svc_fiber_running && s_in_vblank_service) svc_slice_check();   /* Local change */
     if (s_interleave_active && !s_in_vblank_service) {
         uint32_t now = g_audio_cycle_counter;
         if (s_main_cpu_divisor > 1 && !s_irq_in_progress && now > s_budget_cyc_seen) {
@@ -1217,6 +1235,8 @@ static void own_deliver_vint(GVDP *vdp)
         int lines = (gvdp_screen_height(vdp) - (int)vdp->scanline + LINES) % LINES;
         s_svc_vint = 1;
         s_svc_vint_next = (uint32_t)(lines ? lines : LINES) * LINE_CYCLES;
+        s_svc_passed = 0;
+        s_svc_gaps = 0;
     }
     if(precise) { g_audio_cycle_counter+=44; g_cycle_accumulator+=44; }
 #ifdef GEN_DEV_TRACE
@@ -1234,7 +1254,12 @@ static void own_deliver_vint(GVDP *vdp)
             irq_interp_handler_returned();   /* Local change */
     } else
     if (g_game_spec.call_vblank) g_game_spec.call_vblank();
-    s_irq_cycle_debt += g_audio_cycle_counter - cyc_before;
+    {   /* Local change: frames already given to the raster are not owed */
+        uint32_t used = g_audio_cycle_counter - cyc_before - s_svc_gaps;
+        s_irq_cycle_debt += used > s_svc_passed ? used - s_svc_passed : 0;
+        s_svc_passed = 0;
+        s_svc_gaps = 0;
+    }
     if (s_irq_cycle_debt)
         s_irq_cycle_debt_level = 6;
     M68KState irq_after = g_cpu;   /* Local change */
@@ -1289,6 +1314,92 @@ static void own_deliver_vint(GVDP *vdp)
     recomp_interrupt_context_leave(saved_split_sp_popped);
     s_game_yielded_vblank = 0;
     if (irq_redirect) irq_redirect_restart(&irq_after);   /* Local change */
+}
+
+/* Local change: a V-int handler that keeps the 68000's mask at 6 or above
+ * for longer than a frame is given to the raster one frame at a time. On a
+ * 68000 the VDP keeps drawing while such a handler runs; run atomically, every
+ * frame it spanned showed only the VRAM it left behind. Aero Blasters' task
+ * scheduler runs in its V-int handler, and the stage loader there ($0035C2,
+ * mask 7) draws the pilots' portrait, turns the display on, and decompresses
+ * the stage for about six seconds behind it: the portrait never appeared, and
+ * the V-ints that kept coming ran the demo over the loader's time.
+ *
+ * own_deliver_vint therefore runs on its own fiber (svc_fiber_entry). When the
+ * handler's elapsed cycles reach the next V-int line while the mask is 6 or
+ * above, svc_slice_check switches back to the scheduler, which runs the
+ * raster for those cycles (rendering, Z80, no main program) and resumes the
+ * handler from glue_run_game_chunk. The V-ints in that time are the ones the
+ * masked 68000 latches; the nested-V-int marks deliver one once the mask
+ * drops, so the scheduler's are dropped (glue_own_interrupt). The frames
+ * the raster ran are not charged again as debt (s_svc_passed). Handlers that
+ * finish within a frame or lower their mask behave as before. */
+static void svc_slice_check(void)
+{
+    if (!s_svc_vint || s_svc_sliced || s_nested_vint_depth || s_in_floor ||
+        genesis_force_interp() || fiber_current() != s_svc_fiber ||
+        ((g_cpu.SR >> 8) & 7) < 6)
+        return;
+    const uint32_t elapsed = g_audio_cycle_counter - s_svc_cyc0;
+    if (elapsed < s_svc_vint_next) return;
+    s_svc_wait = (int32_t)(s_svc_vint_next - s_svc_passed);
+    s_svc_passed = s_svc_vint_next;
+    s_svc_vint_next += NTSC_CYCLES_PER_WALL_FRAME;
+    const uint32_t at = g_audio_cycle_counter;
+    s_svc_sliced = 1;
+    fiber_switch(s_main_fiber);
+    /* The counter is re-based at wall-frame ends; its moves while the
+     * handler waited are not the handler's time. Its bus writes stamp from
+     * the raster position it resumes at. */
+    const uint32_t gap = g_audio_cycle_counter - at;
+    s_svc_cyc0 += gap;
+    s_svc_gaps += gap;
+    g_68k_stamp_rebase = machine_z80_stamp() - g_audio_cycle_counter * 7u;
+    if (s_svc_fiber_vdp) s_svc_fiber_vdp->in_vblank = 1;
+}
+
+static void svc_fiber_entry(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        s_svc_fiber_running = 1;
+        own_deliver_vint(s_svc_fiber_vdp);
+        s_svc_fiber_running = 0;
+        s_svc_sliced = 0;
+        fiber_switch(s_main_fiber);
+    }
+}
+
+static void own_deliver_vint_sliced(GVDP *vdp)
+{
+    if (!s_main_fiber || fiber_current() != s_main_fiber || s_svc_fiber_running ||
+        s_native_pc_scope || genesis_force_interp()) {
+        own_deliver_vint(vdp);
+        return;
+    }
+    if (!s_svc_fiber) {
+        s_svc_fiber = fiber_create(GAME_FIBER_STACK_SIZE, GAME_FIBER_STACK_SIZE,
+                                   svc_fiber_entry, NULL);
+        if (!s_svc_fiber) { own_deliver_vint(vdp); return; }
+    }
+    s_svc_fiber_vdp = vdp;
+    fiber_switch(s_svc_fiber);
+}
+
+/* Local change: drop a handler left waiting at a frame (reset, shutdown). */
+static void svc_abandon(void)
+{
+    if (!s_svc_sliced) return;
+    s_svc_sliced = 0;
+    s_svc_fiber_running = 0;
+    s_in_vblank_service = 0;
+    s_svc_vint = 0;
+    s_svc_passed = 0;
+    s_svc_gaps = 0;
+    if (s_svc_fiber && fiber_reset(s_svc_fiber, svc_fiber_entry, NULL) != 0) {
+        fiber_destroy(s_svc_fiber);
+        s_svc_fiber = NULL;
+    }
 }
 
 /* Local change: a V-int taken inside the atomic V-int service (see
@@ -1388,6 +1499,10 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
 void glue_own_interrupt(int level, GVDP *vdp)
 {
     if (!s_game_running) return;
+    if (s_svc_sliced) {   /* Local change: see svc_slice_check */
+        if (level == 4) s_own_hint_latched = 1;
+        return;
+    }
     if(s_native_pc_scope && s_native_instruction_open) {
         if(level==6)s_own_vint_latched=1;
         if(level==4)s_own_hint_latched=1;
@@ -1437,7 +1552,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
                 s_pending_irq = 6;
                 s_game_yielded_vblank = 0;   /* let glue_run_game_chunk resume the fiber */
             } else {
-                own_deliver_vint(vdp);
+                own_deliver_vint_sliced(vdp);   /* Local change */
             }
         }
         else           {
@@ -1518,6 +1633,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
  * yields exactly one V-int when unmasked, same as hardware/clownmdemu). */
 int glue_own_vint_service_latched(GVDP *vdp)
 {
+    if (s_svc_sliced) return 0;   /* Local change: see svc_slice_check */
     if (!s_own_vint_latched || !s_game_running) return 0;
     if(s_native_pc_scope && s_native_instruction_open)return 0;
     /* Deliver as soon as the mask drops; do NOT hold behind outstanding raster
@@ -1525,7 +1641,7 @@ int glue_own_vint_service_latched(GVDP *vdp)
      * glue_own_interrupt). Debt is still charged/drained for cycle stamping. */
     if (((g_cpu.SR >> 8) & 7) >= 6) return 0;   /* still masked — keep latched */
     s_own_vint_latched = 0;
-    own_deliver_vint(vdp);
+    own_deliver_vint_sliced(vdp);   /* Local change */
     return 1;
 }
 
@@ -1534,6 +1650,7 @@ int glue_own_vint_service_latched(GVDP *vdp)
  * Multiple expiries coalesce into the same asserted request. */
 int glue_own_hint_service_latched(GVDP *vdp)
 {
+    if (s_svc_sliced) return 0;   /* Local change: see svc_slice_check */
     if(s_native_pc_scope && s_native_instruction_open)return 0;
     if (!s_own_hint_latched || !s_game_running || s_irq_in_progress || s_pending_irq ||
         !(vdp->reg[0]&16) || ((g_cpu.SR>>8)&7)>=4) return 0;
@@ -2007,6 +2124,10 @@ void glue_wait_vblank_done(void)
 void glue_shutdown(void)
 {
     runtime_evidence_flush();   /* final session counters (also via atexit) */
+    if (s_svc_fiber && !s_svc_sliced) {   /* Local change */
+        fiber_destroy(s_svc_fiber);
+        s_svc_fiber = NULL;
+    }
     if (s_game_fiber) {
         fiber_destroy(s_game_fiber);
         s_game_fiber = NULL;
@@ -2067,6 +2188,7 @@ void glue_restart_game_fiber(uint32_t resume_pc)
 #if SONIC_REVERSE_DEBUG
     s_game_yielded_break = 0;
 #endif
+    svc_abandon();   /* Local change */
     s_interleave_active = 0;
     s_cycle_budget = 0;
     s_main_cpu_divisor = 1;
@@ -3374,6 +3496,7 @@ int glue_rb_sched_load(const void *src, size_t len)
  * section is only meaningful in the process that saved it (rollback is). */
 size_t glue_rb_exec_save(void *dst, size_t cap)
 {
+    if (s_svc_sliced) return 0;   /* Local change: a handler's fiber is not saved */
     size_t fb = s_game_fiber ? fiber_snapshot_bound(s_game_fiber) : 0;
     size_t need = sizeof(uint64_t) + sizeof(uint32_t) + fb;
     if (!dst) return need;
@@ -3481,6 +3604,13 @@ static int rte_target_follows_call(uint32_t pc)
     return 0;
 }
 
+/* Local change: 1 when `pc` directly follows a TRAP #n. */
+static int pc_follows_trap(uint32_t pc)
+{
+    pc &= 0xFFFFFFu;
+    return pc >= 2 && !(pc & 1u) && (glue_peek16(pc - 2u) & 0xFFF0u) == 0x4E40u;
+}
+
 static uint32_t loaded_rom_limit(void)
 {
     return g_game_spec.expected_rom_size ? g_game_spec.expected_rom_size
@@ -3530,12 +3660,20 @@ int genesis_code_addr(uint32_t addr)
  * PEA $3CD8 then RTS). Generated RTS calls this when its stack accounting
  * says the routine pushed at least a longword more than it popped. It pops
  * and tail-jumps only to an even ROM code address that does not follow a
- * JSR/BSR; a real return address keeps the plain return. */
+ * JSR/BSR; a real return address keeps the plain return.
+ *
+ * Local change: an address that follows a TRAP is taken too. A TRAP's own
+ * return goes through its frame (m68k_trap_exception), so such an address
+ * popped by RTS is a saved continuation: Aero Blasters' task scheduler
+ * ($07ED9A) resumes a task by pushing the PC its TRAP #1 yield saved and
+ * returning to it. Returning plainly instead handed the task to the
+ * interpreter from inside the TRAP's native call. */
 int genesis_rts_to_pushed_code(void)
 {
     uint32_t rl = loaded_rom_limit();
     uint32_t t = glue_peek32(g_cpu.A[7]) & 0xFFFFFFu;
-    if (t < 0x200u || t >= rl || (t & 1u) || rte_target_follows_call(t))
+    if (t < 0x200u || t >= rl || (t & 1u) ||
+        (rte_target_follows_call(t) && !pc_follows_trap(t)))
         return 0;
     g_cpu.A[7] += 4;
     recomp_tail_call(t);
@@ -3637,9 +3775,18 @@ void genesis_rte_signal(void)
 
 /* Local change: the part of an RTE after SR and PC are popped and the stacks
  * swapped (also used for an RTE the interpreter ran, see m68k_interp.h). */
+/* Local change: the flag the last real RTE raised (generated, or the
+ * interpreter's through genesis_rte_raised). g_rte_pending also carries
+ * skipped-return counts (genesis_skipped_return_slots), which an exception
+ * handler's RTS can set through the same pointer; m68k_trap_exception tells
+ * the two apart with this. */
+static int *s_rte_raised_for = NULL;
+void genesis_rte_raised(void) { s_rte_raised_for = g_rte_pending_ptr; }
+
 static void rte_signal_popped(void)
 {
     if (g_rte_pending_ptr != &s_rte_real) {
+        s_rte_raised_for = g_rte_pending_ptr;   /* Local change */
         if (!s_irq_rte_seen) {   /* Local change: see irq_redirected */
             s_irq_rte_seen = 1;
             s_irq_rte_pc = g_cpu.PC & 0xFFFFFFu;
@@ -3790,7 +3937,15 @@ int m68k_trap_exception(uint8_t vec, uint32_t return_pc)
     g_rte_pending_ptr = &trap_rte;
     const uint32_t frame_sp = g_cpu.A[7];
     int saved_split = g_split_sp_popped; g_split_sp_popped = 0;
+    int *const saved_raised = s_rte_raised_for; s_rte_raised_for = NULL;   /* Local change */
     recomp_call_addr(handler);
+    /* Local change: the handler left through RTS past its own frame when
+     * trap_rte is a skipped-return count, not an RTE (see s_rte_raised_for).
+     * Aero Blasters' TRAP #1 handler pops SR, PC and an argument, then returns
+     * through the scheduler's RTS; taking that for an RTE resumed at a stale PC
+     * ($000000) and restarted the game. */
+    if (trap_rte && s_rte_raised_for != &trap_rte) trap_rte = 0;
+    s_rte_raised_for = saved_raised;
     g_split_sp_popped = saved_split;
     g_rte_pending_ptr = saved_rte_ptr;
     /* A handler may return with RTS instead of RTE, using TRAP as a plain
@@ -3804,8 +3959,20 @@ int m68k_trap_exception(uint8_t vec, uint32_t return_pc)
      * advances past the slot. The interpreter floor does exactly this (its
      * MN_RTS pops [A7] with no shape check), so the native and interpreted
      * paths now agree. */
+    /* Local change: an RTS to another real return address (one after a
+     * JSR/BSR) returns to a native caller further out, whose return slot this
+     * is: Aero Blasters' TRAP #1 handler finishes the scheduler's loop and
+     * leaves through the scheduler's own RTS, to the V-int's JSR $07ED9A at
+     * $000462. Leave the slot on the stack and unwind the generated frames to
+     * that call, which then pops it and continues there natively. Running it
+     * from here in the interpreter as well ran the V-int's MOVEM/RTE tail
+     * twice: the native return then popped a stale frame, called $000000 and
+     * restarted the game. */
     if (!trap_rte) {
         const uint32_t ret = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
+        if (ret != (return_pc & 0xFFFFFFu) &&
+            rte_target_follows_call(ret) && !pc_follows_trap(ret))
+            return 1;
         g_cpu.A[7] += 4u;
         if (ret == (return_pc & 0xFFFFFFu))
             return 0;

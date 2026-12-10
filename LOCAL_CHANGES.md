@@ -1138,3 +1138,72 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   frame 1201` as the pre-fix interpreted run did, now 87% native. One
   dispatch miss ($000000, frame 16) was taken by the floor in every run of
   this build; the game continued and completed.
+
+## Fixed: Aero Blasters (Japan) task scheduler ran the V-int tail twice; TRAP handlers that return through an outer RTS (10 Dec 2026)
+
+- Symptom: the old build logged a dispatch miss to $000000 at frame 16
+  (return slot $000462), and more than two thirds of the 68000 code ran
+  in the interpreter.
+- Cause: the V-int ($0003F8) runs a cooperative task scheduler
+  (`JSR $07ED9A`). It resumes a task by pushing the PC that task's
+  TRAP #1 yield saved and doing RTS. The TRAP #1 handler ($07EDDE) pops
+  SR, PC and an argument, finishes the scheduler loop and leaves through
+  the scheduler's RTS to $000462. Natively this went wrong three ways:
+  `genesis_rts_to_pushed_code` refused a pushed PC that follows a TRAP (it
+  took it for a return address), so the task went to the interpreter from
+  inside the TRAP's native call; the handler's RTS past its own frame set
+  a skipped-return count through `g_rte_pending`, which during a TRAP
+  points at the TRAP's own RTE flag, so it was taken for an RTE at a stale
+  PC; and the RTS to $000462 was handed to the interpreter while the
+  native callers were still live, so the V-int's MOVEM/RTE tail ran twice.
+- Fix in `runner/glue.c`, `runner/m68k_interp.c` and
+  `runner/include/genesis_runtime.h`:
+  - an RTS to a pushed address that follows a TRAP jumps there
+    (`pc_follows_trap`);
+  - a real RTE records the flag it raised (`genesis_rte_raised`, also
+    called from the interpreter's RTE), and `m68k_trap_exception` ignores
+    a raised flag that no RTE set;
+  - a TRAP handler's RTS to a different real return address (after a
+    JSR/BSR) leaves the slot and unwinds to the native caller that owns
+    it. Returns past inline data (Landstalker's TRAP #0) keep the
+    interpreter path.
+- Check: Aero Blasters rebuilt. 0 dispatch misses in attract mode to
+  frame 7200 and in a hands-off game to frame 5300 (game over, title, new
+  game); about 72-79% native (was 68%). Returning to the SEGA screen
+  after the attract demo is the game's own loop: the demo task (mode 3,
+  $001DB0) runs $700 frames and branches back to task 0 at $001B1A. Not
+  regression-checked on other ports (they were not in the ports folder).
+
+## Fixed: Aero Blasters (Japan) pilots' portrait missing before the stage; long masked V-int handlers now span frames (10 Dec 2026)
+
+Symptom: between the Start press (and the title in attract mode) and the
+stage, the original shows a black screen, then the five pilots' portrait with
+"AERO BLASTERS" for about six seconds, then black, then the stage (checked
+in ares). The port went straight from the title to the stage.
+
+Cause: Aero Blasters runs its task scheduler inside the V-int handler. The
+stage loader ($0035C2, called from task 0) sets the mask to 7, draws the
+portrait, turns the display on ($003AA2) and decompresses the stage for
+several seconds behind it. The runner delivered the V-int atomically: the
+VDP stood still for the whole handler and the handler's time became raster
+debt. Debt only holds back the main program, so the V-ints that followed ran
+the scheduler (and the demo) over the loader's time, and the portrait was
+never in a rendered frame.
+
+Fix (runner/glue.c): the V-int service (own_deliver_vint) runs on its own
+fiber. When the handler's elapsed cycles reach the next V-int line while its
+mask is 6 or above, svc_slice_check returns to the scanline scheduler, which
+runs one frame of raster (rendering and Z80, no main program, scheduler
+V-ints dropped as a masked 68000 would latch them) and resumes the handler
+from glue_run_game_chunk. The cycle counter's moves while the handler waits
+are excluded from its elapsed time, the audio stamp base is taken again at
+resume, and the frames already run are not charged again as debt. Handlers
+that end within a frame or lower their mask run as before. A handler left
+waiting is dropped on game restart; rollback snapshots are refused while one
+waits.
+
+Checked: Aero Blasters attract (title, black, portrait, black, demo) and
+Start (black, portrait, black, stage) match ares; 0 dispatch misses.
+Thunder Force III (Start into stage 1) and Alex Kidd in the Enchanted Castle
+(boot to Rookietown) captures look normal with 0 misses. Other ports not
+regression-checked.

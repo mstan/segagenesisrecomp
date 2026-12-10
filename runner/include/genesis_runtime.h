@@ -162,6 +162,8 @@ int genesis_rts_to_pushed_code(void);
 int genesis_code_addr(uint32_t addr);
 void genesis_run_pushed_continuations(uint32_t slot);
 void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp);
+/* Local change: a real RTE raised g_rte_pending (runner/glue.c). */
+void genesis_rte_raised(void);
 void glue_check_vblank_at(uint32_t next_pc);
 uint16_t glue_peek16(uint32_t addr);
 uint32_t glue_peek32(uint32_t addr);
