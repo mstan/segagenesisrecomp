@@ -900,3 +900,40 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   (no sound commands are issued before START), not a handshake bug. Diagnose
   driver games with an input script that reaches gameplay, not headless title
   runs.
+
+## Fixed: Strider's music lost its pitch every frame; reverted the YM part-II "fix" (10 Dec 2026)
+
+- Reverted an uncommitted change to `runner/video/genesis_bus.c` that
+  dropped 68K writes to `$A04002`/`$A04003`. Those are the YM2612's part-II
+  address/data ports (FM channels 4-6), not a mirror. Strider's write
+  routine at `$0B0BE6` sends a channel there when bit 2 of its channel byte
+  is set. ymfm's YM2612 has a $200-entry register file, so the writes never
+  overflowed. With the change, channels 4-6 (bass and the echo voice) were
+  silent.
+- Root cause of the garbled music: the driver's per-channel update at
+  `$0B0196` calls `$0B0314` (note timer), `$0B032E` (vibrato) and
+  `$0B0396` (frequency write). `$0B032E` pops its own return address
+  (`MOVE.L (SP)+,D0`), so its RTS returns past the caller and skips the
+  frequency write. Only the vibrato path takes the slot back
+  (`MOVE.L -(SP),D0` at `$0B0386`) and returns normally with D4 set.
+  `$0B0314` likewise calls the key-off routine and then pops its slot.
+  The generated RTS honours a popped slot only when
+  `m68k_return_capture_has_capturing_exit` proves the routine. That proof
+  gave up at the `-(SP)` read and at the call, so the skip was dropped. Every
+  frame, all six channels got frequency `$0003` (about 0 Hz) one frame after
+  each key-on.
+- Fix in `external/m68k-recomp-core/profiles/genesis/return_capture.c`:
+  the counted-unwind proof (plain exits allowed) now follows `MOVE -(SP)`
+  reads that restore bytes the same path popped, and calls, which the call
+  wrapper balances. Code generation already tracks both in `_sp_popped`.
+  The single-slot proof used for call-site tail transfer is unchanged, so
+  The Revenge of Shinobi's `$078C4A` case above still refuses "callee
+  captures return". Six cases added to `tests/genesis/return_capture_test.c`
+  (70 checks, 0 failures).
+- Check: Strider regenerated and rebuilt; scripted run to frame 1861, 0
+  dispatch misses. In the applied YM stream after frame 1100, frequency-low
+  writes fell from 3,760 (2,932 of them `$03`) to 300 (none `$03`). Notes
+  keep their pitch until key-off, and the spectrogram shows sustained pitched
+  notes instead of short broadband blips. Not yet confirmed by listening.
+- The same routine is in Shadow Dancer (`$062E50`) and The Revenge of
+  Shinobi (`$078BFE`). Those ports have not been rebuilt.
