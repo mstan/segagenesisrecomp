@@ -973,3 +973,26 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   misses. Captures from frame 920 on show a clean sky, the horizon, enemies
   and the bottom status bar, in both the native and the LLE builds. Not yet
   confirmed in play by the user, and other H-int games have not been re-run.
+
+## Fixed: a long pause froze Panorama Cotton for good; interpreter guard now counts since the last frame (10 Dec 2026)
+
+- Symptom: a long pause in gameplay (it tripped within 8,000 frames, about
+  two minutes) left the game
+  frozen on "PAUSE" after unpausing.
+- Cause: the main loop calls its state routine `$004F5E` through the RAM
+  trampoline at `$FF8800`. The routine has no generated function, so it runs
+  on the interpreter floor, and the pause loop (`$000918`-`$000926`) spins
+  inside that run. The floor run yields frames through `glue_check_vblank` as
+  generated code does, so the game kept running, but `M68KI_INSN_GUARD`
+  (50,000,000) counted every instruction since the start of the run. After
+  that many instructions the run stopped with `M68KI_HALT_GUARD`, and
+  `$004F5E` was declined and blacklisted. Every later call was a no-op.
+- Fix in `runner/m68k_interp.c`: the guard counts instructions since the last
+  presented frame (`g_frame_count`, advanced by the scheduler). Every run
+  entry resets it. A loop that stops the frames still trips after 50,000,000
+  instructions. `g_m68ki_insn_count` still counts the whole run for the
+  floor statistics.
+- Check: Panorama Cotton rebuilt; a script paused for 8,000 frames, then
+  unpaused. The unfixed build declined `$004F5E` (status 2 at `$000926`) and
+  stayed on "PAUSE". The fixed build declined nothing and resumed play (score
+  600 to 1,200 over the next 300 frames), with 0 dispatch misses.

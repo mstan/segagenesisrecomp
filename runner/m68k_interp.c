@@ -34,6 +34,24 @@ uint64_t g_m68ki_retired_capsule_returns = 0;
 int g_m68ki_rte_exit = 0;   /* Local change: see m68k_interp.h */
 int g_m68ki_exit_rte = 0;
 
+/* Local change: the anti-runaway guard counts instructions since the last
+ * presented frame, not since the start of the run. A floor run reaches
+ * glue_check_vblank like generated code, so a routine that waits across frames
+ * (Panorama Cotton's pause loop at $000918 runs inside the floor-run state
+ * routine $004F5E) keeps the frames advancing and is not a runaway. Counting
+ * the whole run tripped the guard after about a minute of pause; the routine
+ * was then declined and blacklisted, and the game stayed frozen after
+ * unpausing. A loop that stops the frames still trips after
+ * M68KI_INSN_GUARD instructions. */
+extern uint64_t g_frame_count;
+static uint64_t s_guard_frame, s_guard_insns;
+static void insn_guard_reset(void) { s_guard_frame = g_frame_count; s_guard_insns = 0; }
+static int insn_guard_tripped(void)
+{
+    if (g_frame_count != s_guard_frame) insn_guard_reset();
+    return ++s_guard_insns > M68KI_INSN_GUARD;
+}
+
 /* Coverage discovery (see header): distinct call/jump targets this run. */
 uint32_t g_m68ki_discover[M68KI_MAX_DISCOVER];
 int      g_m68ki_discover_count = 0;
@@ -1419,12 +1437,14 @@ M68kiStatus m68k_interp_step(void) {
 M68kiStatus m68k_interp_run(uint32_t entry_pc, uint32_t stop_pc) {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
+    insn_guard_reset();
     g_m68ki_discover_count = 0;
 
     while (g_cpu.PC != (stop_pc & 0xFFFFFFu)) {
         M68kiStatus st = m68k_interp_step();
         if (st != M68KI_OK) return st;
-        if (++g_m68ki_insn_count > M68KI_INSN_GUARD) {
+        ++g_m68ki_insn_count;
+        if (insn_guard_tripped()) {
             g_m68ki_bad_pc = g_cpu.PC; return M68KI_HALT_GUARD;
         }
     }
@@ -1465,6 +1485,7 @@ M68kiStatus m68k_interp_run(uint32_t entry_pc, uint32_t stop_pc) {
 M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
+    insn_guard_reset();
     g_m68ki_discover_count = 0;
     if (out_exit_pc) *out_exit_pc = 0;
 
@@ -1533,7 +1554,8 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
         g_cpu.PC = next & 0xFFFFFFu;
         interp_account_cycles(&ins);
 
-        if (++g_m68ki_insn_count > M68KI_INSN_GUARD) {
+        ++g_m68ki_insn_count;
+        if (insn_guard_tripped()) {
             g_m68ki_bad_pc = g_cpu.PC; return M68KI_HALT_GUARD;
         }
     }
@@ -1543,6 +1565,7 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
 M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t addr)) {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
+    insn_guard_reset();
     g_m68ki_discover_count = 0;
     const uint32_t entry_sp = g_cpu.A[7] & 0xFFFFFFu;
     for (;;) {
@@ -1605,6 +1628,7 @@ M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t add
 M68kiStatus m68k_interp_run_handler(uint32_t entry_pc) {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
+    insn_guard_reset();
     g_m68ki_discover_count = 0;
 
     int depth = 0;
@@ -1659,7 +1683,8 @@ M68kiStatus m68k_interp_run_handler(uint32_t entry_pc) {
         else if (ins.mnemonic == MN_RTE && trap_depth > 0)
             trap_depth--;
 
-        if (++g_m68ki_insn_count > M68KI_INSN_GUARD) {
+        ++g_m68ki_insn_count;
+        if (insn_guard_tripped()) {
             g_m68ki_bad_pc = g_cpu.PC; return M68KI_HALT_GUARD;
         }
     }
@@ -1692,6 +1717,7 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
 {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
+    insn_guard_reset();
     g_m68ki_discover_count = 0;
     if (out_exit_pc) *out_exit_pc = 0;
 
@@ -1759,7 +1785,8 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
         else if (ins.mnemonic == MN_RTE && trap_depth > 0)
             trap_depth--;
 
-        if (++g_m68ki_insn_count > M68KI_INSN_GUARD) {
+        ++g_m68ki_insn_count;
+        if (insn_guard_tripped()) {
             g_m68ki_bad_pc = g_cpu.PC; return M68KI_HALT_GUARD;
         }
     }
