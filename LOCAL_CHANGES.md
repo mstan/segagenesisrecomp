@@ -937,3 +937,39 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   notes instead of short broadband blips. Not yet confirmed by listening.
 - The same routine is in Shadow Dancer (`$062E50`) and The Revenge of
   Shinobi (`$078BFE`). Those ports have not been rebuilt.
+
+## Fixed: Panorama Cotton's stage 1 sky streaked; H-int expiries with IE1 off were dropped (10 Dec 2026)
+
+- Symptom: in stage 1 gameplay, vertical streaks over the left part of the
+  sky, red tile fragments near the horizon, and no bottom status bar
+  (EXP / COTTON / SPEED / MAGIC).
+- Not the renderer and not the CPU: the all-interpreter LLE build produced
+  the same per-line VSRAM writes and the same picture. A separate Python
+  renderer fed the same VRAM dump and VSRAM log also reproduced it.
+- Cause: the game drives the playfield with a chain of H-int handlers through
+  its RAM trampoline at `$FF880C`. The V-int (`$5520`) loads A6 with a
+  per-line scroll table and skips to entry 24. The first H-int (`$5690`) only
+  advances the chain. The second (`$569C`) writes reg 10 = 0, and from then on
+  `$56B0` writes one table entry to VSRAM per line, so entry N lands on line N.
+  At the end of the playfield the handler writes `$8004` (IE1 off) with reg
+  10 still 0, so the counter keeps expiring on every remaining active line.
+  On hardware that request stays pending. When the V-int writes `$8014`, the
+  first H-int is taken during vblank, the second at line 11, and the per-line
+  writes start at line 24. The runner raised the H-int only if IE1 was on at
+  the moment of expiry. That dropped the pending request, so the chain started
+  one H-int late (lines 11, 23, 35), and the table was applied 11 lines low.
+  Plane B's "stretch" default then showed a cloud row instead of its blank
+  row 8. The object bands sampled pattern data at plane B rows 29+ (the red
+  fragments), and the chain never reached the bottom status bar.
+- Fix: `gvdp_begin_scanline` (`runner/video/genesis_vdp.c`) now reports an
+  expiry with IE1 off as `GVDP_IRQ_HBLANK_PENDING`. `machine_run_frame_ex`
+  (`runner/video/genesis_machine.c`) passes it to `glue_own_interrupt(4)`,
+  which already latches a request while IE1 is off and delivers it through
+  `glue_own_hint_service_latched` once IE1 and the SR mask allow. This matches
+  Genesis Plus GX's `hint_pending`. The Sega CD machine (`runner/cd/machine.c`)
+  ignores the new bit, so its behaviour is unchanged. `sizeof(GVDP)` is
+  unchanged.
+- Check: Panorama Cotton rebuilt; scripted run to frame 1801, 0 dispatch
+  misses. Captures from frame 920 on show a clean sky, the horizon, enemies
+  and the bottom status bar, in both the native and the LLE builds. Not yet
+  confirmed in play by the user, and other H-int games have not been re-run.

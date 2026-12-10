@@ -336,7 +336,17 @@ const char *gvdp_plane_implementation(void);
  * of interrupts that should fire this line. */
 /* Local change: GVDP_IRQ_Z80 is the Z80's vblank INT, raised at every vblank
  * whatever reg 1's V-int enable says (that bit gates the 68K's level 6 only). */
-enum { GVDP_IRQ_HBLANK = 1, GVDP_IRQ_VBLANK = 2, GVDP_IRQ_Z80 = 4 };
+/* Local change: GVDP_IRQ_HBLANK_PENDING is an H-int counter expiry while
+ * reg 0's IE1 is off. The VDP keeps that request pending and the 68K takes it
+ * as soon as IE1 is set again (Genesis Plus GX's hint_pending works the same
+ * way). Panorama Cotton depends on it: its last per-line H-int turns IE1 off
+ * with reg 10 = 0, the counter keeps expiring, and the V-int's $8014 write
+ * takes one H-int during vblank. Without it the H-int chain starts one H-int
+ * late and its per-line scroll table is applied 11 lines low (streaks and
+ * stray tiles over the stage 1 sky). Callers that do not latch requests may
+ * ignore it. */
+enum { GVDP_IRQ_HBLANK = 1, GVDP_IRQ_VBLANK = 2, GVDP_IRQ_Z80 = 4,
+       GVDP_IRQ_HBLANK_PENDING = 8 };
 unsigned gvdp_begin_scanline(GVDP *v, int line);
 
 #endif /* GENESIS_VDP_H */

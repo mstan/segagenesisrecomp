@@ -507,7 +507,9 @@ unsigned gvdp_begin_scanline(GVDP *v, int line)
         /* H-int counter: reloads with reg[10] and fires when it underflows. */
         if (v->hint_counter == 0) {
             v->hint_counter = REG_HINT_RATE(v);
-            if (MODE1_HINT_ON(v)) irq |= GVDP_IRQ_HBLANK;
+            /* Local change: an expiry with IE1 off stays pending on hardware
+             * and is taken once IE1 is set again; see GVDP_IRQ_HBLANK_PENDING. */
+            irq |= MODE1_HINT_ON(v) ? GVDP_IRQ_HBLANK : GVDP_IRQ_HBLANK_PENDING;
         } else {
             v->hint_counter--;
         }

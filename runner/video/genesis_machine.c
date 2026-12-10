@@ -822,7 +822,9 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
         /* IRQ4 follows the completed active scanline. Its palette/plane
          * writes affect the next row, including a counter of223 used to
          * prepare an offscreen water palette after the last visible row. */
-        if (irq & GVDP_IRQ_HBLANK) {
+        /* Local change: an expiry with IE1 off goes through the same call,
+         * which latches it until IE1 is on (glue_own_hint_service_latched). */
+        if (irq & (GVDP_IRQ_HBLANK | GVDP_IRQ_HBLANK_PENDING)) {
             stage = gstage_enter_fine(GSTAGE_M68K);
             glue_own_interrupt(4, &m->vdp);
             gstage_leave_fine(stage);
