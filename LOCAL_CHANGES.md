@@ -1056,3 +1056,37 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   Vermilion and Thunder Force III and IV boot and play their attract loops
   to frame 4200 with 0 misses and no stack-reset restarts. Not yet confirmed
   in play by the user.
+
+## Fixed: stale tiles in the sky over Gunstar Heroes' red ninja; V-ints now nest inside long V-int handlers (10 Dec 2026)
+
+- Symptom: in the attract intro, when the view scrolls up to the red ninja on
+  the rooftop, the sky showed blocks of old building tiles for about 20
+  frames before they cleared.
+- Cause: Gunstar Heroes runs its game logic from the V-int handler (`$000BB2`):
+  with its busy flag `$F704` set it clears it, lowers the mask with
+  `MOVE #$2300,SR` and runs the logic. The main program is only a loop at
+  `$000434` that runs the background art loader (`$002506`). Loading a scene
+  inside the logic unpacks art for millions of cycles (22.4M at frame 524,
+  21.6M at frame 1181). On a 68000 the V-ints that come due meanwhile are taken
+  inside the handler and, finding `$F704` clear, only update the display and
+  sound. The runner ran the handler atomically: no V-int was taken during it,
+  the logic resumed on the next wall frame, and the main program stayed
+  blocked about 170 frames by the raster debt. The intro script ran that far
+  ahead of the background loader, which only started unpacking the sky art
+  (16 tiles per batch from `$FFB600`) at frame 1487, after the sky had
+  scrolled into view.
+- Fix in `runner/glue.c`: during an atomic V-int service, once the handler's
+  elapsed cycles reach the next V-int point and its mask is below 6,
+  `glue_check_vblank` delivers a nested V-int there
+  (`own_deliver_nested_vint`: frame area below A7 saved and restored, the
+  generated RTE raises only a local flag, registers kept as after a normal
+  RTE). Each nested V-int adds one to `s_nested_vint_credit`, and the
+  scheduler skips that many later wall-frame V-ints, since their time was
+  spent inside the handler. The credit clears when the debt is paid, on a
+  fiber restart, and travels in the rollback scheduler state. Not done from
+  an interpreter run or in the LLE profile. Handlers that keep the mask at 6
+  behave as before.
+- Check: Gunstar Heroes rebuilt; attract intro to frame 2700, 0 dispatch
+  misses. The intro now holds on black during its loads, and the sky is
+  clean through the scroll to the ninja. The intro music plays without gaps
+  from the end of the logos.

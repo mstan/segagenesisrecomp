@@ -835,6 +835,9 @@ static uint32_t s_irq_cycle_debt = 0;
  * raster debt. A second level-6 interrupt cannot be accepted while the real
  * 68000 would still be inside the previous level-6 handler. */
 static int s_irq_cycle_debt_level = 0;
+/* Local change: scheduler V-ints already taken nested inside the last
+ * V-int handler (see own_deliver_nested_vint). */
+static uint32_t s_nested_vint_credit = 0;
 /* g_audio_cycle_counter value at the last budget drain (see
  * check_cycle_budget — the budget drains by real elapsed 68K cycles). */
 #if SONIC_REVERSE_DEBUG
@@ -894,6 +897,7 @@ void glue_run_game_chunk(uint32_t cycles)
         cycles -= s_irq_cycle_debt;
         s_irq_cycle_debt = 0;
         s_irq_cycle_debt_level = 0;
+        s_nested_vint_credit = 0;   /* Local change: the handler's time has passed */
     }
 
     s_chunk_cycles = cycles;
@@ -1076,6 +1080,25 @@ static uint32_t irq_delivery_stack(void)
 static uint32_t s_svc_cyc0  = 0;
 static uint16_t s_svc_line0 = 0;
 
+/* Local change: V-ints nested in a long atomic V-int handler. A V-int handler
+ * may lower the interrupt mask and run for many frames. Gunstar Heroes runs
+ * its game logic from the V-int with MOVE #$2300,SR, and loading a scene
+ * there unpacks art for about 170 frames. On a 68000 the V-ints that come due
+ * meanwhile are taken inside it; Gunstar's handler sees its busy flag ($F704
+ * clear) and only updates the display and sound. Run atomically, the long
+ * handler took no V-ints: the logic resumed on the next wall frame, while the
+ * main program (Gunstar's background art loader) stayed blocked for those 170
+ * frames by the raster debt. The intro script ran about 170 frames ahead of
+ * the loader, so the sky over the red ninja showed stale tiles until the
+ * loader caught up. Now a V-int that comes due while the handler runs with
+ * the mask below 6 is delivered nested at that point (glue_check_vblank), and
+ * the scheduler skips one later wall-frame V-int for each, since its time was
+ * spent inside the handler (s_nested_vint_credit). */
+static int      s_svc_vint = 0;            /* the atomic service is a V-int */
+static uint32_t s_svc_vint_next = 0;       /* its elapsed cycles at the next V-int */
+static int      s_nested_vint_depth = 0;
+static int      s_in_floor;                /* defined with the floor below */
+
 /* Local change: interrupt handlers that do not return to the interrupted
  * code (see irq_redirected at the end of this file). */
 static int      s_irq_rte_seen = 0;      /* the handler ended with RTE */
@@ -1151,6 +1174,12 @@ static void own_deliver_vint(GVDP *vdp)
      * through the handler). See s_irq_cycle_debt. */
     uint32_t cyc_before = g_audio_cycle_counter;
     s_svc_cyc0 = cyc_before; s_svc_line0 = vdp->scanline;   /* Local change */
+    {   /* Local change: see s_nested_vint_credit */
+        enum { LINES = 262, LINE_CYCLES = 488 };
+        int lines = (gvdp_screen_height(vdp) - (int)vdp->scanline + LINES) % LINES;
+        s_svc_vint = 1;
+        s_svc_vint_next = (uint32_t)(lines ? lines : LINES) * LINE_CYCLES;
+    }
     if(precise) { g_audio_cycle_counter+=44; g_cycle_accumulator+=44; }
 #ifdef GEN_DEV_TRACE
     /* Snapshot the VBlank routine byte BEFORE the handler consumes it — the
@@ -1204,6 +1233,7 @@ static void own_deliver_vint(GVDP *vdp)
     vdp->in_vblank = saved_vb;
     g_rte_pending_ptr = saved_rte_ptr; g_rte_pending = 0;
     s_in_vblank_service = 0;
+    s_svc_vint = 0;   /* Local change */
     s_irq_deliveries++;   /* Local change: wakes STOP */
     uint32_t return_pc=saved.PC;
     uint16_t return_sr=saved.SR;
@@ -1221,6 +1251,48 @@ static void own_deliver_vint(GVDP *vdp)
     recomp_interrupt_context_leave(saved_split_sp_popped);
     s_game_yielded_vblank = 0;
     if (irq_redirect) irq_redirect_restart(&irq_after);   /* Local change */
+}
+
+/* Local change: a V-int taken inside the atomic V-int service (see
+ * s_nested_vint_credit). The 68000 pushes its frame on the stack the outer
+ * handler is using and raises the mask to 6; as in own_deliver_vint the frame
+ * area below A7 is saved and restored around the call, and the generated RTE
+ * only raises a local flag. The outer service keeps its raster debt, audio
+ * stamp base and VDP state: the nested handler's cycles are part of the outer
+ * handler's elapsed cycles already. */
+static void own_deliver_nested_vint(void)
+{
+    const uint32_t STK = irq_delivery_stack();
+    uint32_t byteoff = (STK - 256u) & 0xFFFFu;
+    uint8_t save[256];
+    M68KState saved = g_cpu;
+    int saved_split_sp_popped = recomp_interrupt_context_enter();
+    for (int i = 0; i < 256; i++) save[i] = g_ram[(byteoff + i) & 0xFFFFu];
+    g_cpu.A[7] = STK;
+    g_cpu.SR = (uint16_t)((g_cpu.SR & ~0x0700u) | 0x2600u);
+    int *const saved_rte_ptr = g_rte_pending_ptr;
+    const int saved_rte = *g_rte_pending_ptr;
+    const uint32_t saved_entry_sp = s_irq_entry_sp;
+    const int saved_rte_seen = s_irq_rte_seen;
+    const uint32_t saved_rte_pc = s_irq_rte_pc, saved_rte_sp = s_irq_rte_sp;
+    g_rte_pending_ptr = &s_rte_dummy; g_rte_pending = 0;
+    s_irq_entry_sp = STK & 0xFFFFFFu;
+    s_irq_rte_seen = 0;
+    ++s_nested_vint_depth;
+    if (g_game_spec.call_vblank) g_game_spec.call_vblank();
+    --s_nested_vint_depth;
+    M68KState after = g_cpu;
+    const int keep = irq_rte_returned(STK);
+    for (int i = 0; i < 256; i++) g_ram[(byteoff + i) & 0xFFFFu] = save[i];
+    g_cpu = saved;
+    if (keep) irq_keep_registers(&after);
+    s_irq_entry_sp = saved_entry_sp;
+    s_irq_rte_seen = saved_rte_seen;
+    s_irq_rte_pc = saved_rte_pc; s_irq_rte_sp = saved_rte_sp;
+    g_rte_pending_ptr = saved_rte_ptr; *g_rte_pending_ptr = saved_rte;
+    recomp_interrupt_context_leave(saved_split_sp_popped);
+    s_irq_deliveries++;
+    s_nested_vint_credit++;
 }
 
 /* STAGE 1: run the V-int/H-int handler ON THE GAME FIBER, budget-interleaved
@@ -1291,6 +1363,13 @@ void glue_own_interrupt(int level, GVDP *vdp)
     if (s_irq_in_progress) {
         if (level == 6) s_own_vint_latched = 1;
         if (level == 4) s_own_hint_latched = 1;
+        return;
+    }
+    /* Local change: this V-int was taken inside the last V-int handler (see
+     * s_nested_vint_credit). */
+    if (level == 6 && s_nested_vint_credit) {
+        s_nested_vint_credit--;
+        s_own_vint_latched = 0;
         return;
     }
     int imask = (g_cpu.SR >> 8) & 7;
@@ -1804,6 +1883,18 @@ void glue_check_vblank(void)
      * the Z80 and lets the scheduler fire V-int via its own path (no doubling).
      * Well-behaved games yield every frame (g_cycle_accumulator resets in
      * glue_end_of_wall_frame) and never reach this. */
+    /* Local change: a V-int due inside a V-int handler that lowered the mask
+     * (see s_nested_vint_credit). Not from an interpreter run: a nested floor
+     * run would be declined. */
+    if (s_svc_vint && s_in_vblank_service && !s_nested_vint_depth && !s_in_floor &&
+        !genesis_force_interp() && ((g_cpu.SR >> 8) & 7) < 6) {
+        const uint32_t elapsed = g_audio_cycle_counter - s_svc_cyc0;
+        if (elapsed >= s_svc_vint_next) {
+            do s_svc_vint_next += NTSC_CYCLES_PER_WALL_FRAME;
+            while (s_svc_vint_next <= elapsed);
+            own_deliver_nested_vint();
+        }
+    }
     if (s_interleave_active && !s_in_vblank_service
         && g_cycle_accumulator >= 2u * NTSC_CYCLES_PER_WALL_FRAME) {
         check_cycle_budget();
@@ -1943,6 +2034,7 @@ void glue_restart_game_fiber(uint32_t resume_pc)
     s_chunk_cycles = 0;
     s_irq_cycle_debt = 0;
     s_irq_cycle_debt_level = 0;
+    s_nested_vint_credit = 0;   /* Local change */
     s_watchdog_counter = 0;
     s_vblank_fired_this_frame = 0;
     s_vblank_executed_this_frame = 0;
@@ -3098,6 +3190,7 @@ typedef struct GlueRbSched {
     int32_t  irq_in_progress, cycle_budget, game_yielded_vblank;
     uint32_t irq_cycle_debt;
     int32_t  irq_cycle_debt_level;
+    uint32_t nested_vint_credit;   /* Local change */
     uint32_t budget_cyc_seen;
     int32_t  game_yielded_break, interleave_active;
     uint32_t chunk_cycles;
@@ -3150,6 +3243,7 @@ size_t glue_rb_sched_save(void *dst, size_t cap)
     s.game_yielded_vblank  = s_game_yielded_vblank;
     s.irq_cycle_debt       = s_irq_cycle_debt;
     s.irq_cycle_debt_level = s_irq_cycle_debt_level;
+    s.nested_vint_credit   = s_nested_vint_credit;   /* Local change */
     s.budget_cyc_seen      = s_budget_cyc_seen;
 #if SONIC_REVERSE_DEBUG
     s.game_yielded_break   = s_game_yielded_break;
@@ -3210,6 +3304,7 @@ int glue_rb_sched_load(const void *src, size_t len)
     s_game_yielded_vblank       = s.game_yielded_vblank;
     s_irq_cycle_debt            = s.irq_cycle_debt;
     s_irq_cycle_debt_level      = s.irq_cycle_debt_level;
+    s_nested_vint_credit        = s.nested_vint_credit;   /* Local change */
     s_budget_cyc_seen           = s.budget_cyc_seen;
 #if SONIC_REVERSE_DEBUG
     s_game_yielded_break        = s.game_yielded_break;
