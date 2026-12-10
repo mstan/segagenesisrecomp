@@ -650,7 +650,8 @@ That build ships no source, so the item list was taken from its executable.
   any handler without RTE aborted with "returned without RTE". Aero Blasters
   (Japan) uses TRAP #2 (`$07EE0C`: `ANDI #$F8FF,SR; ADDQ.L #2,A7 ... RTS`)
   as a subroutine call and aborted at boot. Handlers that leave the stack in
-  any other shape still abort.
+  any other shape abort; the 10 Dec 2026 fix at the end of this file
+  replaces the shape check with faithful 68000 RTS emulation.
 
 ## Added: Controls section in the ESC menu (5 Dec 2026)
 
@@ -1109,3 +1110,31 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
 - Check: TF3 rebuilt; scripted START reaches Stage Select, the mission
   screen and gameplay, one `[IRQ]` redirect to $060FA2, 0 dispatch misses.
   Thunder Force IV booted to frame 2700: 0 misses, no redirects.
+
+## Fixed: Aero Blasters (Japan) aborted at boot: TRAP handlers return with RTS on any stack shape (10 Dec 2026)
+
+- Symptom: Aero Blasters (Japan) aborted at boot: `[TRAP] handler $07EDDE
+  for vector 33 returned without RTE - abort`. The 5 Dec fix covered the
+  TRAP #2 shape ($07EE0C), but the game's task scheduler yields with TRAP #1,
+  which leaves the stack differently.
+- Cause: the cooperative task scheduler's TRAP #1 handler ($07EDDE) stashes
+  the return PC in the current task frame (read via $FFF408), consumes the
+  caller's argument long, walks the tasks on the scheduler stack ($FFF000)
+  and ends with RTS at A7 = frame_sp+10. `m68k_trap_exception` accepted a
+  handler without RTE only when A7 was back at the return slot (frame_sp+2);
+  any other shape aborted. The interpreter floor does no shape check - its
+  TRAP pushes [pc][SR] and its RTS pops [A7], as a 68000 does - so the same
+  code survived interpreted (the refine run reached frame 1201) and aborted
+  natively.
+- Fix in `runner/glue.c` (`m68k_trap_exception`): a handler that returns
+  without RTE now emulates the 68000 for any stack shape: pop the long at A7
+  (24-bit), advance A7 past it, resume natively when it is the TRAP's return
+  address and otherwise continue at it (`trap_continue_at`). This subsumes
+  the 5 Dec TRAP #2 case and changes only paths that aborted before, so the
+  native and interpreted paths agree.
+- Check: Aero Blasters (Japan) rebuilt; boot passes the old abort point and
+  keeps running (free run 863 log lines vs 210 before, no TRAP messages),
+  and the refine input script completes with `[input_script] EXIT 0 at
+  frame 1201` as the pre-fix interpreted run did, now 87% native. One
+  dispatch miss ($000000, frame 16) was taken by the floor in every run of
+  this build; the game continued and completed.

@@ -3793,22 +3793,23 @@ int m68k_trap_exception(uint8_t vec, uint32_t return_pc)
     recomp_call_addr(handler);
     g_split_sp_popped = saved_split;
     g_rte_pending_ptr = saved_rte_ptr;
-    /* A handler may drop the saved SR (ADDQ.L #2,A7) and return with RTS,
-     * using TRAP as a plain subroutine call (Aero Blasters' TRAP #2 at
-     * $07EE0C). Generated code leaves the RTS slot for the caller to pop, so
-     * the return PC is still on the stack. */
-    if (!trap_rte && g_cpu.A[7] == frame_sp + 2u) {
+    /* A handler may return with RTS instead of RTE, using TRAP as a plain
+     * subroutine call or a yield. Aero Blasters' TRAP #2 ($07EE0C) drops only
+     * the saved SR (ADDQ.L #2,A7), leaving the RTS slot for the caller to
+     * pop. Aero Blasters' TRAP #1 ($07EDDE) - a cooperative task scheduler -
+     * also consumes the return PC (stashing it in the task frame it reads at
+     * $FFF408) plus the caller's argument long, so A7 is frame_sp+10 at its
+     * RTS; it may also tail-RS to a resumed task's continuation. Emulate the
+     * 68000 faithfully for any stack shape: RTS pops [A7] into PC and A7
+     * advances past the slot. The interpreter floor does exactly this (its
+     * MN_RTS pops [A7] with no shape check), so the native and interpreted
+     * paths now agree. */
+    if (!trap_rte) {
         const uint32_t ret = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
-        g_cpu.A[7] += 4;
+        g_cpu.A[7] += 4u;
         if (ret == (return_pc & 0xFFFFFFu))
             return 0;
         return trap_continue_at(ret);
-    }
-    if (!trap_rte) {
-        fprintf(stderr, "[TRAP] handler $%06X for vector %u returned without RTE - abort\n",
-                (unsigned)handler, (unsigned)vec);
-        fflush(stderr);
-        abort();
     }
     if ((g_cpu.PC & 0xFFFFFFu) == (return_pc & 0xFFFFFFu))
         return 0;
