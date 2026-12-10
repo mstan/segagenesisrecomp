@@ -1090,3 +1090,22 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   misses. The intro now holds on black during its loads, and the sky is
   clean through the scroll to the ninja. The intro music plays without gaps
   from the end of the logos.
+
+## Fixed: Thunder Force III ignored START on the title; interrupt deliveries now write a real exception frame (10 Dec 2026)
+
+- Symptom: START on the title screen did nothing and the game fell into demo
+  mode, so it could not be started.
+- Cause: TF3's V-int routine ($060240, via the RAM JMP at $FFF1DC) polls the
+  pad while $FF8E54 is set; on START it clears it and writes the address from
+  $FF8E58 ($060FA2) over its own return PC at $3E(SP). The runner's plain
+  (non-precise) V-int and H-int delivery set A7 to the stack without writing
+  an exception frame, so the RTE popped stack data and `irq_redirected` had
+  to ignore any same-stack PC change. The title loop resumed.
+- Fix in `runner/glue.c`: both atomic deliveries write the frame (SR and the
+  interrupted PC) 6 bytes below the delivery stack, inside the area already
+  saved and restored. An RTE back through that frame to a different PC is
+  now a redirect (game fiber restarted there with the handler's registers).
+  The precise and interleaved paths keep the old rule.
+- Check: TF3 rebuilt; scripted START reaches Stage Select, the mission
+  screen and gameplay, one `[IRQ]` redirect to $060FA2, 0 dispatch misses.
+  Thunder Force IV booted to frame 2700: 0 misses, no redirects.

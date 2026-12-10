@@ -1132,7 +1132,7 @@ static void irq_keep_registers(const M68KState *after)
     for (int i = 0; i < 8; i++) g_cpu.D[i] = after->D[i];
     for (int i = 0; i < 7; i++) g_cpu.A[i] = after->A[i];
 }
-static int  irq_redirected(uint32_t entry_sp, uint32_t interrupted_pc);
+static int  irq_redirected(uint32_t entry_sp, uint32_t interrupted_pc, int own_frame);
 static void irq_redirect_restart(const M68KState *after);
 
 /* Local change: an interrupt taken in user mode runs its handler in
@@ -1157,7 +1157,11 @@ static void own_deliver_vint(GVDP *vdp)
     for (int i = 0; i < 256; i++) save[i] = g_ram[(byteoff + i) & 0xFFFFu];
     int precise=s_native_pc_scope;
     uint32_t exception_sp=(g_cpu.A[7]-6u)&0xFFFFFFu;   /* Local change: the SSP, also from user mode */
-    g_cpu.A[7] = precise ? exception_sp : STK;
+    /* Local change: the frame also goes on the stack in the plain delivery,
+     * below STK (inside the saved area), see irq_redirected. */
+    const uint32_t frame_sp = precise ? exception_sp : ((STK - 6u) & 0xFFFFFFu);
+    g_cpu.A[7] = frame_sp;
+    if (!precise) native_interrupt_frame_write(g_ram, frame_sp, saved.SR, saved.PC);
     s_in_vblank_service = 1;
     z80_no_progress_reset();
     if(precise) {
@@ -1200,8 +1204,8 @@ static void own_deliver_vint(GVDP *vdp)
     if (s_irq_cycle_debt)
         s_irq_cycle_debt_level = 6;
     M68KState irq_after = g_cpu;   /* Local change */
-    const int irq_keep = irq_rte_returned(precise ? exception_sp : STK);   /* Local change */
-    int irq_redirect = irq_redirected(precise ? exception_sp : STK, saved.PC);
+    const int irq_keep = irq_rte_returned(frame_sp);   /* Local change */
+    int irq_redirect = irq_redirected(frame_sp, saved.PC, !precise);
 #ifdef GEN_DEV_TRACE
     /* [IRQ-DEBT] a V-int handler owing more than one full frame of raster
      * debt freezes the main loop for multiple wall frames (and with it the
@@ -1331,7 +1335,7 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
     else            { if (g_game_spec.call_hblank) g_game_spec.call_hblank(); }
     M68KState irq_after = g_cpu;   /* Local change */
     const int irq_keep = irq_rte_returned(STK);   /* Local change */
-    int irq_redirect = irq_redirected(STK, saved.PC);
+    int irq_redirect = irq_redirected(STK, saved.PC, 0);
     g_rte_pending_ptr = saved_rte_ptr; g_rte_pending = 0;
     vdp->in_vblank = saved_vb;
     for (int i = 0; i < 256; i++) g_ram[(byteoff + i) & 0xFFFFu] = save[i];
@@ -1433,7 +1437,9 @@ void glue_own_interrupt(int level, GVDP *vdp)
         irq_enter_supervisor();   /* Local change */
         int saved_split_sp_popped = recomp_interrupt_context_enter();
         for (int i = 0; i < 256; i++) save[i] = g_ram[(byteoff + i) & 0xFFFFu];
-        g_cpu.A[7] = STK;
+        const uint32_t frame_sp = (STK - 6u) & 0xFFFFFFu;   /* Local change: see irq_redirected */
+        g_cpu.A[7] = frame_sp;
+        native_interrupt_frame_write(g_ram, frame_sp, saved.SR, saved.PC);
         s_in_vblank_service = 1;
         z80_no_progress_reset();
         /* Same audio-stamp re-base as own_deliver_vint: H-int handler chip
@@ -1454,8 +1460,8 @@ void glue_own_interrupt(int level, GVDP *vdp)
         } else
         if (g_game_spec.call_hblank) g_game_spec.call_hblank();
         M68KState irq_after = g_cpu;   /* Local change */
-        const int irq_keep = irq_rte_returned(STK);   /* Local change */
-        int irq_redirect = irq_redirected(STK, saved.PC);
+        const int irq_keep = irq_rte_returned(frame_sp);   /* Local change */
+        int irq_redirect = irq_redirected(frame_sp, saved.PC, 1);
         s_irq_cycle_debt += g_audio_cycle_counter - cyc_before;
         if (s_irq_cycle_debt && s_irq_cycle_debt_level < 4)
             s_irq_cycle_debt_level = 4;
@@ -3649,12 +3655,21 @@ void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp)
  * pushes $741E and SR, then RTE). Resuming the interrupted palette fade with
  * the handler's registers made it overwrite the handler's own JMP in RAM, and
  * the game never read the controller again. Returns 1 when the handler's RTE
- * left A7 elsewhere and went to code other than the interrupted PC. */
-static int irq_redirected(uint32_t entry_sp, uint32_t interrupted_pc)
+ * left A7 elsewhere and went to code other than the interrupted PC.
+ *
+ * A handler can also keep its stack and rewrite the return PC in its own
+ * frame. Thunder Force III's V-int ($060240) does this when START is pressed
+ * on the title: it stores the address from $FF8E58 at $3E(SP), over the PC
+ * its MOVEM sits on, to leave the title loop for the menu. The plain delivery
+ * used to set A7 to the stack without writing a frame, so the RTE popped
+ * whatever was there and a changed PC meant nothing; the title ignored START.
+ * The delivery now writes the frame (own_frame): an RTE back through it to
+ * any PC but the one written there is a redirect too. */
+static int irq_redirected(uint32_t entry_sp, uint32_t interrupted_pc, int own_frame)
 {
     if (!s_irq_rte_seen) return 0;
     s_irq_rte_seen = 0;
-    if (stack_norm(s_irq_rte_sp) == stack_norm(entry_sp + 6u)) return 0;
+    if (stack_norm(s_irq_rte_sp) == stack_norm(entry_sp + 6u) && !own_frame) return 0;
     if (!genesis_code_addr(s_irq_rte_pc) || s_irq_rte_pc == (interrupted_pc & 0xFFFFFFu))
         return 0;
     if (!s_main_fiber || !s_game_fiber || !s_game_running || s_state_parked ||
