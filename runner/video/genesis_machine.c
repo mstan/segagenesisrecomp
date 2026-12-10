@@ -324,6 +324,7 @@ typedef struct MachineRbTail {
     uint32_t snd_line;
     uint32_t pending_stall;   /* VDP DMA stall owed to the 68K */
     uint32_t unlimited_sprites; /* game-set sprite-limit bypass (status flags) */
+    uint32_t fifo_backlog, fifo_time;   /* Local change: VDP write FIFO */
 } MachineRbTail;
 
 static void machine_scrub_pointers(GenesisMachine *m)
@@ -354,6 +355,7 @@ size_t machine_rb_save(void *dst, size_t cap)
     t.snd_line = (uint32_t)g_snd_line;
     t.pending_stall = gvdp_rb_pending_stall();
     t.unlimited_sprites = (uint32_t)gvdp_unlimited_sprites();
+    gvdp_rb_fifo(&t.fifo_backlog, &t.fifo_time);   /* Local change */
     memcpy(o, &t, sizeof t);
     o += sizeof t;
 #ifdef GENESIS_Z80_RECOMP
@@ -387,6 +389,7 @@ int machine_rb_load(const void *src, size_t len)
     g_snd_line = t.snd_line;
     gvdp_rb_set_pending_stall(t.pending_stall);
     gvdp_set_unlimited_sprites((int)t.unlimited_sprites);
+    gvdp_rb_set_fifo(t.fifo_backlog, t.fifo_time);   /* Local change */
 #ifdef GENESIS_Z80_RECOMP
     memcpy(&g_z80, i, sizeof g_z80);
     z80_recomp_mirror_to_interpreter(&g_machine.z80);

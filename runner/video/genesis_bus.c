@@ -487,7 +487,11 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
         return;
     }
     if (a >= 0xC00000u && a < 0xC00010u) {                          /* VDP      */
-        if (a < 0xC00004u)      gvdp_write_data(b->vdp, v);
+        if (a < 0xC00004u) {
+            /* Local change: wait for a VDP write FIFO entry. */
+            gvdp_cpu_data_write_timing(b->vdp, g_audio_cycle_counter);
+            gvdp_write_data(b->vdp, v);
+        }
         else if (a < 0xC00008u) gvdp_write_control(b->vdp, v);
         /* A control write that triggered a 68K->VDP DMA froze the 68K for the
          * transfer — charge those cycles to the recompiled CPU's accounting. */

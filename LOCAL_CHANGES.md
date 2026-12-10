@@ -996,3 +996,31 @@ previous exe is kept beside each one as `GenesisPort.before-fix.exe`
   unpaused. The unfixed build declined `$004F5E` (status 2 at `$000926`) and
   stayed on "PAUSE". The fixed build declined nothing and resumed play (score
   600 to 1,200 over the next 300 frames), with 0 dispatch misses.
+
+## Fixed: a black bar across Sol-Deace's attract-mode planet; 68K data-port writes now wait for the VDP write FIFO (10 Dec 2026)
+
+- Symptom: in Sol-Deace's attract story, a black bar crossed the planet
+  (plane B tile row 9, columns 5-31 left empty).
+- Cause: the runner charged no time for 68K writes to the VDP data port. On
+  hardware they queue in a four-entry FIFO that drains only at the VDP's
+  external access slots: 16 (H32) or 18 (H40) per active line, two per VRAM
+  word. A CPU loop that writes faster waits on the FIFO, so a VRAM upload in
+  active display runs at about 8 words per line in H32. Sol-Deace uploads
+  6,144 pattern words (guarded from its H-int by `$9F66`), then fills the
+  planet map without that guard. At CPU speed the upload ended early, so the
+  fill ran across line 112. There the H-int (`$000A36`) writes a VDP register
+  through the control port, which resets the address/code latch, and the
+  rest of row 9 was lost.
+- Fix in `runner/video/genesis_vdp.c` (`gvdp_cpu_data_write_timing`), called
+  from the data-port branch of `gbus_write16` (`runner/video/genesis_bus.c`):
+  a backlog of queued work in 68K cycles, drained by elapsed cycles. Past
+  four entries the write waits, and the wait is charged through the same
+  path as 68K-to-VDP DMA (`gvdp_consume_68k_stall`). In blanking (166/205
+  slots per line) the FIFO never fills. The state lives outside `GVDP`
+  (the save-state layout is unchanged), resets with the VDP, and travels in
+  the rollback tail (`runner/video/genesis_machine.c`).
+- Check: Sol-Deace rebuilt; attract frames 0-7700, 0 dispatch misses. The
+  planet is whole from the story through the title and demo. Thunder Force
+  III and IV attract loops (to frame 5400) look normal, with 0 misses.
+  Panorama Cotton was not re-run: its port folder is no longer under
+  `.local/ports`. Not yet confirmed by the user.

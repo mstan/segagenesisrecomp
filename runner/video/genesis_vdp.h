@@ -204,6 +204,12 @@ uint16_t gvdp_peek_status(const GVDP *v);
 uint32_t gvdp_rb_pending_stall(void);
 void     gvdp_rb_set_pending_stall(uint32_t v);
 uint32_t gvdp_consume_68k_stall(GVDP *v);
+/* Local change: charge a 68K data-port write's wait for the VDP write FIFO
+ * (see genesis_vdp.c). Call before gvdp_write_data with the 68K cycle
+ * counter; the wait is added to the stall gvdp_consume_68k_stall returns. */
+void     gvdp_cpu_data_write_timing(GVDP *v, uint32_t now_68k_cycles);
+void     gvdp_rb_fifo(uint32_t *backlog, uint32_t *time);
+void     gvdp_rb_set_fifo(uint32_t backlog, uint32_t time);
 
 /* ---- Always-on VDP event ring ---------------------------------------------
  * Port-level flight recorder: every register write, completed control

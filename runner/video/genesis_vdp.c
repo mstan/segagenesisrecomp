@@ -108,6 +108,7 @@ enum {
 /* 68K freeze cycles owed by the last 68K->VDP DMA (see header note on why
  * this lives outside the GVDP struct). */
 static uint32_t s_pending_68k_stall = 0;
+static uint32_t s_fifo_backlog = 0, s_fifo_time = 0;   /* Local change: see gvdp_cpu_data_write_timing */
 
 /* ---- Lifecycle ------------------------------------------------------------ */
 void gvdp_init(GVDP *v)
@@ -133,6 +134,7 @@ void gvdp_reset(GVDP *v)
     v->scanline = 0;
     v->dma_fill_pending = 0;
     s_pending_68k_stall = 0;
+    s_fifo_backlog = s_fifo_time = 0;   /* Local change */
     /* Sensible auto-increment default; games set it explicitly. */
     if (REG_AUTOINC(v) == 0) REG_AUTOINC(v) = 2;
 }
@@ -310,6 +312,53 @@ uint32_t gvdp_consume_68k_stall(GVDP *v)
     s_pending_68k_stall = 0;
     return s;
 }
+
+/* Local change: the VDP write FIFO for 68K data-port writes. Each write
+ * queues in a four-entry FIFO that the VDP drains at its external access
+ * slots. During active display there are only 16 (H32) or 18 (H40) slots per
+ * line, and a VRAM word takes two of them (the VRAM bus is a byte wide).
+ * CRAM and VSRAM words take one. A CPU loop that writes faster than that fills
+ * the FIFO and then waits for a free entry, so a VRAM upload during active
+ * display runs at about 8 words per line in H32 instead of at CPU speed.
+ * The runner charged nothing for data-port writes, so such loops ran about
+ * twice as fast as on hardware. Sol-Deace's attract mode depends on it: after
+ * a 6,144-word pattern upload (guarded from its H-int) it fills the planet
+ * map without a guard. Finishing early put the fill under the line-112
+ * H-int, whose register write dropped the rest of a map row (the black bar
+ * over the planet). In blanking there are 166/205 slots per line, so the
+ * FIFO never stalls the CPU.
+ * State: the queued work in 68K cycles, and the 68K cycle counter at the
+ * last update (declared with s_pending_68k_stall). */
+
+void gvdp_cpu_data_write_timing(GVDP *v, uint32_t now)
+{
+    enum { FIFO_DEPTH = 4, CYCLES_PER_LINE = 488 };
+    if (v->dma_fill_pending) return;          /* the write starts a VRAM fill */
+    if (now < s_fifo_time) s_fifo_backlog = 0;   /* counter restarted: drained */
+    else {
+        uint32_t elapsed = now - s_fifo_time;
+        s_fifo_backlog = s_fifo_backlog > elapsed ? s_fifo_backlog - elapsed : 0;
+    }
+    s_fifo_time = now;
+    int blanked = !MODE2_DISPLAY_ON(v) || v->in_vblank ||
+                  (int)v->scanline >= gvdp_screen_height(v);
+    uint32_t per_line = blanked ? (MODE4_H40(v) ? 205u : 166u)
+                                : (MODE4_H40(v) ? 18u : 16u);
+    uint32_t slots = (v->code & 0x0F) == CODE_VRAM_WRITE ? 2u : 1u;
+    uint32_t cost = (CYCLES_PER_LINE * slots + per_line - 1u) / per_line;
+    s_fifo_backlog += cost;
+    if (s_fifo_backlog > FIFO_DEPTH * cost) {
+        uint32_t wait = s_fifo_backlog - FIFO_DEPTH * cost;
+        s_pending_68k_stall += wait;          /* paid by the bus, like DMA */
+        s_fifo_backlog -= wait;
+        s_fifo_time += wait;
+    }
+}
+
+void gvdp_rb_fifo(uint32_t *backlog, uint32_t *time)
+{ *backlog = s_fifo_backlog; *time = s_fifo_time; }
+void gvdp_rb_set_fifo(uint32_t backlog, uint32_t time)
+{ s_fifo_backlog = backlog; s_fifo_time = time; }
 
 static void dma_run_vram_copy(GVDP *v)
 {
