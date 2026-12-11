@@ -12,6 +12,12 @@ typedef struct GenesisLoadHold {
     int source, slot, fired;
 } GenesisLoadHold;
 
+/* Local change: how long a hold must last before the state loads, in ms
+ * (settings.ini [controller.states] load_hold, seconds). Defaults to
+ * GENESIS_LOAD_HOLD_MS; 0 loads on the first update of a hold. */
+void genesis_load_hold_set_duration_ms(unsigned ms);
+unsigned genesis_load_hold_duration_ms(void);
+
 void genesis_load_hold_cancel(GenesisLoadHold *hold);
 void genesis_load_hold_begin(GenesisLoadHold *hold, int source, int slot,
                              uint64_t now_ms);

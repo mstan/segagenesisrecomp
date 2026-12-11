@@ -4893,6 +4893,8 @@ session_begin:;
             }
         }
 
+        /* Local change: settings.ini [controller.states] load_hold. */
+        genesis_load_hold_set_duration_ms((unsigned)(g_app_config.load_hold * 1000.0f + 0.5f));
         if (s_load_hold.source) {
             int allowed = s_load_hold_focused && !input_gameplay_blocked() &&
                           (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);

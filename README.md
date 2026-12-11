@@ -146,7 +146,7 @@ rewind. In its filmstrip, Left goes back, Right moves toward the present,
 Enter/A restores, and Esc/B cancels. The guest and audio pause while either
 overlay is open. Save-state files remain `native_save_1.bin` through
 `native_save_9.bin`; thumbnail sidecars are optional. Shift+F1–F9 still
-saves directly. Hold F1–F6 or F9 for 1.5 seconds to load; Ctrl+F7/F8 uses
+saves directly. Hold F1–F6 or F9 for 1.5 seconds (set by `load_hold`, below) to load; Ctrl+F7/F8 uses
 the same hold for slots 7/8. On a 3-button controller, LB saves slot 1 and
 holding RB loads it. A “Loading State...” notice and progress bar appear
 during the hold. Releasing early, losing focus or opening a menu cancels it;
@@ -171,12 +171,22 @@ game is closed, because a running game rewrites it from its own settings.
 | `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen; volume and output rate |
 | `[menu]` | Esc menu dimming and opacity, the cheats master switch, fullscreen cursor hide delay |
 | `[launcher]`, `[rewind]` | Skip-launcher; rewind on/off, depth and interval |
-| `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen |
+| `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen; `load_hold` |
 | `[rapid_fire]` | Rapid-fire rate per button |
 | `[input.p1]` … `[input.p6]` | Per player: device, pad type, deadzone, key and controller bindings, rapid-fire switches |
 
 Keys are stored as SDL scancode numbers and controller bindings as
 `button:N` or `axis:N:+/-`.
+
+**Load-state hold time.** `load_hold` in `[controller.states]` is how long, in
+seconds, a load-state key or button must be held before the "Loading
+State..." bar fills and the state loads. It takes a decimal number from 0 to
+10 (0 loads at once), default 1.5:
+
+```ini
+[controller.states]
+load_hold = 0.75
+```
 
 **Rapid fire.** The Esc menu's **Controls** section has **RAPID FIRE A**,
 **B**, **C**, **X**, **Y** and **Z** under the Z binding. Each switch belongs

@@ -1229,3 +1229,19 @@ Checked in The Revenge of Shinobi: holding B (keyboard X) for 2 seconds
 threw 7 shurikens at 10/s and 4 at 2/s; the rows show and toggle, and the
 switches and rates are written to settings.ini when the menu closes. Other
 ports not checked.
+
+## Added: load-state hold time in settings.ini (10 Dec 2026)
+
+- `[controller.states] load_hold = <seconds>` (decimal, 0..10, default
+  1.5) sets how long a load-state key or button must be held before the
+  "Loading State..." bar fills and the state loads. 0 loads at once.
+- `runner/load_hold.c/.h`: `genesis_load_hold_set_duration_ms()` replaces
+  the fixed `GENESIS_LOAD_HOLD_MS` in the timer and the bar (the constant
+  stays as the default, so the existing tests are unchanged).
+  `runner/main.c` sets it from `g_app_config.load_hold` every frame;
+  `runner/app_config.c/.h` read, clamp and write the value. README updated.
+
+Checked: `tests/runtime/load_hold_test.c` passes; a scratch check of 3 s
+and 0 s holds passes; a scratch Arrow Flash run read `load_hold = 3.0` and
+wrote `3.00` back when the Esc menu closed. The hold itself was not tried
+in a game.
