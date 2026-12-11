@@ -158,6 +158,52 @@ depth, and capture interval. `settings.ini` also accepts `[rewind]` keys
 `enabled`, `depth` (4–240 slots), and `interval` (1–60 guest frames).
 Defaults are 60 slots every 6 frames, about six seconds at 60 Hz.
 
+### Settings file and rapid fire
+
+The cartridge runner keeps its settings in `settings.ini`, a plain
+`[section]` / `key = value` file next to the executable (or in the folder
+`GENESIS_USER_DIR` names). The launcher and the in-game **Esc** menu write it
+when they close; a missing file or key keeps the default. Edit it while the
+game is closed, because a running game rewrites it from its own settings.
+
+| Section | Holds |
+|---------|-------|
+| `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen; volume and output rate |
+| `[menu]` | Esc menu dimming and opacity, the cheats master switch, fullscreen cursor hide delay |
+| `[launcher]`, `[rewind]` | Skip-launcher; rewind on/off, depth and interval |
+| `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen |
+| `[rapid_fire]` | Rapid-fire rate per button |
+| `[input.p1]` … `[input.p6]` | Per player: device, pad type, deadzone, key and controller bindings, rapid-fire switches |
+
+Keys are stored as SDL scancode numbers and controller bindings as
+`button:N` or `axis:N:+/-`.
+
+**Rapid fire.** The Esc menu's **Controls** section has **RAPID FIRE A**,
+**B**, **C**, **X**, **Y** and **Z** under the Z binding. Each switch belongs
+to the player chosen at the top of the section. While a button with rapid
+fire on is held, it reads pressed from the first frame, then alternates
+released and pressed. It works with both keyboard and controller. X, Y and Z
+need the 6-button pad type. A switch that is on is saved as
+`rapid.<Button> = 1` in that player's `[input.pN]` section. The rates are
+presses per second, 1–30, default 10, one per button and shared by all
+players:
+
+```ini
+[rapid_fire]
+A = 10
+B = 10
+C = 10
+X = 10
+Y = 10
+Z = 10
+
+[input.p1]
+rapid.B = 1
+```
+
+At 60 frames per second, 30 alternates every frame and 10 holds 3 frames on
+and 3 off. Input scripts and debugger (TCP) input are not repeated.
+
 ## What's In This Repo
 
 | Directory | Purpose |
