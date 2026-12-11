@@ -144,6 +144,7 @@ int app_config_load(const char *path)
             else if (!strcmp(name, "mods.online_diagnostics")) section = 7;
             else if (!strcmp(name,"controller.states")) section=6;
             else if (!strcmp(name, "menu"))     section = 8;   /* local change */
+            else if (!strcmp(name, "rapid_fire")) section = 9; /* local change */
             else if (!strcmp(name, "input.p1")) section = 10;
             else if (!strcmp(name, "input.p2")) section = 11;
             else if (!strcmp(name, "input.p3")) section = 12;
@@ -233,6 +234,11 @@ int app_config_load(const char *path)
             else if (!strcmp(key, "edge_hud"))      g_app_config.edge_hud      = v != 0;
             else if (!strcmp(key, "cheats"))        g_app_config.cheats_enabled = v != 0;
             else if (!strcmp(key, "mouse_hide"))    g_app_config.mouse_hide = v < 1 ? 1 : v > 10 ? 10 : v;
+        } else if (section == 9) {   /* Local change: rapid-fire rates */
+            GenesisButton b = button_by_name(key);
+            int v = atoi(val);
+            if (b < GB_COUNT)
+                g_input_map.rapid_rate[b] = v < 1 ? 1 : v > INPUT_RAPID_RATE_MAX ? INPUT_RAPID_RATE_MAX : v;
         } else if (section >= 10 && section < 10 + INPUT_MAX_PLAYERS) {
             PlayerInput *pi = &g_input_map.p[section - 10];
             if      (!strcmp(key, "device"))   pi->device       = atoi(val);
@@ -253,6 +259,9 @@ int app_config_load(const char *path)
             } else if (!strncmp(key, "pad.", 4)) {
                 GenesisButton b = button_by_name(key + 4);
                 if (b < GB_COUNT) parse_pad_bind(val, &pi->pad[b]);
+            } else if (!strncmp(key, "rapid.", 6)) {   /* Local change */
+                GenesisButton b = button_by_name(key + 6);
+                if (b < GB_COUNT) pi->rapid[b] = atoi(val) != 0;
             }
         }
     }
@@ -280,6 +289,8 @@ static void write_player(FILE *f, int player)
         format_pad_bind(&pi->pad[b], buf, sizeof(buf));
         fprintf(f, "pad.%s = %s\n", input_button_name((GenesisButton)b), buf);
     }
+    for (int b = 0; b < GB_COUNT; b++)   /* Local change: rapid fire on/off */
+        if (pi->rapid[b]) fprintf(f, "rapid.%s = 1\n", input_button_name((GenesisButton)b));
     fprintf(f, "\n");
 }
 
@@ -343,6 +354,18 @@ int app_config_save(const char *path)
         input_shortcut_button_id(s->menu_button),s->menu_key,
         input_shortcut_button_id(s->states_button),s->states_key,s->rewind_key,
         input_shortcut_button_id(s->fs_button),s->fs_key);
+
+    /* Local change: rapid-fire rates (ESC menu, Controls > RAPID FIRE). */
+    fprintf(f, "[rapid_fire]\n"
+               "; Presses per second while a button with rapid fire on is held,\n"
+               "; 1..%d (at 60 frames per second: 30 = on/off every frame, 10 = 3 on, 3 off).\n",
+            INPUT_RAPID_RATE_MAX);
+    {
+        static const GenesisButton rb[] = {GB_A, GB_B, GB_C, GB_X, GB_Y, GB_Z};
+        for (int i = 0; i < (int)(sizeof rb / sizeof rb[0]); ++i)
+            fprintf(f, "%s = %d\n", input_button_name(rb[i]), g_input_map.rapid_rate[rb[i]]);
+        fprintf(f, "\n");
+    }
 
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
     genesis_preloaded_mod_write_settings(f);

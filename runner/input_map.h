@@ -58,6 +58,7 @@ typedef struct PlayerInput {
     int         deadzone_pct;      /* 0..100 (stick analog deadzone) */
     int         key[GB_COUNT];     /* SDL_Scancode per button (0 = unbound) */
     GamepadBind pad[GB_COUNT];     /* gamepad binding per button */
+    int         rapid[GB_COUNT];   /* Local change: 1 = rapid fire while held */
     char        gamepad_guid[33];  /* Empty selects an available controller. */
     unsigned    gamepad_order;     /* One-based among pads of this model. */
     uint32_t    gamepad_instance;  /* Live SDL instance plus one. Never saved. */
@@ -79,6 +80,10 @@ typedef struct InputMap {
     /* Host logical players; the Genesis bus still exposes two physical ports. */
     PlayerInput p[INPUT_MAX_PLAYERS];
     InputShortcuts shortcuts;
+    /* Local change: rapid-fire rate per button, presses per second (1..30)
+     * at 60 frames per second; settings.ini [rapid_fire]. Shared by all
+     * players; each player switches it on per button (PlayerInput.rapid). */
+    int rapid_rate[GB_COUNT];
 } InputMap;
 
 /* The single live instance the runner + launcher read/write. */
@@ -100,6 +105,13 @@ uint16_t input_map_key_mask(int player);
  * keyboard (input_map_key_mask) and that player's gamepad (gamepad_player_mask).
  * This is what gets pushed to machine_set_pad() / queried by input_requested_cb. */
 uint16_t input_current_mask(int player);
+
+/* Local change: advance the rapid-fire clock by one guest frame. Called once
+ * per emulated frame, before that frame's input is read. A held rapid-fire
+ * button reads pressed for the first half of each period (from the frame it
+ * went down) and released for the rest. */
+void input_rapid_fire_tick(void);
+enum { INPUT_RAPID_RATE_DEFAULT = 10, INPUT_RAPID_RATE_MAX = 30 };
 
 /* Host UI capture suppresses gameplay reads without clearing physical held
  * state. Keep UI navigation on its own event/raw-device path. */

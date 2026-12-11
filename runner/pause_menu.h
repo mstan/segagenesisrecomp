@@ -38,6 +38,8 @@ typedef enum PauseMenuId {
     PM_MOUSE_HIDE,                         /* fullscreen cursor hide delay, seconds */
     PM_BIND_FIRST,                         /* one row per Genesis button, */
     PM_BIND_LAST = PM_BIND_FIRST + 11,     /* in input_map.h GenesisButton order */
+    PM_RAPID_FIRST,                        /* Local change: rapid fire on/off for */
+    PM_RAPID_LAST = PM_RAPID_FIRST + 5,    /* A, B, C, X, Y, Z (this order) */
     PM_ID_COUNT
 } PauseMenuId;
 

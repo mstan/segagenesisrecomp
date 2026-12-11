@@ -1207,3 +1207,25 @@ Start (black, portrait, black, stage) match ares; 0 dispatch misses.
 Thunder Force III (Start into stage 1) and Alex Kidd in the Enchanted Castle
 (boot to Rookietown) captures look normal with 0 misses. Other ports not
 regression-checked.
+
+## Added: rapid fire per button in the ESC menu (10 Dec 2026)
+
+- ESC menu, Controls: six rows under Z, RAPID FIRE A / B / C / X / Y / Z,
+  ON/OFF for the player selected at the top of the section
+  (`runner/pause_menu.c`, ids `PM_RAPID_FIRST..PM_RAPID_LAST` in
+  `pause_menu.h`, host get/set in `runner/main.c`).
+- Saved per player in settings.ini as `rapid.<Button> = 1` under
+  `[input.pN]`. Rates are in a new `[rapid_fire]` section, one line per
+  button (`A = 10` ... `Z = 10`), presses per second, 1..30, default 10
+  (`runner/app_config.c`, `InputMap.rapid_rate` in `runner/input_map.h`).
+- Applied in `input_current_mask()` (`runner/input_map.c`), so keyboard and
+  controller both get it, and netplay publishes the already repeated pad.
+  `input_rapid_fire_tick()` advances a guest-frame clock once per emulated
+  frame (both frame paths in `main.c`). A held button reads pressed from the
+  frame it went down for the first half of each period, released for the
+  rest. Input scripts and TCP input are not affected.
+
+Checked in The Revenge of Shinobi: holding B (keyboard X) for 2 seconds
+threw 7 shurikens at 10/s and 4 at 2/s; the rows show and toggle, and the
+switches and rates are written to settings.ini when the menu closes. Other
+ports not checked.

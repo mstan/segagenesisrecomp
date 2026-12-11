@@ -2994,6 +2994,13 @@ static void pm_apply_window_size(void)
     SDL_SetWindowSize(s_pm_window, w, h);
 }
 
+/* Local change: rapid-fire rows (PM_RAPID_FIRST + 0..5 = A, B, C, X, Y, Z). */
+static int pm_rapid_button(PauseMenuId id)
+{
+    static const GenesisButton b[6] = {GB_A, GB_B, GB_C, GB_X, GB_Y, GB_Z};
+    return (id >= PM_RAPID_FIRST && id <= PM_RAPID_LAST) ? (int)b[id - PM_RAPID_FIRST] : -1;
+}
+
 /* Cheat rows: one id per entry of the cheat files (runner/cheats.c). */
 static int pm_cheat_index(PauseMenuId id)
 {
@@ -3028,6 +3035,7 @@ int pause_menu_host_get(PauseMenuId id)
         int i = pm_cheat_index(id);
         return i >= 0 && genesis_cheats_enabled(i);
     }
+    if (pm_rapid_button(id) >= 0) return g_input_map.p[s_pm_player].rapid[pm_rapid_button(id)];
     switch (id) {
     case PM_FULLSCREEN: {
         Uint32 f = s_pm_window ? SDL_GetWindowFlags(s_pm_window) : 0;
@@ -3070,6 +3078,10 @@ int pause_menu_host_set(PauseMenuId id, int v)
         int i = pm_cheat_index(id);
         if (i < 0 || !genesis_cheats_valid(i) || pm_netplay()) return 0;
         genesis_cheats_set_enabled(i, v != 0);   /* applied from the next frame */
+        return 1;
+    }
+    if (pm_rapid_button(id) >= 0) {
+        g_input_map.p[s_pm_player].rapid[pm_rapid_button(id)] = v != 0;
         return 1;
     }
     switch (id) {
@@ -4988,6 +5000,7 @@ session_begin:;
          * DoCycles switches to game fiber for each scanline's worth of
          * cycles. Game code and VDP rendering interleave naturally. */
         s_current_frame_for_input = frame_num;
+        input_rapid_fire_tick();   /* Local change */
         genesis_cheats_frame(g_app_config.cheats_enabled && !pm_netplay());   /* Local change */
         {
           GenesisSimInput sim_in;
@@ -5153,6 +5166,7 @@ session_begin:;
             for (int ef = 0; ef < cmd_cr.run_extra_frames; ef++) {
                 frame_num++;
                 s_current_frame_for_input = frame_num;
+                input_rapid_fire_tick();   /* Local change */
                 memset(s_fm_accum,  0, sizeof(s_fm_accum));
                 memset(s_psg_accum, 0, sizeof(s_psg_accum));
                 s_fm_count = 0; s_psg_count = 0;
