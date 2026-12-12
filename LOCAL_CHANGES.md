@@ -1400,3 +1400,26 @@ Not checked by ear, and no game past these routes.
     is no longer held up by handler debt), and the scenes keep their length;
   - no crash, no no-progress answers.
 - **Not checked by ear.** The sound around frame 1480 still needs listening.
+
+## Fixed: Thunder Force IV hung at the first boss, stack scan wrapped at the top of memory (11 Dec 2026)
+
+- **Symptom.** At the first boss the game froze with one core at 100%, and
+  there was no crash report. In fullscreen it looked like the system had
+  locked up.
+- **Cause** (`runner/glue.c`, `count_return_slots`). When a routine returns
+  past its own frame, the engine scans the popped stack range for return
+  addresses. Its loop test was `a + 4u <= hi`.
+  - Thunder Force IV's decompressor at `$000F66` returns that way with A7 at
+    `$FFFFFFFC` (A7 holds 32 bits).
+  - After a return slot at `$FFFFFFF8` the scan stepped to `$FFFFFFFC`,
+    `a + 4` wrapped to 0, and it went on through the whole address space
+    without yielding.
+- **Found** by replaying the session's feedback replay and attaching gdb
+  during the spin. The instruction counter had stopped, the main thread was
+  inside `genesis_skipped_return_slots`, and A7 was `$FFFFFFFC`.
+- **Fix.** The loop tests `hi - a >= 4u`. A standalone test of both loops
+  over that stack range: the old one did not end, the new one stops after
+  one slot, and the counts are unchanged everywhere else.
+- **Not replayed past the hang.** The session's save states are bound to the
+  build that made them, so the replay stops at its first state load
+  (frame 3528) on any rebuilt executable.

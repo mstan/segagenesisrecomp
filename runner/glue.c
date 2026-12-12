@@ -3655,7 +3655,11 @@ static int count_return_slots(uint32_t lo, uint32_t hi)
 {
     uint32_t rl = loaded_rom_limit();
     int n = 0;
-    for (uint32_t a = lo; a + 4u <= hi; ) {
+    /* Local change: hi - a, not a + 4 <= hi. A7 holds 32 bits; with the stack
+     * at the top of work RAM ($FFFFFFFC, Thunder Force IV's first boss)
+     * a + 4 wrapped to 0 and the scan ran through the whole address space,
+     * hanging the game. */
+    for (uint32_t a = lo; a <= hi && hi - a >= 4u; ) {
         uint32_t w = glue_peek32(a) & 0xFFFFFFu;
         if (w < rl && rte_target_follows_call(w)) { ++n; a += 4u; }
         else a += 2u;
