@@ -1423,3 +1423,20 @@ Not checked by ear, and no game past these routes.
 - **Not replayed past the hang.** The session's save states are bound to the
   build that made them, so the replay stops at its first state load
   (frame 3528) on any rebuilt executable.
+
+## Fixed: stutter while a controller is in use (11 Dec 2026)
+
+- **Symptom.** Late frames during play, mostly in `wait` (Thunder Force IV:
+  280 hitches in 16161 frames).
+- **Cause**, found in a Windows scheduler trace of the PC Engine port, which had
+  the same stutter: BetterJoy's priority-14 thread preempts the game (10) while
+  the pad is in use. With idle cores parked by the power plan, Windows can
+  leave the game queued for up to 15 ms.
+- **Fix** (`runner/host_wait.c`, `genesis_host_frame_priority`): the main thread
+  runs at priority 15 while frames are paced, and at normal priority for turbo,
+  uncapped runs and exit. Nothing in the simulation changes.
+- **Evidence.** Thunder Force IV for 60 s, held to two cores beside an imitation
+  of the driver and other programs: 26 hitches before, 2 after (both at
+  startup). Eight quick saves caused none. Not yet played with the real pad.
+- **States** belong to the build that made them, so ones saved before this
+  rebuild do not load in it.

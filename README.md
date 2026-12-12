@@ -231,6 +231,10 @@ vsync lock, 2 refreshes per frame`. If vsync turns out not to block, the lock
 is dropped and the timer takes over. `presentation_rate` interpolation is not
 used while a vsync lock is active.
 
+While a game is paced, its main thread runs at Windows priority 15. Controller
+software such as BetterJoy runs at 14 and would otherwise push the game off its
+core while the pad is in use. Fast forward uses the normal priority.
+
 **F10** or **GRAPHICS > PERFORMANCE OVERLAY** (`perf_overlay`) shows a card
 in the corner set by **OVERLAY POSITION** (`perf_overlay_position`: 0 top
 left, 1 top right, 2 bottom left, 3 bottom right). It shows:

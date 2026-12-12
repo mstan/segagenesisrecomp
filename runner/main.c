@@ -5068,7 +5068,8 @@ session_begin:;
 #if GENESIS_HAS_RECOMP_NET
           if (genesis_netplay_active()) turbo = 0;
 #endif
-          audio_set_playback_enabled(!turbo && !cmd_server_is_paused()); }
+          audio_set_playback_enabled(!turbo && !cmd_server_is_paused());
+          genesis_host_frame_priority(!turbo && !runtime_uncapped); }
 
 #if GENESIS_HAS_RECOMP_NET
         if (genesis_netplay_active()) {
@@ -5998,6 +5999,7 @@ session_begin:;
     /* --- Cleanup --- */
     if(host_state_writer)audio_set_playback_enabled(0);
     host_state_shutdown();
+    genesis_host_frame_priority(0);
     genesis_host_wait_shutdown();
 #if GENESIS_HAS_RECOMP_NET
     genesis_netplay_print_summary();
