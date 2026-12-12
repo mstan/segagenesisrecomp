@@ -1245,3 +1245,62 @@ Checked: `tests/runtime/load_hold_test.c` passes; a scratch check of 3 s
 and 0 s holds passes; a scratch Arrow Flash run read `load_hold = 3.0` and
 wrote `3.00` back when the Esc menu closed. The hold itself was not tried
 in a game.
+
+## Added: frame pacing modes and the performance overlay (11 Dec 2026)
+
+Ported from capcomcps1recomp's runner. That work had four parts. Three of them
+already existed here, so they were not ported:
+
+- the high-resolution waitable timer (`runner/host_wait.c`)
+- the dynamic-rate-control audio bridge (recomp-audio-core, ±0.5%)
+- the hitch history (`runner/host_timing.h`)
+
+The new parts:
+
+- **GRAPHICS > FRAME PACING:** VRR / VSYNC / TIMER (`PM_FRAME_PACING`), saved
+  as settings.ini `[video] pacing_mode = vrr|vsync|timer`, default `vrr`.
+  - VRR is the runner's previous behaviour: the frame pacer with vsync on.
+  - TIMER turns vsync off (`SDL_RenderSetVSync`, applied live).
+  - VSYNC locks to the display. `pacing_update()` in `runner/main.c` picks
+    n = round(refresh / guest rate), 1..4, when within 2%. The frame pacer is
+    reset each frame, and the frame is presented n times, so the game follows
+    the display clock. `presentation_rate` interpolation is off while locked.
+    `pacing_check()` drops the lock if 120 locked frames come in under 80% of
+    the expected time (vsync not blocking).
+  - The display refresh is re-read every 120 frames. Turbo and uncapped runs
+    never lock. Log lines are tagged `[frame pacing]`.
+- **Performance overlay:** `runner/perf_overlay.c/.h`, new, a C port of the
+  CPS-1 card, drawn with `overlay_draw`'s bitmap font.
+  - Shows FPS, frame time, 1%/0.1% lows and hitches per minute (from a
+    3600-frame, 0.1 ms-bin histogram), speed, sound buffered (DRC fill), dry
+    count (conceal events + underruns) and the pacing mode, plus a 300-frame
+    graph and a log-scale histogram.
+  - F10 or GRAPHICS > PERFORMANCE OVERLAY / OVERLAY POSITION
+    (`PM_PERF_OVERLAY`, `PM_PERF_POSITION`; `[video] perf_overlay`,
+    `perf_overlay_position`).
+  - Drawn in output pixels: the logical size is lifted around the copy.
+  - Hitches over 1.5 frame periods are logged as `[perf] hitch:` with the
+    frame's stages, taken from the existing `phase_us[]` plus the timer wait,
+    at most 10 lines a second. A summary line is written at exit.
+  - Menus, browsers and pauses reset the interval, so they are not counted.
+- Added to both source lists in `cmake/GenesisRecompRunner.cmake`.
+- The new menu ids are appended before `PM_ID_COUNT`.
+
+Checked on a scratch 128 KB homebrew cartridge (VDP on, V-int, idle loop)
+built through `dragdrop/genesis_dragdrop.py --no-refine`, on a 120 Hz
+display:
+
+- Every mode starts with the expected log line. VSYNC locked at 2 refreshes
+  per frame.
+- 1800 frames took 30.4-30.5 s in both VSYNC and VRR, start-up included.
+- The only hitches came in the first 10 frames (window and D3D11 start-up),
+  plus one 31.8 ms hitch at frame 1773 in VRR.
+- A screenshot shows the card in the top-right corner.
+- `tools/audit_runner_purity.py` reports no new hits.
+
+Not checked:
+
+- a real game
+- switching modes live from the menu
+- G-Sync engaging
+- the vsync-not-blocking fallback

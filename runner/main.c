@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
@@ -50,6 +51,7 @@
 #include "load_hold.h"
 #include "gamepad.h"
 #include "pause_menu.h"   /* Local change: in-game ESC menu */
+#include "perf_overlay.h" /* Local change: performance overlay (F10) */
 #include "cheats.h"       /* Local change: cheats/<game>.cht */
 #include "diagnostic_replay.h"
 #include "console_capture.h"
@@ -3055,6 +3057,9 @@ int pause_menu_host_get(PauseMenuId id)
     case PM_MOUSE_HIDE:     return g_app_config.mouse_hide;   /* Local change */
     case PM_INTEGER_SCALE:  return g_app_config.integer_scale;
     case PM_LINEAR_FILTER:  return g_app_config.linear_filter;
+    case PM_FRAME_PACING:   return g_app_config.pacing;   /* Local change */
+    case PM_PERF_OVERLAY:   return g_app_config.perf_overlay;
+    case PM_PERF_POSITION:  return g_app_config.perf_overlay_position;
     case PM_RESOLUTION_SCALE:
         for (int n = 0; n < 7; ++n) if (s_pm_res_scales[n] == g_app_config.internal_scale) return n;
         return 0;
@@ -3130,6 +3135,10 @@ int pause_menu_host_set(PauseMenuId id, int v)
         if (pm_netplay() || v < 0 || v > 6) return 0;
         g_app_config.internal_scale = s_pm_res_scales[v]; return 1;   /* next launch */
     case PM_COLOR_CORRECTION: s_pm_color_correction = v != 0; return 1;   /* stub */
+    /* Local change: the frame loop reads these every frame (pacing_update). */
+    case PM_FRAME_PACING:  if (v < 0 || v > 2) return 0; g_app_config.pacing = v; return 1;
+    case PM_PERF_OVERLAY:  g_app_config.perf_overlay = v != 0; return 1;
+    case PM_PERF_POSITION: g_app_config.perf_overlay_position = v & 3; return 1;
     case PM_AUDIO_ENABLED: g_app_config.audio_enabled = v != 0; pm_apply_audio(); return 1;
     case PM_VOLUME:        g_app_config.volume = v; pm_apply_audio(); return 1;
     case PM_STATE_SLOT:    if (v < 1 || v > 9) return 0; s_pm_slot = v; return 1;
@@ -3363,6 +3372,129 @@ static void replay_view(GenesisReplayView *v,int apply)
         v->custom_on=g_app_config.custom_widescreen;v->custom_aspect=g_app_config.custom_aspect;
         v->widescreen=s_ws_user_on;v->cells=s_ws_user_cells;v->pacing=g_pacing_mode;
     }
+}
+
+/* ---- Local change: frame pacing modes (GRAPHICS > FRAME PACING) ----------
+ * Host presentation only; no clock or decision here reaches the simulation.
+ * VRR (default) is the runner's original behaviour: the frame pacer's timer
+ * at the guest rate with vsync on. TIMER turns vsync off. VSYNC shows each
+ * guest frame for a whole number of refreshes when the display is within 2%
+ * of a multiple of the guest rate, so the game runs on the display's clock
+ * (the audio DRC absorbs up to 0.5%); a refresh farther off paces as VRR.
+ * If vsync turns out not to block (driver override, a minimized window) the
+ * lock is dropped until the mode or display changes. */
+static int    s_host_lock;          /* refreshes per guest frame while locked; 0 = timer */
+static int    s_host_hz;            /* the display's refresh, Hz (0 unknown) */
+static int    s_host_mode = -1;     /* mode the lock was chosen for */
+static int    s_host_vsync_bad;     /* vsync measured not blocking: no lock */
+static Uint64 s_host_check_start;   /* lock health window */
+static int    s_host_check_frames;
+
+static void pacing_update(SDL_Window *window, double target_fps, int vsync_allowed, uint32_t frame)
+{
+    int mode = g_app_config.pacing;
+    if (mode == s_host_mode && (frame % 120u) != 0) return;
+    int hz = 0;
+    SDL_DisplayMode dm;
+    int display = SDL_GetWindowDisplayIndex(window);
+    if (display >= 0 && SDL_GetCurrentDisplayMode(display, &dm) == 0) hz = dm.refresh_rate;
+    if (mode == s_host_mode && hz == s_host_hz) return;
+    if (mode != s_host_mode || hz != s_host_hz) s_host_vsync_bad = 0;
+    int lock = 0;
+    if (mode == APP_PACING_VSYNC && vsync_allowed && !s_host_vsync_bad && hz > 0 && target_fps > 0) {
+        int n = (int)(hz / target_fps + 0.5);
+        if (n >= 1 && n <= 4 && fabs(hz / (double)n - target_fps) <= target_fps * 0.02) lock = n;
+    }
+    char text[32];
+    if (!vsync_allowed) snprintf(text, sizeof text, "UNCAPPED");
+    else if (lock) snprintf(text, sizeof text, "VSYNC %d HZ", hz);
+    else if (mode == APP_PACING_TIMER) snprintf(text, sizeof text, "TIMER");
+    else if (mode == APP_PACING_VSYNC) snprintf(text, sizeof text, "TIMER+VSYNC");
+    else snprintf(text, sizeof text, "VRR");
+    perf_overlay_set_pacing(text);
+    if (mode != s_host_mode || hz != s_host_hz || lock != s_host_lock) {
+        if (lock)
+            fprintf(stderr, "[frame pacing] display %d Hz: vsync lock, %d refresh%s per frame (game at %.3f fps)\n",
+                    hz, lock, lock > 1 ? "es" : "", hz / (double)lock);
+        else
+            fprintf(stderr, "[frame pacing] display %d Hz: %s, timer at %.3f fps%s\n", hz,
+                    mode == APP_PACING_TIMER ? "timer, vsync off" : mode == APP_PACING_VSYNC ?
+                    "vsync requested but the refresh is not a multiple of the game's rate" : "VRR, vsync on",
+                    target_fps, s_host_vsync_bad ? " (vsync did not block)" : "");
+    }
+    s_host_mode = mode;
+    s_host_hz = hz;
+    s_host_lock = lock;
+    s_host_check_start = 0;
+    s_host_check_frames = 0;
+}
+
+/* After each locked guest frame: if 120 of them came in under 80% of the
+ * time the refreshes take, vsync is not blocking and the timer takes over. */
+static void pacing_check(Uint64 now, Uint64 frequency)
+{
+    if (!s_host_lock || !s_host_hz) return;
+    if (!s_host_check_start) { s_host_check_start = now; s_host_check_frames = 0; return; }
+    if (++s_host_check_frames < 120) return;
+    double took = (double)(now - s_host_check_start) / (double)frequency;
+    double expect = 120.0 * s_host_lock / (double)s_host_hz;
+    if (took < expect * 0.8) {
+        fprintf(stderr, "[frame pacing] vsync is not blocking (120 frames in %.0f ms, expected %.0f): timer pacing\n",
+                took * 1000.0, expect * 1000.0);
+        s_host_vsync_bad = 1;
+        s_host_lock = 0;
+        perf_overlay_set_pacing("TIMER+VSYNC");
+    }
+    s_host_check_start = now;
+    s_host_check_frames = 0;
+}
+
+/* ---- Local change: the performance overlay's card -------------------------
+ * Drawn in the output's own pixels (not the game's logical canvas), in the
+ * corner GRAPHICS > OVERLAY POSITION chose. `redraw` is 0 for the extra
+ * presents of a vsync lock, which show the same card again. */
+static SDL_Texture *s_perf_tex;
+static SDL_Renderer *s_perf_renderer;
+static int s_perf_w, s_perf_h, s_perf_cw, s_perf_ch;
+
+static void perf_overlay_render(SDL_Renderer *renderer, int redraw)
+{
+    if (!g_app_config.perf_overlay) return;
+    int lw = 0, lh = 0, ow = 0, oh = 0;
+    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    if (s_perf_renderer != renderer) { s_perf_tex = NULL; s_perf_w = s_perf_h = 0; s_perf_renderer = renderer; redraw = 1; }
+    if (redraw || !s_perf_tex) {
+        int w = 0, h = 0;
+        const uint32_t *pixels = perf_overlay_draw(oh, &w, &h);
+        if (pixels && w > 0 && h > 0) {
+            if (!s_perf_tex || w > s_perf_w || h > s_perf_h) {
+                if (s_perf_tex) SDL_DestroyTexture(s_perf_tex);
+                s_perf_w = w > s_perf_w ? w : s_perf_w;
+                s_perf_h = h > s_perf_h ? h : s_perf_h;
+                s_perf_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                               SDL_TEXTUREACCESS_STREAMING, s_perf_w, s_perf_h);
+                if (s_perf_tex) SDL_SetTextureBlendMode(s_perf_tex, SDL_BLENDMODE_BLEND);
+            }
+            if (s_perf_tex) {
+                SDL_Rect r = {0, 0, w, h};
+                SDL_UpdateTexture(s_perf_tex, &r, pixels, w * 4);
+                s_perf_cw = w;
+                s_perf_ch = h;
+            }
+        }
+    }
+    if (s_perf_tex && s_perf_cw > 0) {
+        float k = oh / 1080.0f;
+        if (k < 0.5f) k = 0.5f;
+        if (k > 3.0f) k = 3.0f;
+        int m = (int)(16 * k + 0.5f), pos = g_app_config.perf_overlay_position & 3;
+        SDL_Rect src = {0, 0, s_perf_cw, s_perf_ch};
+        SDL_Rect dst = {pos & 1 ? ow - m - s_perf_cw : m, pos & 2 ? oh - m - s_perf_ch : m, s_perf_cw, s_perf_ch};
+        SDL_RenderCopy(renderer, s_perf_tex, &src, &dst);
+    }
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, lw, lh);
 }
 
 #if defined(__ANDROID__)
@@ -4607,6 +4739,8 @@ session_begin:;
         Uint64 phase_start=SDL_GetPerformanceCounter();
         Uint64 frame_start=phase_start;
         uint32_t phase_us[9]={0};
+        Uint64 pacer_wait_ticks=0;   /* Local change: timer waits, for the performance overlay */
+        int vsync_lock=0;            /* Local change: refreshes per guest frame this frame */
 #define FRAME_PHASE(n) do { Uint64 now=SDL_GetPerformanceCounter(); phase_us[n]=(uint32_t)((now-phase_start)*1000000ull/host_perf_freq); phase_start=now; } while (0)
 
         runner_sram_complete(1); /* before guest progress or session/input changes */
@@ -4635,6 +4769,7 @@ session_begin:;
             audio_set_playback_enabled(0);
             frame_pacer_reset(&frame_pacer);
             presentation_clock_reset(&presentation_clock);
+            perf_overlay_reset();   /* Local change: a pause is not a frame */
             cancel_load_hold();
             SDL_Event pev;
             while (window_poll_event(&pev)) {
@@ -4780,6 +4915,13 @@ session_begin:;
                 /* [SND-TRACE] F12 = dump the sound-command lifecycle ring AND
                  * the [CHIP-TRACE] FM/PSG register-write stream, coincidentally
                  * so the two snapshots line up for native-vs-oracle A/B. */
+                /* Local change: F10 switches the performance overlay. */
+                if (ev.key.keysym.sym == SDLK_F10 && !ev.key.repeat) {
+                    g_app_config.perf_overlay = !g_app_config.perf_overlay;
+                    fprintf(stderr, "[perf] overlay %s\n", g_app_config.perf_overlay ? "on" : "off");
+                    if (!app_config_save(exe_relative("settings.ini")))
+                        fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
+                }
                 if (ev.key.keysym.sym == SDLK_F12) {
                     /* chip_ring = shared stream (both builds); snd_ring = own only. */
                     { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
@@ -4840,6 +4982,7 @@ session_begin:;
         if (pause_request) {   /* Local change: in-game ESC menu */
             PauseMenuResult pr = pause_menu_modal(renderer, texture, &running, turbo);
             prev_overlay_pad = gamepad_overlay_mask();
+            perf_overlay_reset();   /* Local change: the time in the menu is not a frame */
             if (pr == PM_RESULT_QUIT) { running = 0; window_close_requested = 1; break; }
             if (pr == PM_RESULT_OPEN_REWIND) overlay_request = 1;
             else if (pr == PM_RESULT_OPEN_STATES) overlay_request = 2;
@@ -4854,6 +4997,7 @@ session_begin:;
                                                   : genesis_local_states_open_menu();
                 if (opened) {
                     local_states_modal(renderer, texture, &running, turbo);
+                    perf_overlay_reset();   /* Local change */
                     if (!running) { window_close_requested = 1; break; }
                     prev_overlay_pad = gamepad_overlay_mask();
                     continue;
@@ -5262,6 +5406,7 @@ session_begin:;
                 if(host_state_writer)audio_set_playback_enabled(0);
                 host_state_shutdown();
                 if(presentation_trace)fclose(presentation_trace);
+                perf_overlay_summary();   /* Local change */
     if(g_app_config.presentation_rate)fprintf(stderr,"[presentation] guest_ticks=%u presents=%llu interpolated=%llu counter_frequency=%llu\n",
         frame_num,(unsigned long long)presentation_count,(unsigned long long)interpolation_count,(unsigned long long)perf_frequency);
     free(interpolation_image);
@@ -5425,6 +5570,10 @@ session_begin:;
 #if GENESIS_HAS_RECOMP_NET
         if(netplay_peer_view_active())high_refresh=0;
 #endif
+        /* Local change: VSYNC lock presents whole refreshes itself. */
+        pacing_update(window,target_fps,original_vsync,frame_num);
+        vsync_lock=(!turbo && !runtime_uncapped)?s_host_lock:0;
+        if(vsync_lock)high_refresh=0;
         if(high_refresh && display_rate<0) {
             SDL_DisplayMode dm;int display=SDL_GetWindowDisplayIndex(window);
             display_rate=display>=0 && SDL_GetCurrentDisplayMode(display,&dm)==0 && dm.refresh_rate>0?dm.refresh_rate:target_fps;
@@ -5493,12 +5642,12 @@ session_begin:;
         if (genesis_netplay_active() && !genesis_netplay_rollback_active())
             (void)genesis_netplay_poll_admit();
 #endif
-        int want_vsync=high_refresh?0:original_vsync;
+        int want_vsync=(high_refresh || g_app_config.pacing==APP_PACING_TIMER)?0:original_vsync;   /* Local change */
         if(want_vsync!=presentation_vsync) {
             if(SDL_RenderSetVSync(renderer,want_vsync)==0)presentation_vsync=want_vsync;
         }
         Uint64 guest_deadline=SDL_GetPerformanceCounter();
-        if(turbo || runtime_uncapped)frame_pacer_reset(&frame_pacer);
+        if(turbo || runtime_uncapped || vsync_lock)frame_pacer_reset(&frame_pacer);   /* Local change: lock waits in present */
         else guest_deadline=frame_pacer_deadline(&frame_pacer,guest_deadline);
         int submitted=0;
         if(high_refresh) {
@@ -5525,8 +5674,10 @@ session_begin:;
                 SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
                 SDL_RenderClear(renderer);SDL_RenderCopy(renderer,texture,&src,NULL);
                 now=SDL_GetPerformanceCounter();
-                if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);}
+                if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);
+                    pacer_wait_ticks+=SDL_GetPerformanceCounter()-now;}
                 draw_load_hold(renderer);
+                perf_overlay_render(renderer,!submitted);   /* Local change */
                 SDL_RenderPresent(renderer);
                 gunit_add(GUNIT_PRESENTS, 1);
                 submitted=1;
@@ -5557,6 +5708,7 @@ session_begin:;
                 const GenesisStage s = gstage_enter(GSTAGE_PACER);
                 genesis_host_wait_until(guest_deadline,perf_frequency);
                 gstage_leave(s);
+                pacer_wait_ticks+=SDL_GetPerformanceCounter()-now;   /* Local change */
             }
             draw_load_hold(renderer);
         if (capture_out) {
@@ -5586,8 +5738,20 @@ session_begin:;
                 capture_written++;
             }
         }
+        perf_overlay_render(renderer,1);   /* Local change */
         SDL_RenderPresent(renderer);++presentation_count;
         gunit_add(GUNIT_PRESENTS, 1);
+        /* Local change: VSYNC lock: the same picture for the remaining
+         * refreshes of this guest frame (a flip leaves the back buffer
+         * undefined, so it is drawn again). */
+        for(int extra=1;extra<vsync_lock;++extra) {
+            SDL_RenderClear(renderer);
+            SDL_RenderCopy(renderer,frame_texture,&src,NULL);
+            draw_load_hold(renderer);
+            perf_overlay_render(renderer,0);
+            SDL_RenderPresent(renderer);++presentation_count;
+            gunit_add(GUNIT_PRESENTS, 1);
+        }
         }
         FRAME_PHASE(8);
 #if GENESIS_HAS_RECOMP_NET
@@ -5604,6 +5768,25 @@ session_begin:;
         gstage_leave(present_stage);
         }
         FRAME_PHASE(6);
+        {   /* Local change: the frame's stages for the performance overlay
+             * and its hitch log, then the frame itself. */
+            double wait_ms=(double)pacer_wait_ticks*1000.0/(double)host_perf_freq;
+            double present_ms=phase_us[8]/1000.0-wait_ms;
+            double stages[PERF_STAGE_COUNT];
+            stages[PERF_STAGE_EVENTS]=phase_us[0]/1000.0;
+            stages[PERF_STAGE_EMULATE]=(phase_us[1]+phase_us[2]+phase_us[3])/1000.0;
+            stages[PERF_STAGE_AUDIO]=phase_us[4]/1000.0;
+            stages[PERF_STAGE_HOST]=(phase_us[5]+phase_us[6]+phase_us[7])/1000.0;
+            stages[PERF_STAGE_WAIT]=wait_ms;
+            stages[PERF_STAGE_PRESENT]=present_ms>0?present_ms:0;
+            AudioHostTiming at;audio_get_host_timing(&at);
+            AudioStats ast;audio_get_stats(&ast);
+            perf_overlay_stages(stages,at.fill_us/1000.0,(unsigned)(at.conceal_events+ast.underrun_flushes));
+            Uint64 now=SDL_GetPerformanceCounter();
+            if(!benchmark_frames && !capture_mode)
+                perf_overlay_presented((uint64_t)((double)now*1e9/(double)host_perf_freq),1,target_fps);
+            if(vsync_lock)pacing_check(now,host_perf_freq);
+        }
 #if GEN_ENABLE_TRACE
         if (s_debug_enabled) cmd_server_record_timing(frame_num-1,phase_us);
 #endif
@@ -5630,6 +5813,7 @@ session_begin:;
         audio_close(); /* stop playback before persistence/optional diagnostics */
     }
     if(presentation_trace)fclose(presentation_trace);
+    perf_overlay_summary();   /* Local change */
     if(g_app_config.presentation_rate)fprintf(stderr,"[presentation] guest_ticks=%u presents=%llu interpolated=%llu counter_frequency=%llu\n",
         frame_num,(unsigned long long)presentation_count,(unsigned long long)interpolation_count,(unsigned long long)perf_frequency);
     free(interpolation_image);

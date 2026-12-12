@@ -30,6 +30,10 @@ typedef struct AppConfig {
     int custom_widescreen;
     int custom_aspect;      /* 0 adaptive, 1 16:9, 2 21:9, 3 32:9 */
     int presentation_rate; /* 0 off, 120, 144, -1 display; host only */
+    /* Local change: frame pacing and the performance overlay (host only). */
+    int pacing;             /* APP_PACING_VRR / _VSYNC / _TIMER */
+    int perf_overlay;       /* 1 = the performance overlay (F10) */
+    int perf_overlay_position; /* 0 top left, 1 top right, 2 bottom left, 3 bottom right */
     /* audio */
     int volume;             /* 0..100 */
     int audio_freq;         /* requested host-device rate, Hz */
@@ -52,6 +56,16 @@ typedef struct AppConfig {
     int mouse_hide;         /* Local change: seconds (1..10) before the fullscreen cursor hides */
     float load_hold;        /* Local change: seconds (0..10) a load-state hold lasts */
 } AppConfig;
+
+/* Local change: how frames are paced (GRAPHICS > FRAME PACING).
+ * VRR: the high-resolution timer paces the guest rate with vsync on, for a
+ *      G-Sync/FreeSync display (on a fixed-rate display vsync bounds it).
+ * VSYNC: each guest frame is shown for a whole number of display refreshes
+ *      when the refresh is within 2% of a multiple of the guest rate; the
+ *      game then follows the display clock and the audio DRC absorbs the
+ *      difference. Otherwise it paces as VRR.
+ * TIMER: the timer alone, vsync off (may tear). */
+enum { APP_PACING_VRR = 0, APP_PACING_VSYNC = 1, APP_PACING_TIMER = 2 };
 
 extern AppConfig g_app_config;
 

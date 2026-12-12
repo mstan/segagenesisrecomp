@@ -40,6 +40,8 @@ typedef enum PauseMenuId {
     PM_BIND_LAST = PM_BIND_FIRST + 11,     /* in input_map.h GenesisButton order */
     PM_RAPID_FIRST,                        /* Local change: rapid fire on/off for */
     PM_RAPID_LAST = PM_RAPID_FIRST + 5,    /* A, B, C, X, Y, Z (this order) */
+    PM_FRAME_PACING,                       /* Local change: Graphics, VRR / VSYNC / TIMER */
+    PM_PERF_OVERLAY, PM_PERF_POSITION,     /* Local change: the performance overlay (F10) */
     PM_ID_COUNT
 } PauseMenuId;
 

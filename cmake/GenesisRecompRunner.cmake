@@ -70,6 +70,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    perf_overlay.c
     pause_menu.c
     cheats.c
     audio.c
@@ -132,6 +133,7 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    perf_overlay.c
     pause_menu.c
     cheats.c
     runtime_evidence.c

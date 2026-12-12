@@ -53,6 +53,9 @@ void app_config_defaults(void)
     g_app_config.custom_widescreen = s_default_custom_widescreen;
     g_app_config.custom_aspect = s_default_custom_aspect;
     g_app_config.presentation_rate = 0;
+    g_app_config.pacing = APP_PACING_VRR;   /* Local change */
+    g_app_config.perf_overlay = 0;
+    g_app_config.perf_overlay_position = 1;
     g_app_config.audio_filter_bypass = 0;
     g_app_config.volume           = 100;
     g_app_config.audio_freq       = 48000;
@@ -180,6 +183,12 @@ int app_config_load(const char *path)
                 int rate=atoi(val);
                 g_app_config.presentation_rate=rate==120 || rate==144 || rate==-1?rate:0;
             }
+            else if (!strcmp(key, "pacing_mode")) {   /* Local change */
+                g_app_config.pacing = !strcmp(val, "vsync") ? APP_PACING_VSYNC
+                                    : !strcmp(val, "timer") ? APP_PACING_TIMER : APP_PACING_VRR;
+            }
+            else if (!strcmp(key, "perf_overlay")) g_app_config.perf_overlay = atoi(val) != 0;
+            else if (!strcmp(key, "perf_overlay_position")) g_app_config.perf_overlay_position = atoi(val) & 3;
         } else if (section == 1) {
             if (!strcmp(key, "volume")) g_app_config.volume = atoi(val);
             else if (!strcmp(key,"bypass_filter")) g_app_config.audio_filter_bypass=atoi(val)==1;
@@ -327,7 +336,14 @@ int app_config_save(const char *path)
     fprintf(f, "integer_scale = %d\n",    g_app_config.integer_scale);
     fprintf(f, "widescreen = %d\n",       g_app_config.widescreen);
     fprintf(f, "widescreen_cells = %d\n", g_app_config.widescreen_cells);
-    fprintf(f, "presentation_rate = %d\n\n", g_app_config.presentation_rate);
+    fprintf(f, "presentation_rate = %d\n", g_app_config.presentation_rate);
+    /* Local change: frame pacing and the performance overlay */
+    fprintf(f, "; pacing_mode: vrr (G-Sync/FreeSync), vsync (lock to the display), timer (vsync off)\n");
+    fprintf(f, "pacing_mode = %s\n",
+            g_app_config.pacing == APP_PACING_VSYNC ? "vsync" : g_app_config.pacing == APP_PACING_TIMER ? "timer" : "vrr");
+    fprintf(f, "; perf_overlay (F10); position 0 top left, 1 top right, 2 bottom left, 3 bottom right\n");
+    fprintf(f, "perf_overlay = %d\n", g_app_config.perf_overlay);
+    fprintf(f, "perf_overlay_position = %d\n\n", g_app_config.perf_overlay_position);
     fprintf(f, "[audio]\n");
     fprintf(f, "enabled = %d\n",           g_app_config.audio_enabled);
     fprintf(f, "volume = %d\n",           g_app_config.volume);

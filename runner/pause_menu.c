@@ -34,6 +34,8 @@ typedef struct MenuRow {
 static const char *const s_fullscreen[] = {"WINDOWED", "BORDERLESS", "EXCLUSIVE"};
 static const char *const s_view[]       = {"NATIVE", "16:9 FIXED", "ADAPTIVE"};
 static const char *const s_res[]        = {"NATIVE", "2X", "4X", "8X", "16X", "32X", "64X"};
+static const char *const s_pacing[]     = {"VRR", "VSYNC", "TIMER"};   /* Local change */
+static const char *const s_corner[]     = {"TOP LEFT", "TOP RIGHT", "BOTTOM LEFT", "BOTTOM RIGHT"};
 static const char *const s_player[]     = {"PLAYER 1", "PLAYER 2"};
 static const char *const s_device[]     = {"NONE", "KEYBOARD", "CONTROLLER", "BOTH"};
 static const char *const s_padtype[]    = {"3-BUTTON", "6-BUTTON"};
@@ -55,6 +57,9 @@ static const MenuRow s_static_rows[] = {
     {K_BOOL, PM_INTEGER_SCALE, "INTEGER SCALING", "SNAP OUTPUT TO WHOLE NATIVE-PIXEL MULTIPLES.", 0, 1, 1},
     {K_BOOL, PM_LINEAR_FILTER, "LINEAR FILTER", "SMOOTH THE FINAL GAME IMAGE.", 0, 1, 1},
     {K_CHOICE, PM_RESOLUTION_SCALE, "RESOLUTION SCALE", "SET THE INTERNAL RENDERING RESOLUTION. APPLIES NEXT LAUNCH.", 0, 6, 1, s_res},
+    {K_CHOICE, PM_FRAME_PACING, "FRAME PACING", "VRR: GAME'S OWN RATE, VSYNC ON (G-SYNC/FREESYNC). VSYNC: LOCK TO THE DISPLAY REFRESH (60/120/240 HZ). TIMER: VSYNC OFF, MAY TEAR.", 0, 2, 1, s_pacing},
+    {K_BOOL, PM_PERF_OVERLAY, "PERFORMANCE OVERLAY", "FRAME RATE, FRAME TIMES, 1% AND 0.1% LOWS, HITCHES AND SOUND BUFFER (F10).", 0, 1, 1},
+    {K_CHOICE, PM_PERF_POSITION, "OVERLAY POSITION", "THE CORNER THE PERFORMANCE OVERLAY IS IN.", 0, 3, 1, s_corner},
 
     {K_HEADER, -1, "AUDIO"},
     {K_BOOL, PM_AUDIO_ENABLED, "AUDIO", "ENABLE OR MUTE GAME AUDIO OUTPUT.", 0, 1, 1},

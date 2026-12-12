@@ -168,7 +168,7 @@ game is closed, because a running game rewrites it from its own settings.
 
 | Section | Holds |
 |---------|-------|
-| `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen; volume and output rate |
+| `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen, frame pacing, performance overlay; volume and output rate |
 | `[menu]` | Esc menu dimming and opacity, the cheats master switch, fullscreen cursor hide delay |
 | `[launcher]`, `[rewind]` | Skip-launcher; rewind on/off, depth and interval |
 | `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen; `load_hold` |
@@ -213,6 +213,48 @@ rapid.B = 1
 
 At 60 frames per second, 30 alternates every frame and 10 holds 3 frames on
 and 3 off. Input scripts and debugger (TCP) input are not repeated.
+
+### Frame pacing and the performance overlay
+
+**GRAPHICS > FRAME PACING** in the Esc menu (settings.ini `[video]`
+`pacing_mode`) chooses how frames reach the display. A change applies at
+once.
+
+| Mode | What it does | Best for |
+|------|--------------|----------|
+| `vrr` (default) | The high-resolution timer paces the game at its own rate (59.94 fps NTSC) with vsync on | G-Sync / FreeSync displays. On a fixed-rate display vsync bounds it, as before |
+| `vsync` | Each game frame is shown for a whole number of refreshes (1 at 60 Hz, 2 at 120 Hz, 4 at 240 Hz) when the refresh is within 2% of a multiple of the game's rate; the game then runs on the display's clock (60.00 instead of 59.94 fps) and the audio rate control absorbs the difference. Any other refresh is paced as `vrr` | Fixed-rate 60/120/240 Hz displays |
+| `timer` | The timer alone, vsync off | Lowest latency; may tear |
+
+The log says what was chosen, for example `[frame pacing] display 120 Hz:
+vsync lock, 2 refreshes per frame`. If vsync turns out not to block, the lock
+is dropped and the timer takes over. `presentation_rate` interpolation is not
+used while a vsync lock is active.
+
+**F10** or **GRAPHICS > PERFORMANCE OVERLAY** (`perf_overlay`) shows a card
+in the corner set by **OVERLAY POSITION** (`perf_overlay_position`: 0 top
+left, 1 top right, 2 bottom left, 3 bottom right). It shows:
+
+- FPS and frame time
+- the 1% and 0.1% lows and hitches per minute, over the last 3600 frames
+- game speed
+- milliseconds of sound buffered (and how often it ran dry)
+- the pacing mode
+- a graph of the last 300 frame times (0-50 ms, lines at 16.7 and 33.3 ms)
+- a log-scale histogram of the last minute
+
+A frame over 1.5 frame periods (25 ms) is a hitch. Whether or not the card is
+shown, each hitch is written to `console.log` with that frame's stages, for
+example `[perf] hitch: 31.8 ms at frame 1773 (events 1.6, emulate 0.4, audio
+0.0, host 0.0, wait 12.0, present 17.7) sound 34 ms buffered`. A summary line
+is written at exit.
+
+```ini
+[video]
+pacing_mode = vrr
+perf_overlay = 1
+perf_overlay_position = 1
+```
 
 ## What's In This Repo
 
