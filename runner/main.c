@@ -49,6 +49,7 @@
 #include "runtime_evidence.h"
 #include "local_states.h"
 #include "load_hold.h"
+#include "overlay_draw.h"     /* Local change: draw_notice */
 #include "gamepad.h"
 #include "pause_menu.h"   /* Local change: in-game ESC menu */
 #include "perf_overlay.h" /* Local change: performance overlay (F10) */
@@ -111,6 +112,75 @@ static void draw_load_hold(SDL_Renderer *renderer)
     int height = width * GENESIS_LOAD_HOLD_HEIGHT / GENESIS_LOAD_HOLD_WIDTH;
     SDL_Rect dst = {(w - width) / 2, h - height - 8, width, height};
     SDL_RenderCopy(renderer, s_load_hold_texture, NULL, &dst);
+}
+
+/* ---- Local change: a message in the bottom left corner -------------------
+ * Saved and loaded states, for two seconds, in the output's own pixels. */
+static char s_notice[96];
+static Uint32 s_notice_until;
+static SDL_Texture *s_notice_texture;
+static SDL_Renderer *s_notice_renderer;
+static int s_notice_w, s_notice_h, s_notice_stale;
+
+static void runner_notice(const char *text)
+{
+    snprintf(s_notice, sizeof s_notice, "%s", text);
+    s_notice_until = SDL_GetTicks() + 2000;
+    s_notice_stale = 1;
+}
+
+/* "<done> <slot>", from the number in a native_save_N.bin path. */
+static void runner_state_notice(const char *done, const char *path)
+{
+    char text[96];
+    const char *name = strstr(path, "native_save_");
+    int slot = name ? atoi(name + 12) : 0;
+    if (slot > 0) snprintf(text, sizeof text, "%s slot %d", done, slot);
+    else snprintf(text, sizeof text, "%s state", done);
+    runner_notice(text);
+}
+
+static void draw_notice(SDL_Renderer *renderer)
+{
+    if (!s_notice[0]) return;
+    /* A texture goes with its renderer. */
+    if (s_notice_renderer != renderer) {
+        s_notice_texture = NULL; s_notice_renderer = renderer; s_notice_stale = 1;
+    }
+    int expired = (Sint32)(SDL_GetTicks() - s_notice_until) >= 0;
+    if ((expired || s_notice_stale) && s_notice_texture) {
+        SDL_DestroyTexture(s_notice_texture);
+        s_notice_texture = NULL;
+    }
+    if (expired) { s_notice[0] = 0; return; }
+    int lw = 0, lh = 0, ow = 0, oh = 0;
+    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    if (s_notice_stale) {
+        s_notice_stale = 0;
+        int scale = (oh + 270) / 540;
+        if (scale < 1) scale = 1;
+        gen_ovl_notice_size(s_notice, scale, &s_notice_w, &s_notice_h);
+        while (scale > 1 && s_notice_w > ow)
+            gen_ovl_notice_size(s_notice, --scale, &s_notice_w, &s_notice_h);
+        uint32_t *pixels = (uint32_t *)malloc((size_t)s_notice_w * s_notice_h * 4);
+        if (pixels) {
+            gen_ovl_draw_notice(pixels, s_notice_w, s_notice_h, s_notice, scale);
+            s_notice_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                                 SDL_TEXTUREACCESS_STATIC, s_notice_w, s_notice_h);
+            if (s_notice_texture) {
+                SDL_UpdateTexture(s_notice_texture, NULL, pixels, s_notice_w * 4);
+                SDL_SetTextureBlendMode(s_notice_texture, SDL_BLENDMODE_BLEND);
+            }
+            free(pixels);
+        }
+    }
+    if (s_notice_texture) {
+        SDL_Rect dst = {oh / 60, oh - s_notice_h - oh / 60, s_notice_w, s_notice_h};
+        SDL_RenderCopy(renderer, s_notice_texture, NULL, &dst);
+    }
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, lw, lh);
 }
 
 /* =========================================================================
@@ -1571,7 +1641,7 @@ static int load_exec_image(FILE *sf, const char *resolved)
     return ok;
 }
 
-int runner_save_state_file(const char *path)
+static int save_state_file(const char *path)
 {
     const char *reason=g_game_spec.state_unavailable_reason?g_game_spec.state_unavailable_reason():NULL;
     if (reason) { fprintf(stderr,"[SAVE] unavailable: %s\n",reason); return 0; }
@@ -1610,7 +1680,15 @@ int runner_save_state_file(const char *path)
     return ok;
 }
 
-int runner_load_state_file(const char *path)
+int runner_save_state_file(const char *path)
+{
+    /* Local change: the message. host_state.h reports its own (host_state_notice). */
+    int ok = save_state_file(path);
+    if (!g_game_spec.state_size) runner_state_notice(ok ? "Saved" : "Could not save", path);
+    return ok;
+}
+
+static int load_state_file(const char *path)
 {
     /* A scripted/debug load abandons any unfinished physical shortcut. */
     if (!s_load_hold.fired) cancel_load_hold();
@@ -1724,6 +1802,19 @@ int runner_load_state_file(const char *path)
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
         audio_discard_playback();
         genesis_replay_file_loaded(resolved);
+    }
+    return ok;
+}
+
+int runner_load_state_file(const char *path)
+{
+    /* Local change: the message, as for saving. */
+    int ok = load_state_file(path);
+    if (!g_game_spec.state_size) {
+        char full_path[512];
+        FILE *f = ok ? NULL : fopen(resolve_runner_path(path, full_path, sizeof full_path), "rb");
+        runner_state_notice(ok ? "Loaded" : f ? "Could not load" : "Nothing saved in", path);
+        if (f) fclose(f);
     }
     return ok;
 }
@@ -5679,6 +5770,7 @@ session_begin:;
                     pacer_wait_ticks+=SDL_GetPerformanceCounter()-now;}
                 draw_load_hold(renderer);
                 perf_overlay_render(renderer,!submitted);   /* Local change */
+                draw_notice(renderer);                      /* Local change */
                 SDL_RenderPresent(renderer);
                 gunit_add(GUNIT_PRESENTS, 1);
                 submitted=1;
@@ -5740,6 +5832,7 @@ session_begin:;
             }
         }
         perf_overlay_render(renderer,1);   /* Local change */
+        draw_notice(renderer);             /* Local change */
         SDL_RenderPresent(renderer);++presentation_count;
         gunit_add(GUNIT_PRESENTS, 1);
         /* Local change: VSYNC lock: the same picture for the remaining
@@ -5750,6 +5843,7 @@ session_begin:;
             SDL_RenderCopy(renderer,frame_texture,&src,NULL);
             draw_load_hold(renderer);
             perf_overlay_render(renderer,0);
+            draw_notice(renderer);
             SDL_RenderPresent(renderer);++presentation_count;
             gunit_add(GUNIT_PRESENTS, 1);
         }

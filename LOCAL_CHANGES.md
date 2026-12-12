@@ -1440,3 +1440,18 @@ Not checked by ear, and no game past these routes.
   startup). Eight quick saves caused none. Not yet played with the real pad.
 - **States** belong to the build that made them, so ones saved before this
   rebuild do not load in it.
+
+## Added: a message for saved and loaded states (12 Dec 2026)
+
+- Saving or loading a state shows a line in the bottom left corner for two
+  seconds, also in fullscreen: `Saved slot 1`, `Loaded slot 1`,
+  `Could not load slot 1`, `Nothing saved in slot 1`. The log still has the
+  reason for a failure.
+- `runner/main.c`: `runner_notice` and `draw_notice`, called where the
+  performance overlay is drawn, so captures do not contain it.
+  `runner_save_state_file` and `runner_load_state_file` report every route
+  (keys, controller, ESC menu, state browser).
+- `runner/host_state.h`: games with their own state format show their existing
+  window-title messages there as well.
+- `runner/overlay_draw.c`: `gen_ovl_draw_notice`. The same code is in
+  capcomcps1recomp, and the idea is pcenginerecomp's.

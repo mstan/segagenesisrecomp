@@ -7,6 +7,7 @@ extern uint8_t g_rom[0x400000];
 static Uint32 host_state_notice_until;
 static void host_state_notice(const char *message)
 {
+    runner_notice(message);   /* Local change: on the picture too */
 #if RECOMP_LAUNCHER
     if (s_runtime_ui.window) {
         char title[256]; snprintf(title,sizeof title,"%s - %s",g_game_spec.display_name,message);

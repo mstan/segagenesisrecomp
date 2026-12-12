@@ -1,6 +1,7 @@
 /* overlay_draw.c - shared bitmap font and drawing primitives. */
 
 #include <stddef.h>
+#include <string.h>
 
 #include "overlay_draw.h"
 
@@ -92,4 +93,18 @@ void gen_ovl_draw_text(uint32_t *dst, int stride, int h_max,
         gen_ovl_draw_char(dst, stride, h_max, x, y, *s++, col, scale);
         x += 8 * scale;
     }
+}
+
+/* Local change: see overlay_draw.h. */
+void gen_ovl_notice_size(const char *text, int scale, int *width, int *height)
+{
+    *width = ((int)strlen(text) * 8 + 12) * scale;
+    *height = 18 * scale;
+}
+
+void gen_ovl_draw_notice(uint32_t *dst, int width, int height,
+                         const char *text, int scale)
+{
+    gen_ovl_fill_rect(dst, width, height, 0, 0, width, height, 0xD10F141Du);
+    gen_ovl_draw_text(dst, width, height, 6 * scale, 5 * scale, text, 0xFFF4F7FCu, scale);
 }

@@ -151,6 +151,8 @@ the same hold for slots 7/8. On a 3-button controller, LB saves slot 1 and
 holding RB loads it. A “Loading State...” notice and progress bar appear
 during the hold. Releasing early, losing focus or opening a menu cancels it;
 each completed press loads once and requires release before another load.
+A small message in the bottom left corner reports each save and load for two
+seconds (“Saved slot 1”, “Nothing saved in slot 3”).
 Both overlays are unavailable during netplay.
 
 The launcher's Rewind settings control whether snapshots are kept, ring
