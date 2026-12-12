@@ -108,6 +108,7 @@ enum {
 /* 68K freeze cycles owed by the last 68K->VDP DMA (see header note on why
  * this lives outside the GVDP struct). */
 static uint32_t s_pending_68k_stall = 0;
+static uint32_t s_fifo_backlog = 0, s_fifo_time = 0;   /* Local change: see gvdp_cpu_data_write_timing */
 
 /* ---- Lifecycle ------------------------------------------------------------ */
 void gvdp_init(GVDP *v)
@@ -133,6 +134,7 @@ void gvdp_reset(GVDP *v)
     v->scanline = 0;
     v->dma_fill_pending = 0;
     s_pending_68k_stall = 0;
+    s_fifo_backlog = s_fifo_time = 0;   /* Local change */
     /* Sensible auto-increment default; games set it explicitly. */
     if (REG_AUTOINC(v) == 0) REG_AUTOINC(v) = 2;
 }
@@ -191,8 +193,11 @@ static uint16_t vram_read_word(const GVDP *v, uint16_t addr)
     return (uint16_t)((v->vram[a] << 8) | v->vram[(uint16_t)(a + 1)]);
 }
 
+/* Local change: debug counters for GENESIS_VDP_DEBUG (main.c). */
+unsigned g_vdpdbg_cram_writes = 0, g_vdpdbg_cram_nzw = 0, g_vdpdbg_cmd[64];
 static void cram_write(GVDP *v, uint16_t addr, uint16_t value)
 {
+    g_vdpdbg_cram_writes++; if (value & 0x0EEE) g_vdpdbg_cram_nzw++;
     unsigned idx = (addr >> 1) & (GVDP_CRAM_ENTRIES - 1);
     uint16_t bgr9 = value & 0x0EEE;     /* 3 bits each B,G,R                   */
     v->cram[idx] = bgr9;
@@ -244,11 +249,34 @@ static void dma_run_68k_to_vdp(GVDP *v)
      * V-int handler's big vblank DMAs (sprite table, hscroll, queued art)
      * consume zero raster time and the main loop resumes tens of lines
      * earlier than hardware. */
+    /* The rate is per line, not per transfer: walk the raster from the
+     * current line, so a transfer started in active display speeds up when
+     * the beam enters vblank. Landstalker starts its $D80-word text box DMA
+     * from the line-160 H-int with the display on: at the active rate for the
+     * whole length that is ~192 lines, which ran into line ~90 of the next
+     * frame and held off the V-int that closes the window plane (garbage
+     * band at the top of the screen while text types). Walked, it ends
+     * around line 235 as on hardware. The 68K is frozen meanwhile, so the
+     * display-enable bit cannot change during the walk. */
     {
-        int blanked = v->in_vblank || !MODE2_DISPLAY_ON(v);
-        uint32_t slots = blanked ? (MODE4_H40(v) ? 205u : 166u)
-                                 : (MODE4_H40(v) ? 18u  : 16u);
-        uint32_t charge = (uint32_t)(((uint64_t)len * 488u) / slots);
+        enum { DMA_LINES_TOTAL = 262 };   /* NTSC frame, as the scheduler */
+        int active_h = gvdp_screen_height(v);
+        int display_on = MODE2_DISPLAY_ON(v) ? 1 : 0;
+        int line = (int)v->scanline;
+        int first = 1;
+        uint32_t left = len;
+        uint64_t charge64 = 0;
+        while (left) {
+            int blanked = !display_on || line >= active_h || (first && v->in_vblank);
+            uint32_t slots = blanked ? (MODE4_H40(v) ? 205u : 166u)
+                                     : (MODE4_H40(v) ? 18u  : 16u);
+            if (left <= slots) { charge64 += ((uint64_t)left * 488u) / slots; break; }
+            charge64 += 488u;
+            left -= slots;
+            first = 0;
+            if (++line >= DMA_LINES_TOTAL) line = 0;
+        }
+        uint32_t charge = (uint32_t)charge64;
         s_pending_68k_stall += charge;
 #ifdef GEN_DEV_TRACE
         /* [DMA-STALL] any single 68K->VDP transfer charging more than ~half a
@@ -257,10 +285,10 @@ static void dma_run_68k_to_vdp(GVDP *v)
         if (charge > 60000u) {
             extern unsigned long g_snd_frame;
             fprintf(stderr, "[DMA-STALL] wf=%lu len=%u words src=%06X dst=%04X "
-                            "code=%X blanked=%d charge=%u (pending=%u)\n",
+                            "code=%X charge=%u (pending=%u)\n",
                     g_snd_frame, (unsigned)len, (unsigned)dma_source_68k(v),
                     (unsigned)v->address, (unsigned)(v->code & 0x0F),
-                    blanked, (unsigned)charge, (unsigned)s_pending_68k_stall);
+                    (unsigned)charge, (unsigned)s_pending_68k_stall);
         }
 #endif
     }
@@ -284,6 +312,53 @@ uint32_t gvdp_consume_68k_stall(GVDP *v)
     s_pending_68k_stall = 0;
     return s;
 }
+
+/* Local change: the VDP write FIFO for 68K data-port writes. Each write
+ * queues in a four-entry FIFO that the VDP drains at its external access
+ * slots. During active display there are only 16 (H32) or 18 (H40) slots per
+ * line, and a VRAM word takes two of them (the VRAM bus is a byte wide).
+ * CRAM and VSRAM words take one. A CPU loop that writes faster than that fills
+ * the FIFO and then waits for a free entry, so a VRAM upload during active
+ * display runs at about 8 words per line in H32 instead of at CPU speed.
+ * The runner charged nothing for data-port writes, so such loops ran about
+ * twice as fast as on hardware. Sol-Deace's attract mode depends on it: after
+ * a 6,144-word pattern upload (guarded from its H-int) it fills the planet
+ * map without a guard. Finishing early put the fill under the line-112
+ * H-int, whose register write dropped the rest of a map row (the black bar
+ * over the planet). In blanking there are 166/205 slots per line, so the
+ * FIFO never stalls the CPU.
+ * State: the queued work in 68K cycles, and the 68K cycle counter at the
+ * last update (declared with s_pending_68k_stall). */
+
+void gvdp_cpu_data_write_timing(GVDP *v, uint32_t now)
+{
+    enum { FIFO_DEPTH = 4, CYCLES_PER_LINE = 488 };
+    if (v->dma_fill_pending) return;          /* the write starts a VRAM fill */
+    if (now < s_fifo_time) s_fifo_backlog = 0;   /* counter restarted: drained */
+    else {
+        uint32_t elapsed = now - s_fifo_time;
+        s_fifo_backlog = s_fifo_backlog > elapsed ? s_fifo_backlog - elapsed : 0;
+    }
+    s_fifo_time = now;
+    int blanked = !MODE2_DISPLAY_ON(v) || v->in_vblank ||
+                  (int)v->scanline >= gvdp_screen_height(v);
+    uint32_t per_line = blanked ? (MODE4_H40(v) ? 205u : 166u)
+                                : (MODE4_H40(v) ? 18u : 16u);
+    uint32_t slots = (v->code & 0x0F) == CODE_VRAM_WRITE ? 2u : 1u;
+    uint32_t cost = (CYCLES_PER_LINE * slots + per_line - 1u) / per_line;
+    s_fifo_backlog += cost;
+    if (s_fifo_backlog > FIFO_DEPTH * cost) {
+        uint32_t wait = s_fifo_backlog - FIFO_DEPTH * cost;
+        s_pending_68k_stall += wait;          /* paid by the bus, like DMA */
+        s_fifo_backlog -= wait;
+        s_fifo_time += wait;
+    }
+}
+
+void gvdp_rb_fifo(uint32_t *backlog, uint32_t *time)
+{ *backlog = s_fifo_backlog; *time = s_fifo_time; }
+void gvdp_rb_set_fifo(uint32_t backlog, uint32_t time)
+{ s_fifo_backlog = backlog; s_fifo_time = time; }
 
 static void dma_run_vram_copy(GVDP *v)
 {
@@ -369,6 +444,7 @@ void gvdp_write_control(GVDP *v, uint16_t value)
         v->address = (uint16_t)((v->address & 0x3FFF) | ((value & 0x0003) << 14));
         v->code = (uint8_t)((v->code & 0x03) | ((value >> 2) & 0x3C));
         v->control_pending = 0;
+        g_vdpdbg_cmd[v->code & 0x3F]++;
         evt_push(v, GVDP_EVT_CMD, v->code, v->address, value, REG_AUTOINC(v), 0, 0, 0);
         maybe_start_dma(v);
     }
@@ -480,7 +556,9 @@ unsigned gvdp_begin_scanline(GVDP *v, int line)
         /* H-int counter: reloads with reg[10] and fires when it underflows. */
         if (v->hint_counter == 0) {
             v->hint_counter = REG_HINT_RATE(v);
-            if (MODE1_HINT_ON(v)) irq |= GVDP_IRQ_HBLANK;
+            /* Local change: an expiry with IE1 off stays pending on hardware
+             * and is taken once IE1 is set again; see GVDP_IRQ_HBLANK_PENDING. */
+            irq |= MODE1_HINT_ON(v) ? GVDP_IRQ_HBLANK : GVDP_IRQ_HBLANK_PENDING;
         } else {
             v->hint_counter--;
         }
@@ -490,6 +568,7 @@ unsigned gvdp_begin_scanline(GVDP *v, int line)
             v->in_vblank = 1;
             v->vint_pending = 1;
             if (MODE2_VINT_ON(v)) irq |= GVDP_IRQ_VBLANK;
+            irq |= GVDP_IRQ_Z80;
         }
     }
     if (line == 0) v->in_vblank = 0;
@@ -692,7 +771,10 @@ static void sprite_render_slice(GVDP *v, int line, int total, int offset, bool e
 
     for (int n = 0; n < max_sprites; n++) {
         uint16_t e = (uint16_t)(sat + link * 8);
-        int y      = (vram_read_word(v, e) & 0x3FF) - (im2 ? 256 : 128);
+        /* Local change: sprite Y is 9 bits outside interlace mode 2 (10 bits
+         * in it). Fire Shark and Hellfire leave bit 9 set; with a 10-bit read
+         * their sprites landed below the screen. */
+        int y      = (vram_read_word(v, e) & (im2 ? 0x3FF : 0x1FF)) - (im2 ? 256 : 128);
         uint8_t sz = v->vram[(uint16_t)(e + 2)];
         unsigned pattern_bytes;
         const uint8_t *patterns=gvdp_sprite_patterns(sz,&pattern_bytes);

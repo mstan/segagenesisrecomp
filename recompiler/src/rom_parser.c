@@ -68,8 +68,11 @@ bool rom_parse(const char *path, GenesisRom *out) {
     }
     fclose(f);
 
-    /* Validate "SEGA" magic in system type field */
-    if (memcmp(out->rom_data + HDR_SYSTEM_TYPE, "SEGA", 4) != 0) {
+    /* Validate "SEGA" magic in system type field. Local change: also accept
+     * " SEGA" one byte later, as the console's TMSS check does; early carts
+     * such as Phelios and Target Earth start the field with a space. */
+    if (memcmp(out->rom_data + HDR_SYSTEM_TYPE, "SEGA", 4) != 0 &&
+        memcmp(out->rom_data + HDR_SYSTEM_TYPE, " SEGA", 5) != 0) {
         fprintf(stderr,
                 "rom_parser: no SEGA magic at $100 - not a Genesis ROM\n");
         fprintf(stderr,

@@ -70,6 +70,9 @@ set(GENESIS_RUNNER_CORE_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    perf_overlay.c
+    pause_menu.c
+    cheats.c
     audio.c
     glue.c
     runtime_evidence.c
@@ -130,6 +133,9 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    perf_overlay.c
+    pause_menu.c
+    cheats.c
     runtime_evidence.c
     build_quality.c
     diagnostic_replay.c
@@ -224,6 +230,17 @@ function(genesisrecomp_runner_target target)
     # fiber_convert_thread() also verifies the policy at startup.
     if(MSVC)
         target_link_options(${target} PRIVATE "/CETCOMPAT:NO")
+        # Local change: saved execution states hold host addresses (the game
+        # fiber's stack frames return into this image). A fixed image base and
+        # no per-process stack cookies make them the same in every run of one
+        # build, so states load across sessions (runner/main.c,
+        # state_layout_portable). The fiber stack itself is mapped at a fixed
+        # address by runner/fiber_compat.c.
+        target_link_options(${target} PRIVATE "/DYNAMICBASE:NO")
+        target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/GS->")
+    elseif(MINGW)
+        # Local change: the same fixed image base for MinGW builds (see above).
+        target_link_options(${target} PRIVATE "-Wl,--disable-dynamicbase")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
            CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
            CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")

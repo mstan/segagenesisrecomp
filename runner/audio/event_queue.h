@@ -22,6 +22,8 @@ enum {
     AUDIO_PORT_FM2_ADDR = 2,   /* $A04004 write */
     AUDIO_PORT_FM2_DATA = 3,   /* $A04006 write */
     AUDIO_PORT_PSG      = 4,   /* $C00011 write */
+    AUDIO_PORT_FM_RESET = 5,   /* Z80 reset asserted ($A11200): the line
+                                * also drives the YM2612 /IC reset pin */
 };
 
 typedef struct AudioEvent {

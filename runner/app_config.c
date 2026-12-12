@@ -53,6 +53,9 @@ void app_config_defaults(void)
     g_app_config.custom_widescreen = s_default_custom_widescreen;
     g_app_config.custom_aspect = s_default_custom_aspect;
     g_app_config.presentation_rate = 0;
+    g_app_config.pacing = APP_PACING_VRR;   /* Local change */
+    g_app_config.perf_overlay = 0;
+    g_app_config.perf_overlay_position = 1;
     g_app_config.audio_filter_bypass = 0;
     g_app_config.volume           = 100;
     g_app_config.audio_freq       = 48000;
@@ -62,6 +65,15 @@ void app_config_defaults(void)
     g_app_config.rewind_interval  = 6;
     g_app_config.replay_diagnostics = 1;
     g_app_config.online_diagnostics = 0;
+    /* Local change: in-game ESC menu (runner/pause_menu.c). */
+    g_app_config.audio_enabled    = 1;
+    g_app_config.menu_dim         = 60;
+    g_app_config.menu_opacity     = 90;
+    g_app_config.pause_in_menu    = 1;
+    g_app_config.edge_hud         = 0;
+    g_app_config.cheats_enabled   = 0;   /* Local change: cheats start off */
+    g_app_config.mouse_hide       = 8;   /* Local change */
+    g_app_config.load_hold        = 1.5f;   /* Local change: GENESIS_LOAD_HOLD_MS */
 }
 
 /* ---- tiny ini helpers ---------------------------------------------------- */
@@ -135,6 +147,8 @@ int app_config_load(const char *path)
             else if (!strcmp(name, "mods.diagnostics")) section = 5;
             else if (!strcmp(name, "mods.online_diagnostics")) section = 7;
             else if (!strcmp(name,"controller.states")) section=6;
+            else if (!strcmp(name, "menu"))     section = 8;   /* local change */
+            else if (!strcmp(name, "rapid_fire")) section = 9; /* local change */
             else if (!strcmp(name, "input.p1")) section = 10;
             else if (!strcmp(name, "input.p2")) section = 11;
             else if (!strcmp(name, "input.p3")) section = 12;
@@ -169,6 +183,12 @@ int app_config_load(const char *path)
                 int rate=atoi(val);
                 g_app_config.presentation_rate=rate==120 || rate==144 || rate==-1?rate:0;
             }
+            else if (!strcmp(key, "pacing_mode")) {   /* Local change */
+                g_app_config.pacing = !strcmp(val, "vsync") ? APP_PACING_VSYNC
+                                    : !strcmp(val, "timer") ? APP_PACING_TIMER : APP_PACING_VRR;
+            }
+            else if (!strcmp(key, "perf_overlay")) g_app_config.perf_overlay = atoi(val) != 0;
+            else if (!strcmp(key, "perf_overlay_position")) g_app_config.perf_overlay_position = atoi(val) & 3;
         } else if (section == 1) {
             if (!strcmp(key, "volume")) g_app_config.volume = atoi(val);
             else if (!strcmp(key,"bypass_filter")) g_app_config.audio_filter_bypass=atoi(val)==1;
@@ -177,6 +197,7 @@ int app_config_load(const char *path)
                 g_app_config.audio_freq = rate == 32040 || rate == 32000 ||
                     rate == 44100 || rate == 48000 ? rate : 48000;
             }
+            else if (!strcmp(key, "enabled")) g_app_config.audio_enabled = atoi(val) != 0;
         } else if (section == 2) {
             if (!strcmp(key, "skip_launcher")) g_app_config.skip_launcher = atoi(val);
         } else if (section == 3) {
@@ -196,13 +217,42 @@ int app_config_load(const char *path)
         } else if(section==6) {
             InputShortcuts *s=&g_input_map.shortcuts;
             int button=input_shortcut_button_code(val);
-            if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
+            if(!strcmp(key,"save_key"))s->save_key=atoi(val);   /* Local change */
+            else if(!strcmp(key,"load_key"))s->load_key=atoi(val);
+            else if(!strcmp(key,"ff_key"))s->ff_key=atoi(val);
+            else if(!strcmp(key,"ff")){if(button>=-2)s->ff_button=button;}
+            else if(!strcmp(key,"menu_key")){int k=atoi(val);s->menu_key=k>0?k:41;}
+            else if(!strcmp(key,"menu")){if(button>=-2)s->menu_button=button;}
+            else if(!strcmp(key,"states_key"))s->states_key=atoi(val);
+            else if(!strcmp(key,"states")){if(button>=-2)s->states_button=button;}
+            else if(!strcmp(key,"rewind_key"))s->rewind_key=atoi(val);
+            else if(!strcmp(key,"fullscreen_key"))s->fs_key=atoi(val);
+            else if(!strcmp(key,"load_hold")){   /* Local change: seconds */
+                float v=(float)strtod(val,NULL);
+                g_app_config.load_hold=v>0.0f?(v<10.0f?v:10.0f):0.0f;
+            }
+            else if(!strcmp(key,"fullscreen")){if(button>=-2)s->fs_button=button;}
+            else if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
             else if(!strcmp(key,"activation"))s->selector=!strcmp(val,"selector");
             else if(button>=-2) {
                 if(!strcmp(key,"save"))s->save_button=button;
                 else if(!strcmp(key,"load"))s->load_button=button;
                 else if(!strcmp(key,"rewind"))s->rewind_button=button;
             }
+        } else if (section == 8) {
+            int v = atoi(val);
+            if (v < 0) v = 0;
+            if      (!strcmp(key, "dim"))           g_app_config.menu_dim      = v > 100 ? 100 : v;
+            else if (!strcmp(key, "opacity"))       g_app_config.menu_opacity  = v > 100 ? 100 : v;
+            else if (!strcmp(key, "pause_in_menu")) g_app_config.pause_in_menu = v != 0;
+            else if (!strcmp(key, "edge_hud"))      g_app_config.edge_hud      = v != 0;
+            else if (!strcmp(key, "cheats"))        g_app_config.cheats_enabled = v != 0;
+            else if (!strcmp(key, "mouse_hide"))    g_app_config.mouse_hide = v < 1 ? 1 : v > 10 ? 10 : v;
+        } else if (section == 9) {   /* Local change: rapid-fire rates */
+            GenesisButton b = button_by_name(key);
+            int v = atoi(val);
+            if (b < GB_COUNT)
+                g_input_map.rapid_rate[b] = v < 1 ? 1 : v > INPUT_RAPID_RATE_MAX ? INPUT_RAPID_RATE_MAX : v;
         } else if (section >= 10 && section < 10 + INPUT_MAX_PLAYERS) {
             PlayerInput *pi = &g_input_map.p[section - 10];
             if      (!strcmp(key, "device"))   pi->device       = atoi(val);
@@ -223,6 +273,9 @@ int app_config_load(const char *path)
             } else if (!strncmp(key, "pad.", 4)) {
                 GenesisButton b = button_by_name(key + 4);
                 if (b < GB_COUNT) parse_pad_bind(val, &pi->pad[b]);
+            } else if (!strncmp(key, "rapid.", 6)) {   /* Local change */
+                GenesisButton b = button_by_name(key + 6);
+                if (b < GB_COUNT) pi->rapid[b] = atoi(val) != 0;
             }
         }
     }
@@ -250,6 +303,8 @@ static void write_player(FILE *f, int player)
         format_pad_bind(&pi->pad[b], buf, sizeof(buf));
         fprintf(f, "pad.%s = %s\n", input_button_name((GenesisButton)b), buf);
     }
+    for (int b = 0; b < GB_COUNT; b++)   /* Local change: rapid fire on/off */
+        if (pi->rapid[b]) fprintf(f, "rapid.%s = 1\n", input_button_name((GenesisButton)b));
     fprintf(f, "\n");
 }
 
@@ -281,11 +336,24 @@ int app_config_save(const char *path)
     fprintf(f, "integer_scale = %d\n",    g_app_config.integer_scale);
     fprintf(f, "widescreen = %d\n",       g_app_config.widescreen);
     fprintf(f, "widescreen_cells = %d\n", g_app_config.widescreen_cells);
-    fprintf(f, "presentation_rate = %d\n\n", g_app_config.presentation_rate);
+    fprintf(f, "presentation_rate = %d\n", g_app_config.presentation_rate);
+    /* Local change: frame pacing and the performance overlay */
+    fprintf(f, "; pacing_mode: vrr (G-Sync/FreeSync), vsync (lock to the display), timer (vsync off)\n");
+    fprintf(f, "pacing_mode = %s\n",
+            g_app_config.pacing == APP_PACING_VSYNC ? "vsync" : g_app_config.pacing == APP_PACING_TIMER ? "timer" : "vrr");
+    fprintf(f, "; perf_overlay (F10); position 0 top left, 1 top right, 2 bottom left, 3 bottom right\n");
+    fprintf(f, "perf_overlay = %d\n", g_app_config.perf_overlay);
+    fprintf(f, "perf_overlay_position = %d\n\n", g_app_config.perf_overlay_position);
     fprintf(f, "[audio]\n");
+    fprintf(f, "enabled = %d\n",           g_app_config.audio_enabled);
     fprintf(f, "volume = %d\n",           g_app_config.volume);
     fprintf(f, "frequency = %d\n",      g_app_config.audio_freq);
     fprintf(f, "bypass_filter = %d\n\n", g_app_config.audio_filter_bypass);
+    /* Local change: in-game ESC menu settings (runner/pause_menu.c). */
+    fprintf(f, "[menu]\ndim = %d\nopacity = %d\npause_in_menu = %d\nedge_hud = %d\ncheats = %d\nmouse_hide = %d\n\n",
+            g_app_config.menu_dim, g_app_config.menu_opacity,
+            g_app_config.pause_in_menu, g_app_config.edge_hud, g_app_config.cheats_enabled,
+            g_app_config.mouse_hide);
     fprintf(f, "[launcher]\n");
     fprintf(f, "skip_launcher = %d\n\n",  g_app_config.skip_launcher);
     fprintf(f, "[rewind]\nenabled = %d\ndepth = %d\ninterval = %d\n\n",
@@ -296,9 +364,31 @@ int app_config_save(const char *path)
     fprintf(f,"[mods.diagnostics]\nenabled = %d\n\n",g_app_config.replay_diagnostics);
     fprintf(f,"[mods.online_diagnostics]\nenabled = %d\n\n",g_app_config.online_diagnostics);
     const InputShortcuts *s=&g_input_map.shortcuts;
-    fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n\n",
+    /* Local change: save_key / load_key, the keyboard state keys bound in
+     * the pause menu (Controls). */
+    fprintf(f,"[controller.states]\nenabled = %d\nsave = %s\nload = %s\nrewind = %s\nactivation = %s\n"
+        "save_key = %d\nload_key = %d\nff = %s\nff_key = %d\nmenu = %s\nmenu_key = %d\n"
+        "states = %s\nstates_key = %d\nrewind_key = %d\nfullscreen = %s\nfullscreen_key = %d\n"
+        "; Seconds a load-state hold lasts before the state loads (0..10, 0 = at once)\n"
+        "load_hold = %.2f\n\n",
         s->enabled,input_shortcut_button_id(s->save_button),input_shortcut_button_id(s->load_button),
-        input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct");
+        input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct",
+        s->save_key,s->load_key,input_shortcut_button_id(s->ff_button),s->ff_key,
+        input_shortcut_button_id(s->menu_button),s->menu_key,
+        input_shortcut_button_id(s->states_button),s->states_key,s->rewind_key,
+        input_shortcut_button_id(s->fs_button),s->fs_key,(double)g_app_config.load_hold);
+
+    /* Local change: rapid-fire rates (ESC menu, Controls > RAPID FIRE). */
+    fprintf(f, "[rapid_fire]\n"
+               "; Presses per second while a button with rapid fire on is held,\n"
+               "; 1..%d (at 60 frames per second: 30 = on/off every frame, 10 = 3 on, 3 off).\n",
+            INPUT_RAPID_RATE_MAX);
+    {
+        static const GenesisButton rb[] = {GB_A, GB_B, GB_C, GB_X, GB_Y, GB_Z};
+        for (int i = 0; i < (int)(sizeof rb / sizeof rb[0]); ++i)
+            fprintf(f, "%s = %d\n", input_button_name(rb[i]), g_input_map.rapid_rate[rb[i]]);
+        fprintf(f, "\n");
+    }
 
     for (int p = 0; p < INPUT_MAX_PLAYERS; ++p) write_player(f, p);
     genesis_preloaded_mod_write_settings(f);

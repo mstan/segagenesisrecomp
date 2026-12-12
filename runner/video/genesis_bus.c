@@ -93,7 +93,6 @@ extern void glue_charge_68k_stall(uint32_t cycles);
 #define MASTER_CYCLES_PER_FRAME  (262ull * 3420ull)
 #define YM_TIMER_A_MASTER_TICK   (144ull * 7ull)
 #define YM_TIMER_B_MASTER_TICK   (16ull * 144ull * 7ull)
-
 static uint64_t ym_abs_z80_stamp(void)
 {
     return (uint64_t)g_snd_frame * MASTER_CYCLES_PER_FRAME +
@@ -351,6 +350,10 @@ static void io_write(GenesisBus *b, uint32_t a, uint8_t v)
     }
 }
 
+/* Local change: work RAM answers at $E00000-$FFFFFF, mirrored every 64 KB,
+ * as on hardware. Alex Kidd in the Enchanted Castle points its title-screen
+ * map DMA at $FE0000 (the mirror of $FF0000); those reads returned $FF, so
+ * both planes filled with $FFFF and the screen stayed orange. */
 /* ---- 68K bus -------------------------------------------------------------- */
 uint16_t gbus_read16(GenesisBus *b, uint32_t a)
 {
@@ -365,7 +368,7 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t a)
     if (gbus_expansion_word(a, &expansion)) return expansion;
     uint8_t *extra_ram = expansion_ram_at(a, 2);
     if (extra_ram) return (uint16_t)((extra_ram[0] << 8) | extra_ram[1]);
-    if (a >= 0xFF0000u) {                                            /* RAM     */
+    if (a >= 0xE00000u) {        /* RAM, mirrored every 64 KB from $E00000 */
         uint16_t o = (uint16_t)(a & 0xFFFFu);
         return (uint16_t)((g_ram[o] << 8) | g_ram[(uint16_t)(o + 1)]);
     }
@@ -398,8 +401,15 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t a)
         return 0xFFFFu;                          /* bank/PSG region: open bus  */
     }
     if (a >= 0xA10000u && a < 0xA10020u) return io_read(b, a);      /* I/O      */
-    if (a == 0xA11100u) { uint16_t ack = (uint16_t)(b->z80_busreq ? 0x0000 : 0x0100);
-        snd_trace_busreq("REQ-READack", ack ? 1 : 0); return ack; }  /* [SND-TRACE] */
+    /* Local change: only bit 8 of $A11100 is driven; the other bits read the
+     * 68000's open bus (its prefetched next opcode), never 0. Double Dragon
+     * (Ballistic) requests the Z80 bus and then loops TST.B $A11100 / BEQ
+     * until the byte is non-zero, which on hardware is at once ($67 of the
+     * BEQ); with zeros there it waited forever on a black screen. The open
+     * bus is approximated by the BEQ/BNE opcode byte ($66/$67 with bit 0
+     * masked). */
+    if (a == 0xA11100u) { uint16_t ack = (uint16_t)((b->z80_busreq ? 0x0000 : 0x0100) | 0x6600u);
+        snd_trace_busreq("REQ-READack", (ack & 0x0100u) ? 1 : 0); return ack; }  /* [SND-TRACE] */
     if (a == 0xA11200u) return (uint16_t)(b->z80_reset_off ? 0x0100 : 0x0000);
     return 0xFFFFu;
 }
@@ -417,7 +427,7 @@ uint16_t gbus_peek16(const GenesisBus *b, uint32_t a)
     if (gbus_expansion_word(a, &expansion)) return expansion;
     uint8_t *extra_ram = expansion_ram_at(a, 2);
     if (extra_ram) return (uint16_t)((extra_ram[0] << 8) | extra_ram[1]);
-    if (a >= 0xFF0000u) {
+    if (a >= 0xE00000u) {        /* RAM, mirrored every 64 KB from $E00000 */
         uint16_t o = (uint16_t)(a & 0xFFFFu);
         return (uint16_t)((g_ram[o] << 8) | g_ram[(uint16_t)(o + 1)]);
     }
@@ -437,7 +447,7 @@ uint16_t gbus_peek16(const GenesisBus *b, uint32_t a)
         return 0xFFFFu;
     }
     if (a >= 0xA10000u && a < 0xA10020u) return io_read(b, a);
-    if (a == 0xA11100u) return (uint16_t)(b->z80_busreq ? 0x0000 : 0x0100);
+    if (a == 0xA11100u) return (uint16_t)((b->z80_busreq ? 0x0000 : 0x0100) | 0x6600u);
     if (a == 0xA11200u) return (uint16_t)(b->z80_reset_off ? 0x0100 : 0x0000);
     return 0xFFFFu;
 }
@@ -453,10 +463,13 @@ uint8_t gbus_peek8(const GenesisBus *b, uint32_t a)
     return (a & 1) ? (uint8_t)w : (uint8_t)(w >> 8);
 }
 
+/* Local change: GENESIS_VDP_DEBUG sound counters (main.c). */
+unsigned g_snddbg_psgval[256], g_snddbg_68kz;
+unsigned g_snddbg_ym68 = 0, g_snddbg_ymz80 = 0, g_snddbg_psg = 0, g_snddbg_z80rd_hi = 0;
 void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
 {
     a &= 0xFFFFFFu;
-    if (a >= 0xFF0000u) {                                            /* RAM     */
+    if (a >= 0xE00000u) {        /* RAM, mirrored every 64 KB from $E00000 */
         uint16_t o = (uint16_t)(a & 0xFFFFu);
         g_ram[o] = (uint8_t)(v >> 8); g_ram[(uint16_t)(o + 1)] = (uint8_t)v;
         return;
@@ -474,7 +487,11 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
         return;
     }
     if (a >= 0xC00000u && a < 0xC00010u) {                          /* VDP      */
-        if (a < 0xC00004u)      gvdp_write_data(b->vdp, v);
+        if (a < 0xC00004u) {
+            /* Local change: wait for a VDP write FIFO entry. */
+            gvdp_cpu_data_write_timing(b->vdp, g_audio_cycle_counter);
+            gvdp_write_data(b->vdp, v);
+        }
         else if (a < 0xC00008u) gvdp_write_control(b->vdp, v);
         /* A control write that triggered a 68K->VDP DMA froze the 68K for the
          * transfer — charge those cycles to the recompiled CPU's accounting. */
@@ -485,12 +502,13 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
     if (a >= 0xC00010u && a < 0xC00018u) { CHIP_PC_68K(); audio_event_push(STAMP_68K(), AUDIO_PORT_PSG, (uint8_t)v); return; } /* PSG */
     if (a >= 0xA00000u && a < 0xA10000u) {                          /* Z80/FM   */
         if ((a & 0xFFFFu) < 0x2000u) { unsigned off = a & 0x1FFFu;
+            { extern unsigned g_snddbg_68kz; g_snddbg_68kz++; }
             snd_trace_68k_write((uint16_t)off, b->z80_ram[off], (uint8_t)(v >> 8),
                                 b->z80_busreq, b->z80_reset_off);  /* [SND-TRACE] */
             b->z80_ram[off] = (uint8_t)(v >> 8); return; }
         if (a >= 0xA04000u && a <= 0xA04003u) {
             uint8_t port = (uint8_t)(a & 3);
-            ym_write_side_effect(b, port, (uint8_t)v, ym_abs_68k_stamp());
+            g_snddbg_ym68++; ym_write_side_effect(b, port, (uint8_t)v, ym_abs_68k_stamp());
             CHIP_PC_68K(); audio_event_push(STAMP_68K(), port, (uint8_t)v); return;
         }
         return;
@@ -505,6 +523,19 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
          * a stale PC after the post-upload reset pulse and ran the driver from
          * garbage — the S2 silent-audio bad-jump. */
         if (o == 1 && b->z80_reset_off == 0) b->z80_reset_pending = 1;
+        /* The same line drives the YM2612's /IC pin: asserting it resets the
+         * FM chip too, keying every channel off at once. Marble Madness
+         * re-uploads its sound driver on a scene change and relies on that
+         * to silence the old song; without it the last chord held until the
+         * next song started. */
+        if (b->z80_reset_off == 0) {
+            b->ym_addr[0] = b->ym_addr[1] = 0;
+            b->ym_mode = 0; b->ym_status = 0;
+            b->ym_timer_a_hi = 0; b->ym_timer_a_lo = 0; b->ym_timer_b = 0;
+            b->ym_timer_a_running = 0; b->ym_timer_b_running = 0;
+            b->ym_timer_b_period = 0;
+            if (o == 1) { CHIP_PC_68K(); audio_event_push(STAMP_68K(), AUDIO_PORT_FM_RESET, 0); }
+        }
         snd_trace_busreq("RESET_OFF", b->z80_reset_off);  /* [SND-TRACE] */
         return; }
 }
@@ -534,15 +565,16 @@ void gbus_write8(GenesisBus *b, uint32_t a, uint8_t v)
     uint8_t *extra_ram = expansion_ram_at(a, 1);
     if (extra_ram) { *extra_ram = v; return; }
     /* Byte writes to RAM / Z80 RAM / PSG / FM need exact targeting. */
-    if (a >= 0xFF0000u) { g_ram[a & 0xFFFFu] = v; return; }
+    if (a >= 0xE00000u) { g_ram[a & 0xFFFFu] = v; return; }  /* RAM + mirrors */
     if (a >= 0xA00000u && a < 0xA10000u) {
         if ((a & 0xFFFFu) < 0x2000u) { unsigned off = a & 0x1FFFu;
+            { extern unsigned g_snddbg_68kz; g_snddbg_68kz++; }
             snd_trace_68k_write((uint16_t)off, b->z80_ram[off], v,
                                 b->z80_busreq, b->z80_reset_off);  /* [SND-TRACE] */
             b->z80_ram[off] = v; return; }
         if (a >= 0xA04000u && a <= 0xA04003u) {
             uint8_t port = (uint8_t)(a & 3);
-            ym_write_side_effect(b, port, v, ym_abs_68k_stamp());
+            g_snddbg_ym68++; ym_write_side_effect(b, port, v, ym_abs_68k_stamp());
             CHIP_PC_68K(); audio_event_push(STAMP_68K(), port, v); return;
         }
         return;
@@ -576,7 +608,7 @@ void gbus_z80_write(GenesisBus *b, uint16_t addr, uint8_t val)
         b->z80_ram[off] = val; return; }                           /* RAM+mirror */
     if (addr < 0x6000u) {
         uint8_t port = (uint8_t)(addr & 3);
-        ym_write_side_effect(b, port, val, ym_abs_z80_stamp());
+        g_snddbg_ymz80++; ym_write_side_effect(b, port, val, ym_abs_z80_stamp());
         CHIP_PC_Z80();
         if (port & 1u)
             audio_event_push_latched(machine_z80_stamp(), port,
@@ -589,6 +621,8 @@ void gbus_z80_write(GenesisBus *b, uint16_t addr, uint8_t val)
         b->z80_bank = ((b->z80_bank >> 1) | ((val & 1) << 8)) & 0x1FF;
         return;
     }
+    if (addr == 0x7F11u) { extern unsigned g_snddbg_psgval[256], g_snddbg_68kz; g_snddbg_psgval[val]++; }
+    if (addr >= 0x7F00u && addr < 0x8000u && addr != 0x7F11u) g_snddbg_psg++;
     if (addr == 0x7F11u) { CHIP_PC_Z80(); audio_event_push(machine_z80_stamp(), AUDIO_PORT_PSG, val); return; }       /* PSG          */
     if (addr >= 0x8000u) {                                          /* banked window */
         uint32_t a68 = ((uint32_t)b->z80_bank << 15) + (uint32_t)(addr - 0x8000u);

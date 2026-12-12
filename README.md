@@ -146,17 +146,121 @@ rewind. In its filmstrip, Left goes back, Right moves toward the present,
 Enter/A restores, and Esc/B cancels. The guest and audio pause while either
 overlay is open. Save-state files remain `native_save_1.bin` through
 `native_save_9.bin`; thumbnail sidecars are optional. Shift+F1–F9 still
-saves directly. Hold F1–F6 or F9 for 1.5 seconds to load; Ctrl+F7/F8 uses
+saves directly. Hold F1–F6 or F9 for 1.5 seconds (set by `load_hold`, below) to load; Ctrl+F7/F8 uses
 the same hold for slots 7/8. On a 3-button controller, LB saves slot 1 and
 holding RB loads it. A “Loading State...” notice and progress bar appear
 during the hold. Releasing early, losing focus or opening a menu cancels it;
 each completed press loads once and requires release before another load.
+A small message in the bottom left corner reports each save and load for two
+seconds (“Saved slot 1”, “Nothing saved in slot 3”).
 Both overlays are unavailable during netplay.
 
 The launcher's Rewind settings control whether snapshots are kept, ring
 depth, and capture interval. `settings.ini` also accepts `[rewind]` keys
 `enabled`, `depth` (4–240 slots), and `interval` (1–60 guest frames).
 Defaults are 60 slots every 6 frames, about six seconds at 60 Hz.
+
+### Settings file and rapid fire
+
+The cartridge runner keeps its settings in `settings.ini`, a plain
+`[section]` / `key = value` file next to the executable (or in the folder
+`GENESIS_USER_DIR` names). The launcher and the in-game **Esc** menu write it
+when they close; a missing file or key keeps the default. Edit it while the
+game is closed, because a running game rewrites it from its own settings.
+
+| Section | Holds |
+|---------|-------|
+| `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen, frame pacing, performance overlay; volume and output rate |
+| `[menu]` | Esc menu dimming and opacity, the cheats master switch, fullscreen cursor hide delay |
+| `[launcher]`, `[rewind]` | Skip-launcher; rewind on/off, depth and interval |
+| `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen; `load_hold` |
+| `[rapid_fire]` | Rapid-fire rate per button |
+| `[input.p1]` … `[input.p6]` | Per player: device, pad type, deadzone, key and controller bindings, rapid-fire switches |
+
+Keys are stored as SDL scancode numbers and controller bindings as
+`button:N` or `axis:N:+/-`.
+
+**Load-state hold time.** `load_hold` in `[controller.states]` is how long, in
+seconds, a load-state key or button must be held before the "Loading
+State..." bar fills and the state loads. It takes a decimal number from 0 to
+10 (0 loads at once), default 1.5:
+
+```ini
+[controller.states]
+load_hold = 0.75
+```
+
+**Rapid fire.** The Esc menu's **Controls** section has **RAPID FIRE A**,
+**B**, **C**, **X**, **Y** and **Z** under the Z binding. Each switch belongs
+to the player chosen at the top of the section. While a button with rapid
+fire on is held, it reads pressed from the first frame, then alternates
+released and pressed. It works with both keyboard and controller. X, Y and Z
+need the 6-button pad type. A switch that is on is saved as
+`rapid.<Button> = 1` in that player's `[input.pN]` section. The rates are
+presses per second, 1–30, default 10, one per button and shared by all
+players:
+
+```ini
+[rapid_fire]
+A = 10
+B = 10
+C = 10
+X = 10
+Y = 10
+Z = 10
+
+[input.p1]
+rapid.B = 1
+```
+
+At 60 frames per second, 30 alternates every frame and 10 holds 3 frames on
+and 3 off. Input scripts and debugger (TCP) input are not repeated.
+
+### Frame pacing and the performance overlay
+
+**GRAPHICS > FRAME PACING** in the Esc menu (settings.ini `[video]`
+`pacing_mode`) chooses how frames reach the display. A change applies at
+once.
+
+| Mode | What it does | Best for |
+|------|--------------|----------|
+| `vrr` (default) | The high-resolution timer paces the game at its own rate (59.94 fps NTSC) with vsync on | G-Sync / FreeSync displays. On a fixed-rate display vsync bounds it, as before |
+| `vsync` | Each game frame is shown for a whole number of refreshes (1 at 60 Hz, 2 at 120 Hz, 4 at 240 Hz) when the refresh is within 2% of a multiple of the game's rate; the game then runs on the display's clock (60.00 instead of 59.94 fps) and the audio rate control absorbs the difference. Any other refresh is paced as `vrr` | Fixed-rate 60/120/240 Hz displays |
+| `timer` | The timer alone, vsync off | Lowest latency; may tear |
+
+The log says what was chosen, for example `[frame pacing] display 120 Hz:
+vsync lock, 2 refreshes per frame`. If vsync turns out not to block, the lock
+is dropped and the timer takes over. `presentation_rate` interpolation is not
+used while a vsync lock is active.
+
+While a game is paced, its main thread runs at Windows priority 15. Controller
+software such as BetterJoy runs at 14 and would otherwise push the game off its
+core while the pad is in use. Fast forward uses the normal priority.
+
+**F10** or **GRAPHICS > PERFORMANCE OVERLAY** (`perf_overlay`) shows a card
+in the corner set by **OVERLAY POSITION** (`perf_overlay_position`: 0 top
+left, 1 top right, 2 bottom left, 3 bottom right). It shows:
+
+- FPS and frame time
+- the 1% and 0.1% lows and hitches per minute, over the last 3600 frames
+- game speed
+- milliseconds of sound buffered (and how often it ran dry)
+- the pacing mode
+- a graph of the last 300 frame times (0-50 ms, lines at 16.7 and 33.3 ms)
+- a log-scale histogram of the last minute
+
+A frame over 1.5 frame periods (25 ms) is a hitch. Whether or not the card is
+shown, each hitch is written to `console.log` with that frame's stages, for
+example `[perf] hitch: 31.8 ms at frame 1773 (events 1.6, emulate 0.4, audio
+0.0, host 0.0, wait 12.0, present 17.7) sound 34 ms buffered`. A summary line
+is written at exit.
+
+```ini
+[video]
+pacing_mode = vrr
+perf_overlay = 1
+perf_overlay_position = 1
+```
 
 ## What's In This Repo
 
