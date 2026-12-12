@@ -225,6 +225,7 @@ static void machine_wire_pointers(void)
 void machine_init(void)
 {
     memset(&g_machine, 0, sizeof(g_machine));
+    machine_z80_set_irq_early(0);   /* Local change */
     gvdp_init(&g_machine.vdp);
     gbus_init(&g_machine.bus, &g_machine.vdp);
     z80_init(&g_machine.z80);       /* superzazu power-on defaults */
@@ -486,7 +487,15 @@ static uint64_t s_z80_progress = 0;
 static uint64_t s_z80_interpreted_instructions;
 /* [Z80-SYNC] always-on counters (see machine_z80_sync_to). */
 static uint64_t s_z80_sync_calls, s_z80_sync_runs, s_z80_sync_cycles,
-                s_z80_sync_halted, s_z80_sync_halted_cycles, s_z80_sync_capped;
+                s_z80_sync_halted, s_z80_sync_halted_cycles, s_z80_sync_capped,
+                s_z80_sync_early_irqs;
+/* Local change: Z80 vblank IRQs machine_z80_sync_to asserted for a running
+ * Z80 that an interrupt handler carried past the point where the scheduler
+ * asserts it. The scheduler skips that many of its own assertions. Guest
+ * state: saved with glue's scheduler state (machine_z80_irq_early). */
+static uint32_t s_z80_irq_early = 0;
+uint32_t machine_z80_irq_early(void) { return s_z80_irq_early; }
+void machine_z80_set_irq_early(uint32_t n) { s_z80_irq_early = n; }
 
 /* Z80 can execute now: not held in reset and the 68K does not own its bus.
  * Applies a reset pulse the 68K made while it was halted. */
@@ -506,6 +515,16 @@ static int z80_ready(GenesisMachine *m)
         m->bus.z80_reset_pending = 0;
     }
     return 1;
+}
+
+static void z80_assert_vblank_irq(GenesisMachine *m)
+{
+#ifdef GENESIS_Z80_RECOMP
+    (void)m;
+    z80_recomp_assert_irq();
+#else
+    m->z80.int_pending = 1;   /* level-triggered vblank IRQ assert */
+#endif
 }
 
 /* Execute Z80 instructions from line-relative cycle `done` until it reaches
@@ -589,27 +608,58 @@ void machine_z80_sync_to(uint32_t master_now)
     const uint32_t cap = z80_line_pos >= irq_at ? LINES_TOTAL * MASTER_PER_LINE + irq_at
                                                 : irq_at;
     s_z80_sync_calls++;
-    int clamped = master_now > cap;
-    if (clamped) master_now = cap;
-    if (master_now <= s_line_base) return;
-    uint32_t want = (master_now - s_line_base) / MASTER_PER_Z80;
-    uint32_t have = s_z80_line_target + m->z80_cycle_debt;
-    if (want <= have) return;
-    if (!z80_ready(m)) {
-        /* Halted: no instruction can observe the clamp (Sonic 1's SEGA PCM
-         * handler holds the bus for ~2 s of 68K time and lands here). */
-        m->z80_cycle_debt = want - s_z80_line_target;
-        s_z80_sync_halted++;
-        s_z80_sync_halted_cycles += want - have;
-        return;
+    /* Local change: the next IRQ point not yet asserted is the scheduler's
+     * next one plus a frame for each already asserted ahead of it. */
+    uint32_t cap_at = cap + s_z80_irq_early * (uint32_t)(LINES_TOTAL * MASTER_PER_LINE);
+    /* Local change: a running Z80 is not held at the cap. A handler that runs
+     * past a frame with the mask lowered (Gunstar Heroes: its game logic runs
+     * in the V-int handler for many frames, taking nested V-ints) waits on the
+     * Z80 sound driver through Z80 RAM: request the bus, test the busy flag in
+     * $1FFD, release, retry. Held at the cap the Z80 never cleared the flag;
+     * the no-progress bound answered each poll after 4096 reads, and the
+     * watchdog stopped the game. On hardware the VDP asserts the Z80's vblank
+     * IRQ on time whatever the 68000 is doing, so when the Z80 reaches the
+     * cap while running, it is asserted there (as the scheduler would), the
+     * cap moves a frame on, and the scheduler skips its own assertion for it
+     * later (s_z80_irq_early). At most 64 frames per call. A halted Z80
+     * (Sonic 1's SEGA PCM handler holds the bus) keeps the old clamp. */
+    for (int frames = 0; ; frames++) {
+        int clamped = master_now > cap_at;
+        uint32_t now = clamped ? cap_at : master_now;
+        if (now <= s_line_base) return;
+        uint32_t want = (now - s_line_base) / MASTER_PER_Z80;
+        uint32_t have = s_z80_line_target + m->z80_cycle_debt;
+        if (want > have) {
+            if (!z80_ready(m)) {
+                /* Halted: no instruction can observe the clamp. */
+                m->z80_cycle_debt = want - s_z80_line_target;
+                s_z80_sync_halted++;
+                s_z80_sync_halted_cycles += want - have;
+                return;
+            }
+            const GenesisStage stage = gstage_enter_fine(GSTAGE_Z80);
+            uint32_t done = z80_run_span(m, have, want);
+            gstage_leave_fine(stage);
+            m->z80_cycle_debt = done - s_z80_line_target;
+            s_z80_sync_runs++;
+            s_z80_sync_cycles += done - have;
+        }
+        if (!clamped) return;
+        /* At the cap: assert the IRQ the scheduler has not made yet, if the
+         * Z80 is running and has reached it. */
+        if (frames >= 64 || !z80_ready(m) ||
+            s_z80_line_target + m->z80_cycle_debt < (cap_at - s_line_base) / MASTER_PER_Z80) {
+            s_z80_sync_capped++;   /* a running Z80 stopped short of the 68K */
+            return;
+        }
+        z80_assert_vblank_irq(m);
+        s_z80_irq_early++;
+        s_z80_sync_early_irqs++;
+        if (s_z80_sync_early_irqs <= 4u)   /* rare; first few only */
+            fprintf(stderr, "[Z80-SYNC] vblank IRQ asserted inside a long handler #%llu (z80pc=$%04X)\n",
+                    (unsigned long long)s_z80_sync_early_irqs, (unsigned)m->z80.pc);
+        cap_at += LINES_TOTAL * MASTER_PER_LINE;
     }
-    if (clamped) s_z80_sync_capped++;   /* a running Z80 stopped short of the 68K */
-    const GenesisStage stage = gstage_enter_fine(GSTAGE_Z80);
-    uint32_t done = z80_run_span(m, have, want);
-    gstage_leave_fine(stage);
-    m->z80_cycle_debt = done - s_z80_line_target;
-    s_z80_sync_runs++;
-    s_z80_sync_cycles += done - have;
 }
 
 uint64_t machine_z80_progress(void) { return s_z80_progress; }
@@ -750,11 +800,10 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
 #endif
             }
 #endif
-#ifdef GENESIS_Z80_RECOMP
-            z80_recomp_assert_irq();
-#else
-            m->z80.int_pending = 1;   /* level-triggered vblank IRQ assert */
-#endif
+            /* Local change: already asserted by machine_z80_sync_to when a
+             * handler carried the running Z80 past this point. */
+            if (s_z80_irq_early) s_z80_irq_early--;
+            else z80_assert_vblank_irq(m);
         }
         if (irq & GVDP_IRQ_VBLANK) {
             stage = gstage_enter_fine(GSTAGE_M68K);

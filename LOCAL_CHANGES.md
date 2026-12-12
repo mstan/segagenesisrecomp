@@ -1304,3 +1304,99 @@ Not checked:
 - switching modes live from the menu
 - G-Sync engaging
 - the vsync-not-blocking fallback
+
+## Fixed: Gunstar Heroes stopped by the watchdog, Z80 held at the IRQ cap (11 Dec 2026)
+
+- **Symptom.** About 25 s into play (frame 1480), Gunstar Heroes stopped with
+  `instruction watchdog: 20000000 native insns without yielding`. Before that,
+  `[Z80-SYNC] no-progress poll bound fired; answering $00` repeated with
+  `service=1`, `z80pc=$00E4`, `busreq=1`.
+- **The loop.** The game's game logic runs inside its V-int handler for many
+  frames with the mask lowered (nested V-ints are delivered, see
+  `s_nested_vint_credit`). There it waits on the Z80 sound driver at
+  `$06639E`:
+  1. request the bus;
+  2. test bit 7 of Z80 RAM `$1FFD`;
+  3. if set, release the bus, do 5 NOPs, and retry.
+- **Cause.** `machine_z80_sync_to` runs the Z80 for the handler's elapsed
+  time, but caps it at the next Z80 vblank-IRQ point the scheduler has not
+  reached. Once the handler passed that point, the running Z80 stopped there.
+  It never cleared the flag, and each wait spent 4096 reads before the
+  no-progress bound answered `$00`. The game calls the wait for every YM
+  write, so the 20M-instruction watchdog fired.
+- **Fix** (`runner/video/genesis_machine.c`). When a running Z80 reaches the
+  cap inside a handler:
+  - the vblank IRQ is asserted there, as the VDP does on hardware, and the
+    cap moves a frame on (at most 64 frames per call). The cap starts at the
+    scheduler's next IRQ point plus one frame per IRQ already asserted early
+    (`s_z80_irq_early`).
+    The first version started from the scheduler's point alone. After a
+    handler ran 8 frames, each sync re-asserted IRQs the Z80 had already had,
+    then stopped without running it, and the same stall came back at frame
+    1603 of a longer session;
+  - `s_z80_irq_early` counts those, and `machine_run_frame_ex` skips that
+    many of its own assertions later.
+  A halted Z80 (bus held or reset, e.g. Sonic 1's SEGA PCM) keeps the old
+  clamp, and a Z80 that is not at the cap runs exactly as before.
+- **State.** The count is guest state: it is saved and restored with glue's
+  scheduler state (`GlueRbSched.z80_irq_early`) and cleared on reset. Save
+  states and replays from earlier builds do not match this one.
+- **Log.** The first four early assertions are logged as `[Z80-SYNC] vblank
+  IRQ asserted inside a long handler`.
+
+Checked by replaying the session that crashed (its feedback replay, with
+checkpoint mismatches allowed in a scratch build only):
+
+- No watchdog and no no-progress answers through the end of the recording
+  (frame 1481).
+- Work RAM and game state hashes match the original recording on all 1480
+  frames. Only the machine/audio hash differs, from frame 110: the Z80 now
+  takes vblank IRQs inside long handlers.
+- The same replay on a build without the fix stops at frame 1480 as before.
+- The longer session that hit the first version's stall at frame 1603
+  replays to its end (frame 1604) with the corrected cap: no watchdog, no
+  no-progress answers, game state hash equal throughout.
+
+Other ports, each built with the corrected fix and run through the
+drag-and-drop scripted boot (1200 frames):
+
+- Thunder Force II, Thunder Force III and Gaiares never reach the new path,
+  so their behaviour is unchanged.
+- Sonic 1, Rocket Knight Adventures and Aero Blasters do reach it. All three
+  finish the boot with no crash, no watchdog and no no-progress answers.
+
+Not checked by ear, and no game past these routes.
+
+## Fixed: Gunstar Heroes intro slowed after the Z80 fix; long V-int handlers ran ahead of the raster (11 Dec 2026)
+
+- **Symptom.** With the Z80 fix above, the intro no longer stopped at frame
+  1480 but slowed down there, picture and music.
+- **Cause** (`runner/glue.c`). A V-int handler that runs past a frame is
+  sliced: at each frame it reaches, it hands the frame to the raster
+  (rendering, Z80, sound) and waits (`svc_slice_check`). That happened only
+  with the mask at 6 or above. Gunstar runs its scenes in the V-int handler
+  at mask 3, where the nested-V-int path took every frame instead.
+  - The handler ran up to 18 frames ahead of the raster, and the Z80, synced
+    to it for every bus poll, went with it. Then both waited while the raster
+    caught up, so the game and its music stopped and started.
+  - Before the Z80 fix, the Z80 was held at the frame instead, which is the
+    stall that stopped the game.
+- **Fix.**
+  - Long V-int handlers are sliced at any mask. The nested-V-int path slices
+    first when it can.
+  - The V-int of a sliced frame stays pending (`s_svc_vint_latched`). It is
+    taken nested as soon as the mask is below 6, or after RTE if the handler
+    never lowers it, as on hardware. Previously a frame sliced at mask 6 or
+    above lost its V-int: 42 of 178 frames in the intro's first scene.
+  - A pending V-int taken this way earns no scheduler credit
+    (`s_nested_vint_credit`), since the raster already ran that frame and
+    dropped its own V-int.
+  - The pending flag lives only inside one sliced handler, which a snapshot
+    never splits, so no save state change was needed.
+- **Result** (3600-frame intro, turbo):
+  - the Z80 stays within a frame of the raster, except in one stretch run by
+    the interpreter fallback (no slicing there) during the Treasure logo;
+  - the gap after the Treasure logo is about 90 frames shorter (the loader
+    is no longer held up by handler debt), and the scenes keep their length;
+  - no crash, no no-progress answers.
+- **Not checked by ear.** The sound around frame 1480 still needs listening.

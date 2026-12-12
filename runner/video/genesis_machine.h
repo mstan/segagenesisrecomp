@@ -89,6 +89,10 @@ int    machine_rb_load(const void *src, size_t len);
 void machine_z80_sync_to(uint32_t master_now);
 /* Monotonic executed-Z80-cycle count (progress witness, not simulation). */
 uint64_t machine_z80_progress(void);
+/* Local change: Z80 vblank IRQs asserted ahead of the scheduler (guest state).
+ * See machine_z80_sync_to. */
+uint32_t machine_z80_irq_early(void);
+void machine_z80_set_irq_early(uint32_t n);
 /* Process lifetime real interpreted instructions; excludes HALT refreshes. */
 uint64_t machine_z80_interpreted_instructions(void);
 /* [Z80-SYNC] counters: calls, runs, cycles run, halted advances, IRQ caps,

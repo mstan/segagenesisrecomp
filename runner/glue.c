@@ -1147,6 +1147,13 @@ static uint16_t s_svc_line0 = 0;
  * the scheduler skips one later wall-frame V-int for each, since its time was
  * spent inside the handler (s_nested_vint_credit). */
 static int      s_svc_vint = 0;            /* the atomic service is a V-int */
+/* Local change: a V-int that came due while the handler held the mask at 6 or
+ * above and was handed to the raster (svc_slice_check). The 68000 keeps it
+ * pending and takes it as soon as the mask drops; dropping it lost one game
+ * frame per masked frame crossing (Gunstar Heroes' intro scenes ran 15-25%
+ * slow: 42 of 178 frames in the first scene). Lives only inside one handler,
+ * which a snapshot never splits (glue refuses to save while sliced). */
+static int      s_svc_vint_latched = 0;
 static uint32_t s_svc_vint_next = 0;       /* its elapsed cycles at the next V-int */
 static int      s_nested_vint_depth = 0;
 static int      s_in_floor;                /* defined with the floor below */
@@ -1234,6 +1241,7 @@ static void own_deliver_vint(GVDP *vdp)
         enum { LINES = 262, LINE_CYCLES = 488 };
         int lines = (gvdp_screen_height(vdp) - (int)vdp->scanline + LINES) % LINES;
         s_svc_vint = 1;
+        s_svc_vint_latched = 0;
         s_svc_vint_next = (uint32_t)(lines ? lines : LINES) * LINE_CYCLES;
         s_svc_passed = 0;
         s_svc_gaps = 0;
@@ -1297,6 +1305,9 @@ static void own_deliver_vint(GVDP *vdp)
     g_rte_pending_ptr = saved_rte_ptr; g_rte_pending = 0;
     s_in_vblank_service = 0;
     s_svc_vint = 0;   /* Local change */
+    /* Local change: still pending at RTE, it is taken once the interrupted
+     * code's mask allows (see s_svc_vint_latched). */
+    if (s_svc_vint_latched) { s_svc_vint_latched = 0; s_own_vint_latched = 1; }
     s_irq_deliveries++;   /* Local change: wakes STOP */
     uint32_t return_pc=saved.PC;
     uint16_t return_sr=saved.SR;
@@ -1336,15 +1347,21 @@ static void own_deliver_vint(GVDP *vdp)
  * finish within a frame or lower their mask behave as before. */
 static void svc_slice_check(void)
 {
+    /* Local change: at any mask. A handler that lowered its mask (Gunstar
+     * Heroes runs its scenes in the V-int handler at mask 3) otherwise ran
+     * frames ahead of the raster, dragging the Z80 along through
+     * machine_z80_sync_to, then waited while the raster caught up: the game
+     * and its music stopped and started. The frame's V-int stays pending
+     * (s_svc_vint_latched) and is taken nested once the mask allows. */
     if (!s_svc_vint || s_svc_sliced || s_nested_vint_depth || s_in_floor ||
-        genesis_force_interp() || fiber_current() != s_svc_fiber ||
-        ((g_cpu.SR >> 8) & 7) < 6)
+        genesis_force_interp() || fiber_current() != s_svc_fiber)
         return;
     const uint32_t elapsed = g_audio_cycle_counter - s_svc_cyc0;
     if (elapsed < s_svc_vint_next) return;
     s_svc_wait = (int32_t)(s_svc_vint_next - s_svc_passed);
     s_svc_passed = s_svc_vint_next;
     s_svc_vint_next += NTSC_CYCLES_PER_WALL_FRAME;
+    s_svc_vint_latched = 1;   /* Local change */
     const uint32_t at = g_audio_cycle_counter;
     s_svc_sliced = 1;
     fiber_switch(s_main_fiber);
@@ -1394,6 +1411,7 @@ static void svc_abandon(void)
     s_svc_fiber_running = 0;
     s_in_vblank_service = 0;
     s_svc_vint = 0;
+    s_svc_vint_latched = 0;
     s_svc_passed = 0;
     s_svc_gaps = 0;
     if (s_svc_fiber && fiber_reset(s_svc_fiber, svc_fiber_entry, NULL) != 0) {
@@ -1409,7 +1427,7 @@ static void svc_abandon(void)
  * only raises a local flag. The outer service keeps its raster debt, audio
  * stamp base and VDP state: the nested handler's cycles are part of the outer
  * handler's elapsed cycles already. */
-static void own_deliver_nested_vint(void)
+static void own_deliver_nested_vint(int credit)
 {
     const uint32_t STK = irq_delivery_stack();
     uint32_t byteoff = (STK - 256u) & 0xFFFFu;
@@ -1441,7 +1459,9 @@ static void own_deliver_nested_vint(void)
     g_rte_pending_ptr = saved_rte_ptr; *g_rte_pending_ptr = saved_rte;
     recomp_interrupt_context_leave(saved_split_sp_popped);
     s_irq_deliveries++;
-    s_nested_vint_credit++;
+    /* Local change: a latched V-int's frame was run by the raster, which
+     * dropped its own V-int there (glue_own_interrupt); it owes no credit. */
+    if (credit) s_nested_vint_credit++;
 }
 
 /* STAGE 1: run the V-int/H-int handler ON THE GAME FIBER, budget-interleaved
@@ -2045,11 +2065,18 @@ void glue_check_vblank(void)
      * run would be declined. */
     if (s_svc_vint && s_in_vblank_service && !s_nested_vint_depth && !s_in_floor &&
         !genesis_force_interp() && ((g_cpu.SR >> 8) & 7) < 6) {
+        /* Local change: give the frame to the raster first when the handler
+         * can wait for it (svc_slice_check); its V-int is then pending. */
+        if (s_svc_fiber_running) svc_slice_check();
         const uint32_t elapsed = g_audio_cycle_counter - s_svc_cyc0;
         if (elapsed >= s_svc_vint_next) {
             do s_svc_vint_next += NTSC_CYCLES_PER_WALL_FRAME;
             while (s_svc_vint_next <= elapsed);
-            own_deliver_nested_vint();
+            s_svc_vint_latched = 0;   /* one pending V-int covers both */
+            own_deliver_nested_vint(1);
+        } else if (s_svc_vint_latched) {   /* Local change */
+            s_svc_vint_latched = 0;
+            own_deliver_nested_vint(0);
         }
     }
     if (s_interleave_active && !s_in_vblank_service
@@ -2197,6 +2224,7 @@ void glue_restart_game_fiber(uint32_t resume_pc)
     s_irq_cycle_debt = 0;
     s_irq_cycle_debt_level = 0;
     s_nested_vint_credit = 0;   /* Local change */
+    machine_z80_set_irq_early(0);   /* Local change */
     s_watchdog_counter = 0;
     s_vblank_fired_this_frame = 0;
     s_vblank_executed_this_frame = 0;
@@ -3353,6 +3381,7 @@ typedef struct GlueRbSched {
     uint32_t irq_cycle_debt;
     int32_t  irq_cycle_debt_level;
     uint32_t nested_vint_credit;   /* Local change */
+    uint32_t z80_irq_early;        /* Local change: machine_z80_irq_early */
     uint32_t budget_cyc_seen;
     int32_t  game_yielded_break, interleave_active;
     uint32_t chunk_cycles;
@@ -3406,6 +3435,7 @@ size_t glue_rb_sched_save(void *dst, size_t cap)
     s.irq_cycle_debt       = s_irq_cycle_debt;
     s.irq_cycle_debt_level = s_irq_cycle_debt_level;
     s.nested_vint_credit   = s_nested_vint_credit;   /* Local change */
+    s.z80_irq_early        = machine_z80_irq_early();   /* Local change */
     s.budget_cyc_seen      = s_budget_cyc_seen;
 #if SONIC_REVERSE_DEBUG
     s.game_yielded_break   = s_game_yielded_break;
@@ -3467,6 +3497,7 @@ int glue_rb_sched_load(const void *src, size_t len)
     s_irq_cycle_debt            = s.irq_cycle_debt;
     s_irq_cycle_debt_level      = s.irq_cycle_debt_level;
     s_nested_vint_credit        = s.nested_vint_credit;   /* Local change */
+    machine_z80_set_irq_early(s.z80_irq_early);   /* Local change */
     s_budget_cyc_seen           = s.budget_cyc_seen;
 #if SONIC_REVERSE_DEBUG
     s_game_yielded_break        = s.game_yielded_break;
