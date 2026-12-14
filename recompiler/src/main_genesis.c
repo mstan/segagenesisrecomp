@@ -264,8 +264,12 @@ int main(int argc, char *argv[]) {
                    "%d extra funcs)\n",
                    game_path, cfg.output_prefix,
                    cfg.jump_table_count, cfg.extra_func_count);
-        else
-            fprintf(stderr, "[GenesisRecomp] Warning: could not load game config '%s'\n", game_path);
+        else {
+            /* A config that failed to load is partly applied; generating
+             * from it would silently drop the rejected settings. */
+            fprintf(stderr, "[GenesisRecomp] ERROR: could not load game config '%s'\n", game_path);
+            return 1;
+        }
     } else {
         game_config_init_empty(&cfg);
         printf("[GenesisRecomp] No --game config; using empty dispatch tables\n");
