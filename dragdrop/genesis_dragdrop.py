@@ -109,13 +109,18 @@ def be32(data, offset):
     return int.from_bytes(data[offset:offset + 4], "big")
 
 
-def header(data):
+def header(data, name=None):
     def text(a, b):
-        return re.sub(r"\s+", " ", data[a:b].decode("ascii", "replace")).strip()
+        # Keep only printable ASCII: some dumps (Golden Axe (World)) store
+        # binary in the name fields; U+FFFD substitutes would print as
+        # console garbage and leak into the generated C and game.toml.
+        raw = "".join(chr(c) for c in data[a:b] if 0x20 <= c <= 0x7E)
+        return re.sub(r"\s+", " ", raw).strip()
     vectors = [be32(data, i * 4) for i in range(64)]
     sram = data[0x1B0:0x1B2] == b"RA"
     return {
-        "title": text(0x150, 0x180) or text(0x120, 0x150) or "Genesis game",
+        "title": (text(0x150, 0x180) or (name or "").strip()
+                  or text(0x120, 0x150) or "Genesis game"),
         "serial": text(0x180, 0x18E),
         "region": text(0x1F0, 0x1F3),
         "ssp": vectors[0],
@@ -320,7 +325,7 @@ def recompile(rom, refine_pass=True):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} was not found on PATH (the engine builds Windows ports with MinGW and Ninja).")
     data, kind = load_rom(rom)
-    h = header(data)
+    h = header(data, name=rom.stem)
     h["console"] = console_region(rom.stem)
     slug = slugify(rom.stem)
     port = PORTS / slug
