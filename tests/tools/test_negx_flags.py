@@ -12,7 +12,9 @@ sign-1, all ones} is run with every CCR input (32 values), and both the result a
 five low CCR bits are compared.
 """
 import argparse
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -119,11 +121,21 @@ def model(bits, operand, ccr):
     return (c << 4) | (n << 3) | (z << 2) | (v << 1) | c, r
 
 
+def executable(value, what):
+    """A bare name is looked up on PATH; a value with a '/' is taken against the caller's cwd."""
+    path = shutil.which(value) if "/" not in value else os.path.abspath(value)
+    if not path or not os.access(path, os.X_OK) or os.path.isdir(path):
+        raise SystemExit(f"{what} not found or not executable: {value}")
+    return os.path.abspath(path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--recompiler", type=Path, required=True)
     ap.add_argument("--cc", type=Path, required=True)
     args = ap.parse_args()
+    recompiler = executable(str(args.recompiler), "--recompiler")
+    cc = executable(str(args.cc), "--cc")
     root = Path(__file__).resolve().parents[2]
     failures = []
     with tempfile.TemporaryDirectory(prefix="genesis-negx-") as temp:
@@ -131,12 +143,12 @@ def main():
         (d / "test.bin").write_bytes(build_rom())
         (d / "game.toml").write_text(CONFIG)
         (d / "harness.c").write_text(HARNESS)
-        p = subprocess.run([str(args.recompiler.resolve()), "test.bin", "--game", "game.toml",
+        p = subprocess.run([recompiler, "test.bin", "--game", "game.toml",
                             "--output-dir", "generated"], cwd=d, capture_output=True, text=True)
         if p.returncode:
             raise SystemExit(f"recompile failed ({p.returncode})\n{p.stdout}\n{p.stderr}")
         sources = sorted((d / "generated").glob("ng_part*.c")) + [d / "generated/ng_dispatch.c", d / "harness.c"]
-        c = subprocess.run([str(args.cc.resolve()), "-std=c11", "-O1", "-I", str(root / "runner/include"),
+        c = subprocess.run([cc, "-std=c11", "-O1", "-I", str(root / "runner/include"),
                             "-I", str(root / "runner"), *map(str, sources), "-o", str(d / "test.exe")],
                            cwd=d, capture_output=True, text=True)
         if c.returncode:
