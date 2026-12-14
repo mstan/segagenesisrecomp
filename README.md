@@ -255,6 +255,11 @@ example `[perf] hitch: 31.8 ms at frame 1773 (events 1.6, emulate 0.4, audio
 0.0, host 0.0, wait 12.0, present 17.7) sound 34 ms buffered`. A summary line
 is written at exit.
 
+**F12** saves the current picture as the port's title screen: a PNG in a
+`.titlescreen` folder beside the port's folder, named after that folder, where
+PortBox looks for one. Each press overwrites the file. **Ctrl+F12** dumps the
+sound and chip trace rings (`chip_ring.txt`, `snd_ring.txt`) for debugging.
+
 ```ini
 [video]
 pacing_mode = vrr

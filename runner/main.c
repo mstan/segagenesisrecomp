@@ -22,8 +22,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <io.h>
+#include <direct.h>  /* _mkdir, for the title screen's .titlescreen folder */
 #endif
 #ifndef _WIN32
+#include <sys/stat.h> /* mkdir, for the title screen's .titlescreen folder */
 #include <unistd.h>   /* readlink, ssize_t â€” exe-dir resolution + popen picker */
 #ifdef __ANDROID__
 #include <dirent.h>   /* ROM scan of the app files dir (no file dialogs) */
@@ -2131,6 +2133,43 @@ int runner_write_screenshot_file(const char *path)
     else
         fprintf(stderr, "[SCREENSHOT] failed to write %s\n", resolved);
     return ok;
+}
+
+/* F12: the picture as the port's title screen, where PortBox looks for one: .titlescreen beside the port's folder,
+ * named after that folder. The port's folder is the exe's folder, out of Release\ and then b\ as PortBox unwraps
+ * them. One file per game: each press replaces the last. */
+static void save_title_screen(void)
+{
+#ifdef _WIN32
+#define title_mkdir(p) _mkdir(p)
+#else
+#define title_mkdir(p) mkdir((p), 0755)
+#endif
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s", s_exe_dir);
+    size_t len = strlen(dir);
+    while (len > 1 && (dir[len - 1] == '\\' || dir[len - 1] == '/')) dir[--len] = 0;
+    char *sep = strrchr(dir, '\\'), *bsep = strrchr(dir, '/');   /* the exe's own folder */
+    if (bsep > sep) sep = bsep;
+    if (sep && (!strcmp(sep + 1, "Release") || !strcmp(sep + 1, "b"))) {
+        *sep = 0;                                                  /* out of Release\ and then b\ */
+        sep = strrchr(dir, '\\'); bsep = strrchr(dir, '/');
+        if (bsep > sep) sep = bsep;
+        if (sep && !strcmp(sep + 1, "b")) *sep = 0;
+    }
+    sep = strrchr(dir, '\\'); bsep = strrchr(dir, '/');
+    if (bsep > sep) sep = bsep;
+    if (!sep) { runner_notice("Title screen: cannot find the port's folder"); return; }
+    char parent[600], folder[640], path[1280];
+    snprintf(parent, sizeof parent, "%.*s", (int)(sep - dir), dir);
+    snprintf(folder, sizeof folder, "%s/.titlescreen", parent);
+    snprintf(path, sizeof path, "%s/.titlescreen/%s.png", parent, sep + 1);
+    title_mkdir(folder);
+    if (png_write_argb(path, s_framebuf, s_screen_width, s_screen_height, MAX_SCREEN_WIDTH) == 0)
+        runner_notice("Title screen saved");
+    else
+        runner_notice("Title screen: cannot save");
+#undef title_mkdir
 }
 
 /* =========================================================================
@@ -5003,7 +5042,7 @@ session_begin:;
                         }
                     }
                 }
-                /* [SND-TRACE] F12 = dump the sound-command lifecycle ring AND
+                /* [SND-TRACE] Ctrl+F12 = dump the sound-command lifecycle ring AND
                  * the [CHIP-TRACE] FM/PSG register-write stream, coincidentally
                  * so the two snapshots line up for native-vs-oracle A/B. */
                 /* Local change: F10 switches the performance overlay. */
@@ -5013,10 +5052,14 @@ session_begin:;
                     if (!app_config_save(exe_relative("settings.ini")))
                         fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
                 }
-                if (ev.key.keysym.sym == SDLK_F12) {
-                    /* chip_ring = shared stream (both builds); snd_ring = own only. */
-                    { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
-                    { extern void snd_trace_dump(const char *path); snd_trace_dump("snd_ring.txt"); }
+                if (ev.key.keysym.sym == SDLK_F12 && !ev.key.repeat) {
+                    if (ev.key.keysym.mod & KMOD_CTRL) {
+                        /* chip_ring = shared stream (both builds); snd_ring = own only. */
+                        { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
+                        { extern void snd_trace_dump(const char *path); snd_trace_dump("snd_ring.txt"); }
+                    } else {
+                        save_title_screen();   /* Local change: title screen beside the port's folder */
+                    }
                 }
             }
         }
