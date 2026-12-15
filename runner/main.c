@@ -2135,8 +2135,8 @@ int runner_write_screenshot_file(const char *path)
     return ok;
 }
 
-/* F12: the picture as the port's title screen, where PortBox looks for one: .titlescreen beside the port's folder,
- * named after that folder. The port's folder is the exe's folder, out of Release\ and then b\ as PortBox unwraps
+/* F12: the picture as the port's title screen: .titlescreen inside the port's own folder, named after
+ * that folder. The port's folder is the exe's folder, out of Release\ and then b\ as PortBox unwraps
  * them. One file per game: each press replaces the last. */
 static void save_title_screen(void)
 {
@@ -2160,10 +2160,9 @@ static void save_title_screen(void)
     sep = strrchr(dir, '\\'); bsep = strrchr(dir, '/');
     if (bsep > sep) sep = bsep;
     if (!sep) { runner_notice("Title screen: cannot find the port's folder"); return; }
-    char parent[600], folder[640], path[1280];
-    snprintf(parent, sizeof parent, "%.*s", (int)(sep - dir), dir);
-    snprintf(folder, sizeof folder, "%s/.titlescreen", parent);
-    snprintf(path, sizeof path, "%s/.titlescreen/%s.png", parent, sep + 1);
+    char folder[640], path[1280];
+    snprintf(folder, sizeof folder, "%s/.titlescreen", dir);
+    snprintf(path, sizeof path, "%s/.titlescreen/%s.png", dir, sep + 1);
     title_mkdir(folder);
     if (png_write_argb(path, s_framebuf, s_screen_width, s_screen_height, MAX_SCREEN_WIDTH) == 0)
         runner_notice("Title screen saved");
