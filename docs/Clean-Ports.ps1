@@ -10,7 +10,7 @@
          *Port.exe file up into the game directory itself (overwriting
          anything already there).
       3. Deletes everything else in the game directory, leaving only those
-         files.
+         files and the port's .titlescreen folder.
 
     Game directories that have no Release\*Port.exe are skipped with a
     warning and left untouched.
@@ -36,6 +36,9 @@ param(
 $KeepFiles = @('board.pack', 'SDL2.dll', 'libwinpthread-1.dll')
 # Wildcard for the port executable: matches CPS2Port.exe, FooPort.exe, etc.
 $ExePattern = '*Port.exe'
+# Folder kept in the game directory instead of moved up: the port's .titlescreen
+# folder, holding the title screens F12 saves there.
+$KeepDirs = @('.titlescreen')
 
 if (-not (Test-Path -LiteralPath $PortsDir -PathType Container)) {
     throw "Ports directory not found: $PortsDir"
@@ -83,7 +86,7 @@ foreach ($game in $gameDirs) {
 
     # 2) Delete everything else in the game directory.
     foreach ($item in Get-ChildItem -LiteralPath $gamePath -Force) {
-        if ($KeepFiles -contains $item.Name -or $item.Name -like $ExePattern) { continue }
+        if ($KeepFiles -contains $item.Name -or $KeepDirs -contains $item.Name -or $item.Name -like $ExePattern) { continue }
         if ($PSCmdlet.ShouldProcess($item.FullName, 'Delete')) {
             # The \\?\ prefix avoids MAX_PATH problems in deep build trees.
             Remove-Item -LiteralPath "\\?\$($item.FullName)" -Recurse -Force -ErrorAction Stop
