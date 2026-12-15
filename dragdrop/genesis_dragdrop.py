@@ -390,6 +390,7 @@ def recompile(rom, refine_pass=True):
     functions = sum(1 for l in decls.read_text(errors="replace").splitlines()
                     if l.startswith("void func_")) if decls.exists() else None
     (port / "Play.bat").write_text(PLAY_BAT, encoding="ascii")
+    (port / ".titlescreen").mkdir(exist_ok=True)   # beside Play.bat, for the port's title screen
     (port / MARKER).write_text(json.dumps({
         "source_rom": str(rom), "slug": slug, "title": h["title"], "serial": h["serial"],
         "region": h["region"], "console": h["console"], "crc32": f"{h['crc32']:08X}", "size": h["size"], "image": kind,

@@ -47,6 +47,7 @@ Dropping the same ROM again **replaces** its port folder.
 ```
 .local\ports\<Game-Name>\
   Play.bat                    <- double-click to play
+  .titlescreen\               <- empty folder for the port's title screen image
   game\game.toml              <- generated configuration (vector seeds, stack)
   game\game_spec.c            <- generated GameSpec (entry / V-int / H-int)
   game\refine.discovery.toml  <- executed entry points found by the refine run
