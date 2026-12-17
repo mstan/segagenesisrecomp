@@ -1438,13 +1438,15 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
             return M68KI_HALT_UNIMPL;
         }
 
-        /* The capsule's own return: peek, don't pop (A7-neutral). RTS pops PC;
-         * RTR pops a CCR word first, so its PC is one word deeper. */
+        /* The capsule's own return: peek the PC, don't pop it (A7-neutral).
+         * RTR first pops its CCR word, so it is detected one word earlier. */
         if ((ins.mnemonic == MN_RTS && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) ||
             (ins.mnemonic == MN_RTR && ((g_cpu.A[7] + 2u) & 0xFFFFFFu) >= entry_sp)) {
-            uint32_t ret = (ins.mnemonic == MN_RTR)
-                               ? m68k_read32(g_cpu.A[7] + 2u)
-                               : m68k_read32(g_cpu.A[7]);
+            if (ins.mnemonic == MN_RTR) {   /* RTR pops the CCR word first */
+                uint16_t ccr = pop16();
+                g_cpu.SR = (uint16_t)((g_cpu.SR & 0xFF00u) | (ccr & 0x1Fu));
+            }
+            uint32_t ret = m68k_read32(g_cpu.A[7]);
             if (out_exit_pc) *out_exit_pc = ret & 0xFFFFFFu;
             ++g_m68ki_retired_capsule_returns;
             return M68KI_OK;
@@ -1592,11 +1594,14 @@ M68kiStatus m68k_interp_run_ram_handler(uint32_t entry_pc, uint32_t *out_exit_pc
             return M68KI_HALT_UNIMPL;
         }
 
-        /* Depth-0 subroutine return: peek, don't pop (A7-neutral). */
+        /* Depth-0 subroutine return: peek the PC, don't pop it (A7-neutral);
+         * RTR first pops and restores its CCR word. */
         if (depth == 0 && (ins.mnemonic == MN_RTS || ins.mnemonic == MN_RTR)) {
-            uint32_t ret = (ins.mnemonic == MN_RTR)
-                               ? m68k_read32(g_cpu.A[7] + 2u)
-                               : m68k_read32(g_cpu.A[7]);
+            if (ins.mnemonic == MN_RTR) {   /* RTR pops the CCR word first */
+                uint16_t ccr = pop16();
+                g_cpu.SR = (uint16_t)((g_cpu.SR & 0xFF00u) | (ccr & 0x1Fu));
+            }
+            uint32_t ret = m68k_read32(g_cpu.A[7]);
             if (out_exit_pc) *out_exit_pc = ret & 0xFFFFFFu;
             ++g_m68ki_retired_capsule_returns;
             return M68KI_OK;
