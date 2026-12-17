@@ -300,6 +300,15 @@ function(_genesis_title_program program)
     target_link_libraries(${target} PRIVATE SDL2::SDL2)
     _genesis_title_list(libraries "${program}" libraries)
     target_link_libraries(${target} PRIVATE ${libraries})
+    _genesis_title_get(compression "${program}" OFF compression)
+    if(compression)
+        if(NOT TARGET recomp-compression::static)
+            set(RECOMP_COMPRESSION_BUILD_STATIC ON)
+            add_subdirectory("${RECOMP_ROOT}/external/shared-cores/recomp-compression-core"
+                "${CMAKE_BINARY_DIR}/shared-cores/recomp-compression-core" EXCLUDE_FROM_ALL)
+        endif()
+        target_link_libraries(${target} PRIVATE recomp-compression::static)
+    endif()
     _genesis_title_get(sha256 "${program}" OFF sha256)
     if(sha256)
         target_sources(${target} PRIVATE "${RECOMP_UI_ROOT}/src/common/sha256.c")
@@ -349,6 +358,12 @@ function(_genesis_title_program program)
                 "${RECOMP_ROOT}/external/shared-cores/${component}/include/*.h")
             list(APPEND state_sources ${shared_inputs})
         endforeach()
+        if(compression OR EXISTS "${game}/z80.json")
+            set(decoder_root "${RECOMP_ROOT}/external/shared-cores/recomp-compression-core")
+            file(GLOB decoder_sources CONFIGURE_DEPENDS "${decoder_root}/src/*.rs"
+                 "${decoder_root}/include/*.h" "${decoder_root}/Cargo.*")
+            list(APPEND state_sources ${decoder_sources})
+        endif()
         file(GLOB_RECURSE cpu_inputs CONFIGURE_DEPENDS
             "${RECOMP_ROOT}/external/m68k-recomp-core/src/*.c"
             "${RECOMP_ROOT}/external/m68k-recomp-core/include/*.h"

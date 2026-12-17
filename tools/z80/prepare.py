@@ -8,70 +8,41 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
+from functools import lru_cache
 
 RAM_SIZE=8192
 
 def number(value):
     return int(value,0) if isinstance(value,str) else int(value)
 
-def kosinski(rom,start):
-    position=start+2
-    bits=int.from_bytes(rom[start:start+2],'little');left=16;out=bytearray()
-    def byte():
-        nonlocal position
-        if position>=len(rom):raise ValueError('Truncated Kosinski program')
-        result=rom[position];position+=1;return result
-    def bit():
-        nonlocal bits,left
-        result=bits&1;bits>>=1;left-=1
-        if not left:bits=byte()|(byte()<<8);left=16
-        return result
-    while True:
-        if bit():out.append(byte())
-        else:
-            if not bit():count=2+(bit()<<1)+bit();offset=byte()-256
-            else:
-                a,b=byte(),byte();offset=(0xe000|((b&0xf8)<<5)|a)-65536;count=b&7
-                if count:count+=2
-                else:
-                    count=byte()
-                    if not count:break
-                    if count==1:continue
-                    count+=1
-            if len(out)+offset<0:raise ValueError('Invalid Kosinski dictionary')
-            for _ in range(count):out.append(out[len(out)+offset])
-        if len(out)>RAM_SIZE:raise ValueError('Kosinski program exceeds Z80 RAM')
-    return out
-
-def saxman(rom,start,size):
-    position=start;end=start+size;out=bytearray()
-    if not 0<=start<end<=len(rom):raise ValueError('Saxman input outside cartridge')
-    def byte():
-        nonlocal position
-        # The original 68000 loader exits on its last GetByte, before using it.
-        if position>=end-1:raise EOFError
-        value=rom[position];position+=1;return value
+@lru_cache(maxsize=1)
+def decoder(build_dir):
+    core=Path(__file__).resolve().parents[2]/'external/shared-cores/recomp-compression-core'
+    sys.path.insert(0,str(core/'tools'))
     try:
-        while True:
-            flags=byte()
-            for bit in range(8):
-                if flags&(1<<bit):out.append(byte())
-                else:
-                    a,b=byte(),byte();source=(((b&0xf0)<<4)|a)+0x12
-                    source=(source&0xfff)|(len(out)&0xf000)
-                    if source>=len(out):source-=0x1000
-                    for _ in range((b&15)+3):
-                        out.append(out[source] if source>=0 else 0);source+=1
-                if len(out)>RAM_SIZE:raise ValueError('Saxman program exceeds Z80 RAM')
-    except EOFError:
-        return out
+        from build_decoder import load_host
+        return load_host(build_dir)
+    finally:
+        sys.path.pop(0)
 
-def ram_image(rom,spec):
+def compressed(rom,segment,start,build_dir):
+    kind=segment['kind']
+    if not 0<=start<len(rom):raise ValueError('Program offset outside cartridge')
+    core=decoder(build_dir)
+    if kind=='kosinski':
+        return core.decode(core.KOSINSKI,rom[start:],RAM_SIZE)[0]
+    end=start+number(segment['size'])
+    if not start<end<=len(rom):raise ValueError('Saxman input outside cartridge')
+    # The original 68000 GetByte exits before using the last byte.
+    return core.decode(core.SAXMAN,rom[start:end-1],RAM_SIZE,
+                       allow_empty=True,saxman_full_window=True)[0]
+
+def ram_image(rom,spec,build_dir):
     image=bytearray(RAM_SIZE)
     for segment in spec.get('segments',[]):
         kind=segment.get('kind','raw');offset=number(segment['offset'])
-        if kind=='kosinski':data=kosinski(rom,offset)
-        elif kind=='saxman':data=saxman(rom,offset,number(segment['size']))
+        if kind in ('kosinski','saxman'):data=compressed(rom,segment,offset,build_dir)
         elif kind=='raw':
             size=number(segment['size']);data=rom[offset:offset+size]
             if offset<0 or len(data)!=size:raise ValueError('Program segment outside cartridge')
@@ -102,7 +73,7 @@ def main():
         if not path.exists() or path.read_bytes()!=data:path.write_bytes(data)
         images.append(path);identities.append(dict(name=name,sha256=hashlib.sha256(data).hexdigest()))
     save('reset',bytearray(RAM_SIZE))
-    for index,spec in enumerate(recipe['images']):save('program-'+str(index),ram_image(rom,spec))
+    for index,spec in enumerate(recipe['images']):save('program-'+str(index),ram_image(rom,spec,output/'compression'))
     if args.software:
         software=args.software.read_bytes()
         for index,spec in enumerate(recipe.get('software_images',[])):

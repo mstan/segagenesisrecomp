@@ -598,6 +598,9 @@ def common_notices(stage: Path, roots: dict) -> None:
         'CC-BY-SA-4.0': 'tools/release/licenses/CC-BY-SA-4.0.txt',
     }.items():
         shutil.copy2(engine / relative, dest / (name + '.txt'))
+    compression = engine / 'external/shared-cores/recomp-compression-core/LICENSE'
+    if compression.is_file():
+        shutil.copy2(compression, dest / 'recomp-compression-core.txt')
     # The manifest host and its TOML dependency were added together. Newer
     # packaging tools must also support clean builds pinned before that module.
     if (engine / 'runner/preloaded_mods.cpp').is_file():

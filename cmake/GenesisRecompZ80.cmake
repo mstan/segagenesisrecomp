@@ -67,6 +67,11 @@ function(genesisrecomp_z80_target target)
                 set(_software_args --software "${_software}")
                 set(_software_dep "${_software}")
             endif()
+            set(_decoder "${_engine}/external/shared-cores/recomp-compression-core")
+            file(GLOB _decoder_sources CONFIGURE_DEPENDS
+                "${_decoder}/src/*.rs" "${_decoder}/Cargo.*"
+                "${_decoder}/tools/build_decoder.py" "${_decoder}/tools/stage_python.py"
+                "${_decoder}/python/recomp_compression.py")
             add_custom_command(OUTPUT "${_out}/program.stamp"
                 BYPRODUCTS ${_generated} "${_out}/inputs.json"
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${_out}"
@@ -75,7 +80,7 @@ function(genesisrecomp_z80_target target)
                     --compiler "${_compiler}" ${_software_args}
                 COMMAND "${CMAKE_COMMAND}" -E touch "${_out}/program.stamp"
                 DEPENDS "${_rom}" "${_recipe}" ${_software_dep} ${_compiler_dep}
-                    "${_engine}/tools/z80/prepare.py"
+                    "${_engine}/tools/z80/prepare.py" ${_decoder_sources}
                 COMMENT "Compiling original-cartridge Z80 program: ${_prefix}"
                 VERBATIM)
             add_custom_target(genesisrecomp_z80_${_prefix} DEPENDS "${_out}/program.stamp")

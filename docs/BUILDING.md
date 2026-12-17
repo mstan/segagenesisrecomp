@@ -10,6 +10,14 @@ GCC, `pkg-config`, SDL2 and OpenGL development packages. macOS uses Apple Clang
 and SDL2. On Windows, select a non-system drive for checkout, build and cache
 directories.
 
+### Compressed inputs
+
+Install stable Rust and Cargo for recipes with Kosinski or Saxman Z80
+segments. The preparation tool builds the host binding in the build directory.
+Programs declaring `"compression": true` in `title.json` also link the pinned
+decoder statically. For MinGW builds install the `x86_64-pc-windows-gnu`
+Rust target. No Rust tools are needed to play.
+
 ## One tracked build command
 
 From this engine checkout, the command can create a recursive title clone and

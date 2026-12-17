@@ -7,7 +7,7 @@ get_filename_component(_stage "${GENESIS_RUNTIME_EXE}" DIRECTORY)
 # Match case-insensitively: CMake canonicalizes imported DLL names to lower case.
 set(_system "^(api-ms-win-|ext-ms-)")
 list(APPEND _system "^(d2d1|dwrite|msvcp_win)\\.dll$")
-list(APPEND _system "^(kernel32|kernelbase|ntdll|user32|gdi32|gdi32full|advapi32|shell32|ole32|oleaut32|comdlg32|comctl32|imm32|winmm|version|setupapi|cfgmgr32|ws2_32|iphlpapi|shlwapi|ucrtbase|msvcrt|bcrypt|crypt32|secur32|dwmapi|dxgi|d3d9|d3d11|d3d12|dinput8|dsound|hid|powrprof|opengl32|glu32|winhttp|wtsapi32|userenv|uxtheme|winspool|avrt|d3dcompiler_47|mf|mfplat|mfreadwrite|mfuuid|propsys|normaliz|wintrust|netapi32|authz|psapi|dbghelp|rpcrt4|msimg32|usp10|wininet|dnsapi|mswsock|winusb|xinput[0-9_]*)\\.dll$")
+list(APPEND _system "^(kernel32|kernelbase|ntdll|user32|gdi32|gdi32full|advapi32|shell32|ole32|oleaut32|comdlg32|comctl32|imm32|winmm|version|setupapi|cfgmgr32|ws2_32|iphlpapi|shlwapi|ucrtbase|msvcrt|bcrypt|bcryptprimitives|crypt32|secur32|dwmapi|dxgi|d3d9|d3d11|d3d12|dinput8|dsound|hid|powrprof|opengl32|glu32|winhttp|wtsapi32|userenv|uxtheme|winspool|avrt|d3dcompiler_47|mf|mfplat|mfreadwrite|mfuuid|propsys|normaliz|wintrust|netapi32|authz|psapi|dbghelp|rpcrt4|msimg32|usp10|wininet|dnsapi|mswsock|winusb|xinput[0-9_]*)\\.dll$")
 if(GENESIS_RUNTIME_LIBRARY)
     set(_seed LIBRARIES "${GENESIS_RUNTIME_LIBRARY}")
 else()

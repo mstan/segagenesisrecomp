@@ -34,3 +34,6 @@
 [submodule "external/SDL2"]
 	path = external/SDL2
 	url = https://github.com/libsdl-org/SDL.git
+[submodule "external/shared-cores/recomp-compression-core"]
+	path = external/shared-cores/recomp-compression-core
+	url = https://github.com/RetroPortingToolKit/recomp-compression-core.git
