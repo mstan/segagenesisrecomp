@@ -2940,20 +2940,22 @@ static int s_pm_player;   /* Controls section: player being edited (0/1) */
 /* Short, font-safe names for controller inputs (A-Z, digits, few symbols). */
 static const char *pm_pad_button_name(int b)
 {
+    /* Local change: the names every port's menu and PortBox use (ui/schema.js PAD_BUTTONS), by position. */
     static const char *const n[] = {"A", "B", "X", "Y", "BACK", "GUIDE", "START",
-        "L3", "R3", "LB", "RB", "DPAD UP", "DPAD DOWN", "DPAD LEFT", "DPAD RIGHT",
-        "MISC", "PADDLE1", "PADDLE2", "PADDLE3", "PADDLE4", "TOUCHPAD"};
+        "L3", "R3", "LB", "RB", "D-PAD UP", "D-PAD DOWN", "D-PAD LEFT", "D-PAD RIGHT",
+        "MISC", "PADDLE 1", "PADDLE 2", "PADDLE 3", "PADDLE 4", "TOUCHPAD"};
     return (b >= 0 && b < (int)(sizeof n / sizeof n[0])) ? n[b] : "PAD?";
 }
 
 static void pm_pad_bind_name(const GamepadBind *g, char *out, size_t cap)
 {
-    static const char *const ax[] = {"LS X", "LS Y", "RS X", "RS Y", "LT", "RT"};
+    static const char *const sticks[4][2] = {{"LS LEFT", "LS RIGHT"}, {"LS UP", "LS DOWN"},
+        {"RS LEFT", "RS RIGHT"}, {"RS UP", "RS DOWN"}};   /* as PortBox names them */
     if (g->kind == GP_BIND_BUTTON) snprintf(out, cap, "%s", pm_pad_button_name(g->code));
-    else if (g->kind == GP_BIND_AXIS && g->code >= 0 && g->code < 6) {
-        if (g->code >= 4) snprintf(out, cap, "%s", ax[g->code]);
-        else snprintf(out, cap, "%s%c", ax[g->code], g->axis_dir < 0 ? '-' : '+');
-    } else snprintf(out, cap, "-");
+    else if (g->kind == GP_BIND_AXIS && g->code >= 0 && g->code < 4)
+        snprintf(out, cap, "%s", sticks[g->code][g->axis_dir > 0]);
+    else if (g->kind == GP_BIND_AXIS && (g->code == 4 || g->code == 5)) snprintf(out, cap, "%s", g->code == 4 ? "LT" : "RT");
+    else snprintf(out, cap, "-");
 }
 
 /* Local change: the SAVE STATE / LOAD STATE rows (Controls). Their keyboard
@@ -4293,6 +4295,10 @@ int main(int argc, char *argv[])
     /* --- SDL init ---
      * GAMECONTROLLER enables XInput (Xbox pads) and HID gamepads via SDL's
      * controller database. Init is non-fatal if no controller is attached. */
+    /* Local change: face buttons by position, as on an Xbox pad (SDL3's rule): a Nintendo controller's right-hand button is
+     * button 1 like an Xbox pad's B, not button 0 for its printed A (SDL2's default). The controls and PortBox, which
+     * binds by position, then agree, and a Switch Pro Controller plays the SNES layout it shares. */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
                  | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());

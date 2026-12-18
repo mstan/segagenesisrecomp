@@ -26,6 +26,11 @@ this branch takes upstream's version.
   FULLSCREEN (F11, no button; Alt+Enter and Ctrl+F stay): settings.ini
   `menu_key`/`menu`, `states_key`/`states`, `rewind_key`/`rewind`,
   `fullscreen_key`/`fullscreen`
+- controller names in the menu (`runner/main.c` `pm_pad_button_name`, `pm_pad_bind_name`): the set every port and
+  PortBox share (D-PAD UP, PADDLE 1, LS LEFT...) (17 Dec 2026)
+- face buttons by position (`runner/main.c`: `SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS` 0, SDL3's rule): a
+  Nintendo controller's right-hand button is button 1 as on an Xbox pad, so the controls and PortBox's positional
+  binds agree (17 Dec 2026)
 - the drag-and-drop recompiler (`dragdrop/`), switched to MinGW and Ninja
 - console region from the ROM file name (`GameSpec.console_region`,
   `machine_apply_header_region`)
