@@ -26,6 +26,10 @@ int  genesis_local_states_open_rewind(void);
 int  genesis_local_states_open_menu(void);
 int  genesis_local_states_is_open(void); /* 0, 1 rewind, 2 menu */
 void genesis_local_states_move(int direction); /* rewind: -1 older; menu: signed slot delta */
+/* Local change: the browser opens on the pause menu's STATE SLOT (select it after open_menu), and the last slot chosen
+ * in it (0 = none since select) becomes the STATE SLOT when it closes. */
+void genesis_local_states_select(int slot);
+int  genesis_local_states_menu_slot(void);
 void genesis_local_states_cancel(void);
 /* Rewind restores a snapshot; menu loads its selected slot. Returns success. */
 int  genesis_local_states_accept(void);

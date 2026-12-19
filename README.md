@@ -173,7 +173,7 @@ game is closed, because a running game rewrites it from its own settings.
 | `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen, frame pacing, performance overlay; volume and output rate |
 | `[menu]` | Esc menu dimming and opacity, the cheats master switch, fullscreen cursor hide delay |
 | `[launcher]`, `[rewind]` | Skip-launcher; rewind on/off, depth and interval |
-| `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen; `load_hold` |
+| `[controller.states]` | Hotkeys: save/load state, state browser, rewind, fast forward, menu, fullscreen; `load_hold`; `slot` (the STATE SLOT, 1-9, that save/load and the F7 browser use) |
 | `[rapid_fire]` | Rapid-fire rate per button |
 | `[input.p1]` … `[input.p6]` | Per player: device, pad type, deadzone, key and controller bindings, rapid-fire switches |
 

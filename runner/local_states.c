@@ -285,6 +285,15 @@ int genesis_local_states_open_menu(void)
     return 1;
 }
 
+static int s_menu_slot;   /* Local change: the slot last chosen in the browser, for the STATE SLOT */
+void genesis_local_states_select(int slot)
+{
+    if (s_mode != 2) return;
+    s_selected = clamp(slot, 1, SLOT_COUNT) - 1;
+    s_menu_slot = 0;
+}
+int genesis_local_states_menu_slot(void) { return s_menu_slot; }
+
 int genesis_local_states_is_open(void) { return s_mode; }
 int genesis_local_states_selected_slot(void) { return s_selected + 1; }
 
@@ -294,6 +303,7 @@ void genesis_local_states_move(int direction)
     int max = s_mode == 1 ? s_count : SLOT_COUNT;
     int delta = s_mode == 1 ? -direction : direction;
     s_selected = clamp(s_selected + delta, 0, max - 1);
+    if (s_mode == 2) s_menu_slot = s_selected + 1;   /* Local change */
 }
 
 void genesis_local_states_cancel(void) { s_mode = 0; s_selected = 0; }

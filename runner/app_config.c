@@ -74,6 +74,7 @@ void app_config_defaults(void)
     g_app_config.cheats_enabled   = 0;   /* Local change: cheats start off */
     g_app_config.mouse_hide       = 8;   /* Local change */
     g_app_config.load_hold        = 1.5f;   /* Local change: GENESIS_LOAD_HOLD_MS */
+    g_app_config.state_slot       = 1;      /* Local change: kept in [controller.states] slot */
 }
 
 /* ---- tiny ini helpers ---------------------------------------------------- */
@@ -234,6 +235,7 @@ int app_config_load(const char *path)
             else if(!strcmp(key,"fullscreen")){if(button>=-2)s->fs_button=button;}
             else if(!strcmp(key,"enabled"))s->enabled=atoi(val)==1;
             else if(!strcmp(key,"activation"))s->selector=!strcmp(val,"selector");
+            else if(!strcmp(key,"slot")){int v=atoi(val);g_app_config.state_slot=v<1?1:v>9?9:v;}   /* Local change */
             else if(button>=-2) {
                 if(!strcmp(key,"save"))s->save_button=button;
                 else if(!strcmp(key,"load"))s->load_button=button;
@@ -370,13 +372,15 @@ int app_config_save(const char *path)
         "save_key = %d\nload_key = %d\nff = %s\nff_key = %d\nmenu = %s\nmenu_key = %d\n"
         "states = %s\nstates_key = %d\nrewind_key = %d\nfullscreen = %s\nfullscreen_key = %d\n"
         "; Seconds a load-state hold lasts before the state loads (0..10, 0 = at once)\n"
-        "load_hold = %.2f\n\n",
+        "load_hold = %.2f\n"
+        "; The STATE SLOT (pause menu, 1-9) that save and load use\n"
+        "slot = %d\n\n",
         s->enabled,input_shortcut_button_id(s->save_button),input_shortcut_button_id(s->load_button),
         input_shortcut_button_id(s->rewind_button),s->selector?"selector":"direct",
         s->save_key,s->load_key,input_shortcut_button_id(s->ff_button),s->ff_key,
         input_shortcut_button_id(s->menu_button),s->menu_key,
         input_shortcut_button_id(s->states_button),s->states_key,s->rewind_key,
-        input_shortcut_button_id(s->fs_button),s->fs_key,(double)g_app_config.load_hold);
+        input_shortcut_button_id(s->fs_button),s->fs_key,(double)g_app_config.load_hold,g_app_config.state_slot);
 
     /* Local change: rapid-fire rates (ESC menu, Controls > RAPID FIRE). */
     fprintf(f, "[rapid_fire]\n"

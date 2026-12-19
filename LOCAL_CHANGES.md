@@ -1460,3 +1460,13 @@ Not checked by ear, and no game past these routes.
   window-title messages there as well.
 - `runner/overlay_draw.c`: `gen_ovl_draw_notice`. The same code is in
   capcomcps1recomp, and the idea is pcenginerecomp's.
+
+## STATE SLOT follows the menu (2026-12-19)
+
+The pause menu's STATE SLOT is kept in settings.ini (`[controller.states] slot = 1-9`) instead of starting at 1 on each
+launch; the runtime UI's "states.slot" is the same setting (the two slot variables are one, `g_app_config.state_slot`).
+The state browser (F7 / Back+RB) opens on it (`genesis_local_states_select`) and the last slot chosen there becomes the
+STATE SLOT (`genesis_local_states_menu_slot`; settings.ini is written when it changes). The pause menu's STATE SLOT,
+SAVE STATE, LOAD STATE and SAVE STATES rows were also greyed out on builds without a fixed-size state (`state_size` 0,
+execution-image states) while the keys and buttons saved fine, which left the slot stuck at 1: `pm_states_ok` now
+decides as the keys do (netplay and the game's `state_unavailable_reason` only).

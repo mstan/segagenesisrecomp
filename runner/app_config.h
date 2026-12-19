@@ -55,6 +55,7 @@ typedef struct AppConfig {
     int cheats_enabled;     /* master switch for cheats/<game>.cht (runner/cheats.c) */
     int mouse_hide;         /* Local change: seconds (1..10) before the fullscreen cursor hides */
     float load_hold;        /* Local change: seconds (0..10) a load-state hold lasts */
+    int state_slot;         /* Local change: 1..9, the pause menu's STATE SLOT (save/load keys, buttons, browser) */
 } AppConfig;
 
 /* Local change: how frames are paced (GRAPHICS > FRAME PACING).

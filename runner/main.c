@@ -435,7 +435,6 @@ typedef struct RuntimeUiContext {
     int view_mode;
 } RuntimeUiContext;
 static RuntimeUiContext s_runtime_ui;
-static int s_quickstate_slot=1;
 int runner_save_state_file(const char *path);
 int runner_load_state_file(const char *path);
 static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
@@ -467,7 +466,7 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
     else if (!strcmp(i->key,"mods.widescreen.aspect")) *out = g_app_config.custom_aspect;
     else if (!strcmp(i->key,"video.presentation_rate")) *out=app_config_presentation_index(g_app_config.presentation_rate);
     else if (!strcmp(i->key,"audio.bypass_filter")) *out=g_app_config.audio_filter_bypass;
-    else if (!strcmp(i->key,"states.slot")) *out = s_quickstate_slot;
+    else if (!strcmp(i->key,"states.slot")) *out = g_app_config.state_slot;
     else if (!strcmp(i->key,"video.internal_resolution")) {
         *out=0;for(int n=0;n<7;++n)if(s_hd_scales[n]==g_app_config.internal_scale)*out=n;
     }
@@ -479,7 +478,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
         if(v<0||v>6)return 0;
         g_app_config.internal_scale=s_hd_scales[v];return 1;
     }
-    if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; s_quickstate_slot=v; return 1; }
+    if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; g_app_config.state_slot=v; return 1; }
     if(!strcmp(i->key,"audio.bypass_filter")) {
         g_app_config.audio_filter_bypass=v!=0;audio_mixer_set_filter_bypass(v);return 1;
     }
@@ -531,7 +530,7 @@ static int runtime_ui_action(void *p, const RecompRuntimeUiItem *i) {
     RuntimeUiContext *c = (RuntimeUiContext *)p;
     if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_RESUME)) { recomp_runtime_ui_close(c->ui); return 1; }
     if (g_game_spec.state_size && (!strcmp(i->key,"states.save") || !strcmp(i->key,"states.load"))) {
-        char path[32]; snprintf(path,sizeof path,"native_save_%d.bin",s_quickstate_slot);
+        char path[32]; snprintf(path,sizeof path,"native_save_%d.bin",g_app_config.state_slot);
         int ok=!strcmp(i->key,"states.save")?runner_save_state_file(path):runner_load_state_file(path);
         if (ok) recomp_runtime_ui_close(c->ui);
         return ok;
@@ -2932,7 +2931,6 @@ static SDL_Window   *s_pm_window;
 static SDL_Renderer *s_pm_renderer;
 static SDL_Texture  *s_pm_texture;
 static const char   *s_pm_rom_path;
-static int s_pm_slot = 1;
 static int s_pm_color_correction;   /* stub: value only */
 static const int s_pm_res_scales[] = {1, 2, 4, 8, 16, 32, 64};
 static int s_pm_player;   /* Controls section: player being edited (0/1) */
@@ -3108,7 +3106,10 @@ static int pm_netplay(void)
 
 static int pm_states_ok(void)
 {
-    if (pm_netplay() || !g_game_spec.state_size) return 0;
+    /* Local change: as the save/load keys, buttons and the browser decide. A build without a fixed-size state
+     * (state_size 0) still saves an execution image (save_state_file), so its STATE SLOT, SAVE STATE and LOAD
+     * STATE rows were greyed out while the keys worked, leaving the slot stuck at 1. */
+    if (pm_netplay()) return 0;
     return !g_game_spec.state_unavailable_reason || !g_game_spec.state_unavailable_reason();
 }
 
@@ -3197,7 +3198,7 @@ int pause_menu_host_get(PauseMenuId id)
     case PM_COLOR_CORRECTION: return s_pm_color_correction;
     case PM_AUDIO_ENABLED:  return g_app_config.audio_enabled;
     case PM_VOLUME:         return g_app_config.volume;
-    case PM_STATE_SLOT:     return s_pm_slot;
+    case PM_STATE_SLOT:     return g_app_config.state_slot;
     case PM_PAUSE_IN_MENU:  return g_app_config.pause_in_menu;
     case PM_CHEATS_ENABLED: return g_app_config.cheats_enabled;
     case PM_CTRL_PLAYER:    return s_pm_player;
@@ -3272,7 +3273,7 @@ int pause_menu_host_set(PauseMenuId id, int v)
     case PM_PERF_POSITION: g_app_config.perf_overlay_position = v & 3; return 1;
     case PM_AUDIO_ENABLED: g_app_config.audio_enabled = v != 0; pm_apply_audio(); return 1;
     case PM_VOLUME:        g_app_config.volume = v; pm_apply_audio(); return 1;
-    case PM_STATE_SLOT:    if (v < 1 || v > 9) return 0; s_pm_slot = v; return 1;
+    case PM_STATE_SLOT:    if (v < 1 || v > 9) return 0; g_app_config.state_slot = v; return 1;
     case PM_PAUSE_IN_MENU: g_app_config.pause_in_menu = v != 0; return 1;    /* stub */
     case PM_CHEATS_ENABLED: g_app_config.cheats_enabled = v != 0; return 1;
     case PM_CTRL_PLAYER:   if (v < 0 || v > 1) return 0; s_pm_player = v; return 1;
@@ -3295,13 +3296,13 @@ int pause_menu_host_action(PauseMenuId id)
     switch (id) {
     case PM_SAVE_STATE:
         if (!pm_states_ok()) return 0;
-        snprintf(path, sizeof path, "native_save_%d.bin", s_pm_slot);
+        snprintf(path, sizeof path, "native_save_%d.bin", g_app_config.state_slot);
         if (!runner_save_state_file(path)) return 0;
-        genesis_local_states_slot_saved(s_pm_slot);
+        genesis_local_states_slot_saved(g_app_config.state_slot);
         return 2;
     case PM_LOAD_STATE:
         if (!pm_states_ok()) return 0;
-        snprintf(path, sizeof path, "native_save_%d.bin", s_pm_slot);
+        snprintf(path, sizeof path, "native_save_%d.bin", g_app_config.state_slot);
         return runner_load_state_file(path) ? 2 : 0;
     case PM_RESET:
         if (pm_netplay() || !genesis_session_reset(s_pm_rom_path)) return 0;
@@ -5002,16 +5003,16 @@ session_begin:;
                      (int)ev.key.keysym.scancode == g_input_map.shortcuts.load_key)) {
                     int is_save = (int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key;
                     char slot_name[48];
-                    snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", s_pm_slot);
+                    snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", g_app_config.state_slot);
                     if (pm_netplay() || input_gameplay_blocked()) {
                     } else if (is_save) {
                         cancel_load_hold();
                         if (runner_save_state_file(slot_name) && !g_game_spec.state_size)
-                            genesis_local_states_slot_saved(s_pm_slot);
+                            genesis_local_states_slot_saved(g_app_config.state_slot);
                     } else if (!s_load_hold.source && s_load_hold_focused &&
                                (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
                         genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
-                                                s_pm_slot, SDL_GetTicks64());
+                                                g_app_config.state_slot, SDL_GetTicks64());
                         s_load_key = ev.key.keysym.sym;
                     }
                     continue;
@@ -5134,8 +5135,17 @@ session_begin:;
             {
                 int opened = overlay_request == 1 ? genesis_local_states_open_rewind()
                                                   : genesis_local_states_open_menu();
+                if (opened && overlay_request != 1)   /* Local change: opens on the STATE SLOT */
+                    genesis_local_states_select(g_app_config.state_slot);
                 if (opened) {
                     local_states_modal(renderer, texture, &running, turbo);
+                    /* Local change: the slot chosen in the browser is the STATE SLOT from now on */
+                    if (overlay_request != 1 && genesis_local_states_menu_slot() &&
+                        genesis_local_states_menu_slot() != g_app_config.state_slot) {
+                        g_app_config.state_slot = genesis_local_states_menu_slot();
+                        if (!app_config_save(exe_relative("settings.ini")))
+                            fprintf(stderr, "[NOTE] Could not save settings.ini\n");
+                    }
                     perf_overlay_reset();   /* Local change */
                     if (!running) { window_close_requested = 1; break; }
                     prev_overlay_pad = gamepad_overlay_mask();
@@ -5156,7 +5166,7 @@ session_begin:;
             int load_slot = gamepad_consume_quickload();
             if ((save_slot || load_slot) && !input_gameplay_blocked()) {
                 int slot = save_slot ? save_slot : load_slot;
-                if (!g_input_map.shortcuts.selector) slot = s_pm_slot;   /* Local change: menu STATE SLOT */
+                if (!g_input_map.shortcuts.selector) slot = g_app_config.state_slot;   /* Local change: menu STATE SLOT */
                 char slot_name[48];
                 snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", slot);
 #if GENESIS_HAS_RECOMP_NET
