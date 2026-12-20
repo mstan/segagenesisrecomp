@@ -68,8 +68,12 @@ void gen_ovl_draw_char(uint32_t *dst, int stride, int h_max,
     int x, y, sx, sy;
     const uint8_t *g;
     if (c >= 'a' && c <= 'z') c = (char)(c - 32);
-    if (c < 32 || c > 90) c = '?';
-    g = FONT8[(int)c - 32];
+    static const uint8_t BAR[8] = {0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08};   /* Local change: '|' (the panels' separators) */
+    if (c == '|') g = BAR;
+    else {
+        if (c < 32 || c > 90) c = '?';
+        g = FONT8[(int)c - 32];
+    }
     for (y = 0; y < 8; y++) {
         uint8_t row = g[y];
         for (x = 0; x < 8; x++) {

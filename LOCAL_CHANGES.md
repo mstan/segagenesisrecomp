@@ -1470,3 +1470,13 @@ STATE SLOT (`genesis_local_states_menu_slot`; settings.ini is written when it ch
 SAVE STATE, LOAD STATE and SAVE STATES rows were also greyed out on builds without a fixed-size state (`state_size` 0,
 execution-image states) while the keys and buttons saved fine, which left the slot stuck at 1: `pm_states_ok` now
 decides as the keys do (netplay and the game's `state_unavailable_reason` only).
+
+## Mouse in the state browser and rewind (19 Dec 2026)
+
+Local change (marked in the source): the F7 save state browser and F8 rewind take the mouse, as the sibling recompilers'
+copies of this runner do (`runner/local_states.c`/`.h` `genesis_local_states_mouse`, `runner/main.c` `states_mouse`,
+`runner/overlay_draw.c`). Hovering a slot selects it (it becomes the STATE SLOT); each slot has LOAD and SAVE buttons, a
+click on the picture loads; the wheel steps through slots or rewind moments; BACK or a right click closes; in rewind a
+click picks a picture and a click on the picked one restores it. The font draws '|'.
+
+Compiled (`local_states.c`, `main.c`, no new warnings); not tried in a window, as no title builds against this checkout here.

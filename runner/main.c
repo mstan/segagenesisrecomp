@@ -2818,6 +2818,61 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
 
 /* The guest is frozen while browsing a save or picking a rewind snapshot.
  * Present the last game texture behind the software-drawn panel. */
+/* Local change: where the state panel (pw x ph) goes, in the renderer's logical units (its output pixels when no logical
+ * size is set): the full height, centred. */
+static SDL_Rect states_panel_rect(SDL_Renderer *renderer, int pw, int ph)
+{
+    int logical_w=0,logical_h=0;
+    SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+    if(logical_w<=0 || logical_h<=0) {
+        logical_w=display_logical_width();logical_h=display_logical_height();
+    }
+    int dw = logical_h * pw / ph;
+    if (dw > logical_w) dw = logical_w;
+    SDL_Rect dst = {(logical_w - dw) / 2, 0, dw, logical_h};
+    return dst;
+}
+
+/* Local change: a mouse event over the state panel, in the panel's pixels. With a logical size SDL gives motion and
+ * clicks in logical units already; without one, window points are turned into output pixels. A wheel turn is
+ * placed where the pointer last moved. Returns genesis_local_states_mouse's answer (1: loaded or restored). */
+static int states_mouse(SDL_Renderer *renderer, const SDL_Event *ev, int pw, int ph)
+{
+    static int last_x = -1, last_y = -1;
+    int x, y, what;
+    switch (ev->type) {
+    case SDL_MOUSEMOTION: x = ev->motion.x; y = ev->motion.y; what = LS_MOUSE_MOVE; break;
+    case SDL_MOUSEBUTTONDOWN:
+        x = ev->button.x; y = ev->button.y;
+        if (ev->button.button == SDL_BUTTON_LEFT) what = LS_MOUSE_CLICK;
+        else if (ev->button.button == SDL_BUTTON_RIGHT) what = LS_MOUSE_BACK;
+        else return 0;
+        break;
+    case SDL_MOUSEWHEEL:
+        if (ev->wheel.y == 0) return 0;
+        x = last_x; y = last_y;
+        what = ev->wheel.y > 0 ? LS_MOUSE_WHEEL_UP : LS_MOUSE_WHEEL_DOWN;
+        break;
+    default: return 0;
+    }
+    if (ev->type != SDL_MOUSEWHEEL) {
+        int logical_w=0,logical_h=0;
+        SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+        if (logical_w<=0 || logical_h<=0) {   /* (window points to output pixels: high DPI) */
+            int ww=0,wh=0,ow=0,oh=0;
+            SDL_GetWindowSize(SDL_RenderGetWindow(renderer),&ww,&wh);
+            SDL_GetRendererOutputSize(renderer,&ow,&oh);
+            if (ww>0 && wh>0) { x = (int)((int64_t)x * ow / ww); y = (int)((int64_t)y * oh / wh); }
+        }
+        last_x = x; last_y = y;
+    }
+    const SDL_Rect dst = states_panel_rect(renderer, pw, ph);
+    if (dst.w < 1 || dst.h < 1) return 0;
+    const int px = x < dst.x ? -1 : (int)((int64_t)(x - dst.x) * pw / dst.w);
+    const int py = y < dst.y ? -1 : (int)((int64_t)(y - dst.y) * ph / dst.h);
+    return genesis_local_states_mouse(what, px, py);
+}
+
 static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
                                int *running, int turbo)
 {
@@ -2835,6 +2890,11 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
             do {
                 load_hold_event(&ev, SDL_RenderGetWindow(renderer));
                 if (ev.type == SDL_QUIT) { *running = 0; break; }
+                if (ev.type == SDL_MOUSEMOTION || ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEWHEEL) {   /* Local change */
+                    const int mode_before = genesis_local_states_is_open();
+                    if (states_mouse(renderer, &ev, 640, 448) && mode_before == 1) audio_discard_playback();
+                    continue;
+                }
                 if (ev.type != SDL_KEYDOWN) continue;
                 int mode = genesis_local_states_is_open();
                 SDL_Keycode key = ev.key.keysym.sym;
@@ -2887,14 +2947,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
         if (!genesis_local_states_overlay(&pixels, &pw, &ph)) break;
         SDL_UpdateTexture(panel, NULL, pixels, pw * (int)sizeof(uint32_t));
         SDL_Rect src = {0, 0, s_screen_width, s_screen_height};
-        int logical_w=0,logical_h=0;
-        SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
-        if(logical_w<=0 || logical_h<=0) {
-            logical_w=display_logical_width();logical_h=display_logical_height();
-        }
-        int dw = logical_h * pw / ph;
-        if (dw > logical_w) dw = logical_w;
-        SDL_Rect dst = {(logical_w - dw) / 2, 0, dw, logical_h};
+        SDL_Rect dst = states_panel_rect(renderer, pw, ph);   /* Local change: shared with the mouse */
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, game, &src, NULL);
         SDL_RenderCopy(renderer, panel, NULL, &dst);
