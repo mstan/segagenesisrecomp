@@ -150,12 +150,16 @@ void pause_menu_rebuild(void)
 }
 
 /* Colours, ARGB. The panel background alpha comes from menu opacity. */
-#define C_TEXT    0xFFE8E8F0u
-#define C_DIM     0xFF7C7C8Cu
-#define C_HEADER  0xFF6FA8FFu
-#define C_ACCENT  0xFFFFD25Au
-#define C_SEL_BG  0xFF2C3A5Cu
-#define C_RULE    0xFF3A3A4Au
+/* The save state browser's colours (local_states.c), so the two look alike */
+#define C_TEXT    0xFFF2F1EAu   /* white */
+#define C_DIM     0xFF6F7C96u   /* a button that cannot be pressed */
+#define C_HEADER  0xFFF6C66Bu   /* gold */
+#define C_ACCENT  0xFFF6C66Bu   /* gold */
+#define C_SEL_BG  0xFF3E5A88u   /* a button pointed at */
+#define C_RULE    0xFF556481u   /* a cell's outline */
+#define C_BAR     0xFFB66937u   /* the orange strip along the top */
+#define C_HINT    0xFF7483A0u
+#define C_PANEL   0x101A31u     /* navy (the alpha is the menu's opacity) */
 
 #define LIST_Y     52
 #define ROW_H      18
@@ -387,11 +391,12 @@ const uint32_t *pause_menu_render(int *width, int *height)
     int opacity = pause_menu_host_get(PM_MENU_OPACITY);
     if (opacity < 0) opacity = 0;
     if (opacity > 100) opacity = 100;
-    uint32_t bg = ((uint32_t)(opacity * 255 / 100) << 24) | 0x0E0E16u;
+    uint32_t bg = ((uint32_t)(opacity * 255 / 100) << 24) | C_PANEL;
     for (int i = 0; i < PANEL_W * PANEL_H; ++i) s_panel[i] = bg;
 
-    text(24, 14, s_title, C_TEXT, 2);
-    text_right(PANEL_W - 24, 18, "ESC MENU", C_DIM, 1);
+    gen_ovl_fill_rect(s_panel, PANEL_W, PANEL_H, 0, 0, PANEL_W, 6, C_BAR);
+    text(24, 14, s_title, C_ACCENT, 2);
+    text_right(PANEL_W - 24, 18, "ESC MENU", C_HINT, 1);
     gen_ovl_fill_rect(s_panel, PANEL_W, PANEL_H, 16, 40, PANEL_W - 32, 1, C_RULE);
 
     if (s_scroll > ROW_COUNT - LIST_ROWS) s_scroll = ROW_COUNT - LIST_ROWS;
@@ -409,7 +414,10 @@ const uint32_t *pause_menu_render(int *width, int *height)
         int sel = r == s_selected;
         int avail = pause_menu_host_available((PauseMenuId)row->id);
         uint32_t c = !avail ? C_DIM : sel ? C_ACCENT : C_TEXT;
-        if (sel) gen_ovl_fill_rect(s_panel, PANEL_W, PANEL_H, 16, y, PANEL_W - 32, ROW_H - 1, C_SEL_BG);
+        if (sel) {
+            gen_ovl_fill_rect(s_panel, PANEL_W, PANEL_H, 16, y, PANEL_W - 32, ROW_H - 1, C_SEL_BG);
+            gen_ovl_stroke_rect(s_panel, PANEL_W, PANEL_H, 16, y, PANEL_W - 32, ROW_H - 1, C_ACCENT);
+        }
         char value[64], label[64];
         format_value(row, value, sizeof value);
         {   /* long cheat names: cut to the space left of the value */
@@ -444,7 +452,7 @@ const uint32_t *pause_menu_render(int *width, int *height)
         text_wrapped(24, foot + 8, PANEL_W - 48, desc, C_TEXT, 2);
     }
     if (s_status[0]) text(24, foot + 32, s_status, C_ACCENT, 1);
-    text(24, PANEL_H - 14, "UP/DN SELECT  LT/RT CHANGE  PGUP/PGDN SECTION  ENTER/A OK  ESC/B RESUME", C_DIM, 1);
+    text(24, PANEL_H - 14, "UP/DN SELECT  LT/RT CHANGE  PGUP/PGDN SECTION  ENTER/A OK  ESC/B RESUME", C_HINT, 1);
 
     *width = PANEL_W;
     *height = PANEL_H;

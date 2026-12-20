@@ -1480,3 +1480,10 @@ click on the picture loads; the wheel steps through slots or rewind moments; BAC
 click picks a picture and a click on the picked one restores it. The font draws '|'.
 
 Compiled (`local_states.c`, `main.c`, no new warnings); not tried in a window, as no title builds against this checkout here.
+
+## ESC menu in the save state browser's colours (2026-12-20)
+
+`runner/pause_menu.c` already drew in the browser's bitmap font; its colours are now the F7 save state browser's
+(`runner/local_states.c`): navy panel, an orange strip along the top, gold title, section names and chosen row, white
+text, the chosen row filled 0x3E5A88 with a gold outline, rules 0x556481. Same look as every sibling runner's ESC menu.
+Compiled and checked as an offline render of `pause_menu_render`; no title builds against this checkout here.
