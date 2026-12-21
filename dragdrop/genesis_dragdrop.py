@@ -40,7 +40,8 @@ PLAY_BAT = ("@echo off\r\n"
             "if exist console.log move /y console.log console.previous.log >nul\r\n"
             'start "" /min cmd /c ".\\GenesisPort.exe rom.bin %* > console.log 2>&1"\r\n')
 PREFIX = "game"                       # C identifier used for generated files
-BUILD_JOBS = max(2, min(os.cpu_count() or 2, 16))
+# GENESIS_BUILD_JOBS lets a batch run of several ports at once share the CPU (tools/build_ports.py sets it).
+BUILD_JOBS = int(os.environ.get('GENESIS_BUILD_JOBS', '').strip() or 0) or max(2, min(os.cpu_count() or 2, 16))
 GENERATOR = "Ninja"   # the framework builds Windows ports with MinGW GCC/G++ and Ninja
 # Cartridges (by CRC32) built as the engine's interpreter-only LLE program
 # (GENESIS_EXECUTION_PROFILE=lle). Their whole game runs in interrupt handlers
