@@ -1,5 +1,3 @@
-I want to omit the backing up of directories named ".local" from this batch file:
-
 @echo off
 setlocal EnableExtensions
 rem =============================================================
