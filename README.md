@@ -155,6 +155,8 @@ A small message in the bottom left corner reports each save and load for two
 seconds (“Saved slot 1”, “Nothing saved in slot 3”).
 Both overlays are unavailable during netplay.
 
+![Save-state browser in Air Diver](docs/assets/save-state-browser-airdiver.png)
+
 The launcher's Rewind settings control whether snapshots are kept, ring
 depth, and capture interval. `settings.ini` also accepts `[rewind]` keys
 `enabled`, `depth` (4–240 slots), and `interval` (1–60 guest frames).
