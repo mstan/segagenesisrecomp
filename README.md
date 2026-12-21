@@ -170,6 +170,8 @@ The cartridge runner keeps its settings in `settings.ini`, a plain
 when they close; a missing file or key keeps the default. Edit it while the
 game is closed, because a running game rewrites it from its own settings.
 
+![Esc menu in Air Diver — the rows whose values settings.ini keeps](docs/assets/esc-menu-airdiver.png)
+
 | Section | Holds |
 |---------|-------|
 | `[video]`, `[audio]` | Window scale, fullscreen, filtering, internal resolution, widescreen, frame pacing, performance overlay; volume and output rate |
