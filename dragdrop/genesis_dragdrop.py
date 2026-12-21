@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import zlib
 from pathlib import Path
 
@@ -135,13 +136,36 @@ def be32(data, offset):
     return int.from_bytes(data[offset:offset + 4], "big")
 
 
+def header_text(field):
+    """A header text field as printable ASCII.
+
+    Many Japanese-made cartridges write their names in Shift-JIS: Columns
+    (USA, Europe) has full-width "\uff23\uff2f\uff2c\uff35\uff2d\uff2e\uff33" at $150 and katakana at $120.
+    Read a byte at a time, that kept only each character's second byte
+    ("bnktlmr@@@@@@@@@" in the window title). A field that is valid Shift-JIS
+    with no control characters is decoded and folded to ASCII (NFKC turns
+    full-width letters and the ideographic space into plain ones); kana and
+    kanji have no ASCII form and drop out, so a Japanese-only name comes back
+    empty and the caller falls back to the file name. Anything else keeps only
+    its printable ASCII bytes: some dumps (Golden Axe (World)) store binary in
+    the name fields, and U+FFFD substitutes would print as console garbage and
+    leak into the generated C and game.toml."""
+    raw = None
+    if any(c >= 0x80 for c in field):
+        try:
+            decoded = bytes(field).decode("cp932")
+        except UnicodeDecodeError:
+            decoded = None
+        if decoded is not None and not any(unicodedata.category(ch) == "Cc" for ch in decoded):
+            raw = "".join(ch for ch in unicodedata.normalize("NFKC", decoded) if " " <= ch <= "~")
+    if raw is None:
+        raw = "".join(chr(c) for c in field if 0x20 <= c <= 0x7E)
+    return re.sub(r"\s+", " ", raw).strip()
+
+
 def header(data, name=None):
     def text(a, b):
-        # Keep only printable ASCII: some dumps (Golden Axe (World)) store
-        # binary in the name fields; U+FFFD substitutes would print as
-        # console garbage and leak into the generated C and game.toml.
-        raw = "".join(chr(c) for c in data[a:b] if 0x20 <= c <= 0x7E)
-        return re.sub(r"\s+", " ", raw).strip()
+        return header_text(data[a:b])
     vectors = [be32(data, i * 4) for i in range(64)]
     sram = data[0x1B0:0x1B2] == b"RA"
     return {

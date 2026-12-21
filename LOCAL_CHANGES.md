@@ -1605,3 +1605,21 @@ Checked here: `pause_menu.c` compiles without warnings (`-Wall -Wextra`), `main.
 warning count as before, and a stub-host test of hover, click, `<`/`>`, off-panel clicks and right click behaves as
 described. Not rebuilt or tried in a window: the ports need rebuilding to get it.
 
+## Window titles from Shift-JIS headers (2026-12-21)
+
+Local change: `dragdrop/genesis_dragdrop.py` (`header_text`) decodes a ROM header's name fields ($120 and $150) as
+Shift-JIS when they are valid Shift-JIS with no control characters, and folds the result to ASCII (NFKC: full-width
+letters and the ideographic space become plain ones; kana and kanji drop out). Before, the fields were read a byte at
+a time and kept only the printable ASCII bytes, which left each two-byte character's second byte: Columns (USA,
+Europe) showed `bnktlmr@@@@@@@@@` in its window title instead of `COLUMNS`. Other fields keep the old byte filter.
+
+Titles that change, from every port in `.local/ports` (the other 74 are the same as before):
+
+- Columns (USA, Europe): `bnktlmr@@@@@@@@@` → `COLUMNS`
+- Golden Axe (World): `fnkcdm@`wd@@@@@@` → `GOLDEN AXE` (the old comment called this field binary; it is Shift-JIS)
+- Alien Storm (World): `` `khdmrsnqlTM@@@@@ `` → `ALIENSTORMTM` (the header reads `ＡＬＩＥＮＳＴＯＲＭTM`)
+- Shadow Dancer (World): `SHADOW DANCER e` → `SHADOW DANCER` (the header ends in kanji)
+
+The title is written into each port's `game/game_spec.c`, `game.toml` and `genesis-dragdrop-port.json` when its ROM is
+dropped, so these four ports show the new title once their ROMs are dropped again; rebuilding a port's `b` tree alone
+keeps the old one. Not tried in a window.
