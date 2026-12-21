@@ -25,6 +25,28 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
 - **Next:** user confirms in the running game. Other ports built since 2157bc4 that call RAM routines starting
   with a JSR need a rebuild to pick this up.
 
+### Devil Crash MD (Japan): black screen after the SEGA logo — fix applied, awaiting user confirmation
+
+- **Symptom:** the port in `.local/ports/Devil-Crash-MD-Japan` showed the SEGA logo, then nothing. Log: `[FLOOR][UNSAFE]
+  miss $009BCA ... declined`, then `[GAME] GENERIC entry point returned unexpectedly!` (frame 86-222).
+- **Cause:** the routine at `$9A2C` calls a text printer, `BSR $3D88` at `$9B5E`, with the string stored right after
+  the BSR. `$3D88` reads it and stores the address past it (`$9BCA`) over its return address at `$18(SP)`. The
+  generated call site saw the rewritten return and tail-called `$9BCA`, which is no function entry; the dispatch
+  floor ran it as a capsule, stopped at its first BSR's return, declined it, and the main program ended. A second
+  bug: the game's SSP is 0, so after that pop A7 = `$000000`, and the interpreter's "back at the entry frame" test
+  (`A7 >= entry_sp`) held for every RTS.
+- **State (2026-12-20):** the generator now calls `genesis_continue_after_call` at rewritten-return sites
+  (`external/m68k-recomp-core/profiles/genesis/code_generator.c`, both sites): a function entry is still a tail
+  call; code inside a routine runs in the interpreter to the routine's own return (`m68k_interp_run_resume`, calls
+  to recompiled functions native). `runner/m68k_interp.c` compares stack addresses with `sp_order`, which counts an
+  empty stack at the top of memory as `$1000000`. The port reaches SEGA, Tecno Soft, the intro, the title, PLAY MODE
+  SELECT, NEW GAME and the pinball table (flippers respond). Real time: 0.17 ms of 68000 time per frame. Old exe:
+  `b/Release/GenesisPort.before-fix.exe`. Regression check: Thunder Force III and IV, Landstalker, Gunstar Heroes,
+  Golden Axe, Alien Storm, Earthworm Jim and Sol-Deace regenerated; screenshots at frames 400, 800, 1400 and 2060
+  are pixel-identical to their previous exes (kept as `GenesisPort.before-devil.exe`). Not committed (engine and
+  the `external/m68k-recomp-core` submodule).
+- **Next:** user plays it. Other ports pick this up only when regenerated (`cmake --build` in the port's `b`).
+
 ### Snapshot fixes lost in the carry-over to upstream (audit, 2026-12-20)
 
 Commit 2157bc4 moved the snapshot's local work (`snapshot-local`, 4d6505c on base 031e5b1) onto upstream and

@@ -161,6 +161,10 @@ int genesis_skipped_return_slots(int bytes);
 int genesis_rts_to_pushed_code(void);
 int genesis_code_addr(uint32_t addr);
 void genesis_run_pushed_continuations(uint32_t slot);
+/* Local change: continue at a return address a callee rewrote (an RTS past
+ * inline data): a function entry is a tail call, code inside a routine runs
+ * in the interpreter to the routine's own return (see glue.c). */
+void genesis_continue_after_call(uint32_t pc);
 void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp);
 /* Local change: a real RTE raised g_rte_pending (runner/glue.c). */
 void genesis_rte_raised(void);

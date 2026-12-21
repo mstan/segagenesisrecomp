@@ -1512,3 +1512,23 @@ An audit of the snapshot's "Local change" notes against the current tree (see `K
   Alien Storm reaches its title menu; Darius II reaches zone A gameplay (also after regenerating the port with the
   drag-and-drop tool); DJ Boy reaches round 1. Darius II in real time: 0.4 ms of 68000 time per frame. Not yet
   confirmed by the user in play.
+
+## Fixed: Devil Crash MD (Japan) black after the SEGA logo; returns past inline data, stacks at the top of memory (2026-12-20)
+
+- **Returns past inline data into a routine.** Devil Crash's text printer (`$3D88`) reads the string stored after its
+  BSR and rewrites its return address to the end of it; the BSR at `$9B5E` returns to `$9BCA`, inside the calling
+  routine. Generated call sites already followed a rewritten return address, as a tail call. That address is no
+  function entry, so the dispatch floor ran it as a capsule, which ended at its first nested return and was declined;
+  the main program then ended. The code generator (`external/m68k-recomp-core/profiles/genesis/code_generator.c`,
+  the JSR/BSR wrapper and the PEA+JMP pseudo-call) now emits `genesis_continue_after_call` there
+  (`runner/glue.c`, declared in `runner/include/genesis_runtime.h`): a function entry is still a tail call, and code
+  inside a routine runs on the interpreter to that routine's own return (`m68k_interp_run_resume`, recompiled callees
+  called natively, no run limit), leaving the caller's slot for the native caller to pop. Ports pick this up when
+  their generated code is rebuilt.
+- **Stacks at the top of memory in interpreter runs.** Devil Crash's SSP is 0. With A7 = `$000000` at a run's entry,
+  `m68k_interp_run_framed` and `m68k_interp_run_resume` (`runner/m68k_interp.c`) took every RTS for the run's own
+  return. Their stack comparisons now use `sp_order` (24-bit, an empty stack counted as `$1000000`), as the stack scan
+  does since the Thunder Force IV fix.
+- Checked: Devil Crash MD reaches the pinball table from NEW GAME; 0.17 ms of 68000 time per frame. Thunder Force III
+  and IV, Landstalker, Gunstar Heroes, Golden Axe, Alien Storm, Earthworm Jim and Sol-Deace, regenerated, give
+  screenshots identical to their previous builds at frames 400, 800, 1400 and 2060 of the same input script.

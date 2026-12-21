@@ -4021,6 +4021,29 @@ static int trap_continue_at(uint32_t pc)
     return 1;
 }
 
+/* Local change: a callee rewrote its return slot before RTS, so the 68000
+ * continues at `pc` instead of after the call (the generated call site checks
+ * this). Devil Crash MD's text printer at $3D88 reads the string stored after
+ * its BSR and stores the address past it at $18(SP): the BSR at $9B5E returns
+ * to $9BCA. A function entry is a plain tail call, as before. Code inside a
+ * routine is no entry: the dispatch floor ran $9BCA as a capsule, which ended
+ * at its first BSR's return, declined it (no return slot of its own on the
+ * stack) and the main program ended; the screen stayed black after the logo.
+ * Interpret the rest of the routine to its own return instead, calls to
+ * recompiled functions made natively, with no run limit (it may be a loop
+ * that never returns). The run stops at the depth-0 RTS without popping, so
+ * the native caller pops its slot as usual. */
+void genesis_continue_after_call(uint32_t pc)
+{
+    pc &= 0xFFFFFFu;
+    if (s_in_floor || !is_interior_label(pc)) { recomp_tail_call(pc); return; }
+    M68kiStatus st = m68k_interp_run_resume(pc, genesis_native_entry);
+    gunit_add(GUNIT_FLOOR_RUNS, 1);
+    if (st != M68KI_OK)
+        fprintf(stderr, "[RET] continuation at $%06X: interpreter stopped (status %d, opcode $%04X at $%06X)\n",
+                (unsigned)pc, (int)st, g_m68ki_bad_op, g_m68ki_bad_pc);
+}
+
 int m68k_trap_exception(uint8_t vec, uint32_t return_pc)
 {
     const uint16_t sr = g_cpu.SR;

@@ -1499,6 +1499,12 @@ M68kiStatus m68k_interp_run(uint32_t entry_pc, uint32_t stop_pc) {
  * dispatch frame — if one shows up the loop will run past it and surface as a
  * halt/guard rather than a silent mis-return.
  * ------------------------------------------------------------------------- */
+/* Local change: a stack address for ordering, 24-bit with an empty stack at
+ * the top of memory counted as $1000000 rather than 0. Devil Crash MD's SSP
+ * is 0: with A7 = 0 at a run's entry every RTS compared at or above it and
+ * ended the run at the first nested return. */
+static uint32_t sp_order(uint32_t a) { return ((a - 1u) & 0xFFFFFFu) + 1u; }
+
 M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     g_m68ki_insn_count = 0;
@@ -1521,7 +1527,7 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
         if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
         if (interp_game_hook(pc)) {
             /* Implicit RTS: at the entry frame it is the capsule's own return (peeked). */
-            if ((g_cpu.SR & 0x2000u) && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) {
+            if ((g_cpu.SR & 0x2000u) && sp_order(g_cpu.A[7]) >= sp_order(entry_sp)) {
                 if (out_exit_pc) *out_exit_pc = m68k_read32(g_cpu.A[7]) & 0xFFFFFFu;
                 return M68KI_OK;
             }
@@ -1538,8 +1544,8 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
         /* The capsule's own return: peek, don't pop (A7-neutral). RTS pops PC;
          * RTR pops a CCR word first, so its PC is one word deeper. */
         if ((g_cpu.SR & 0x2000u) &&
-            ((ins.mnemonic == MN_RTS && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) ||
-             (ins.mnemonic == MN_RTR && ((g_cpu.A[7] + 2u) & 0xFFFFFFu) >= entry_sp))) {
+            ((ins.mnemonic == MN_RTS && sp_order(g_cpu.A[7]) >= sp_order(entry_sp)) ||
+             (ins.mnemonic == MN_RTR && sp_order(g_cpu.A[7] + 2u) >= sp_order(entry_sp)))) {
             uint32_t ret = (ins.mnemonic == MN_RTR)
                                ? m68k_read32(g_cpu.A[7] + 2u)
                                : m68k_read32(g_cpu.A[7]);
@@ -1549,7 +1555,7 @@ M68kiStatus m68k_interp_run_framed(uint32_t entry_pc, uint32_t *out_exit_pc) {
         }
         /* Local change: the exception handler's own RTE (see m68k_interp.h). */
         if (g_m68ki_rte_exit && ins.mnemonic == MN_RTE && (g_cpu.SR & 0x2000u) &&
-            (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) {
+            sp_order(g_cpu.A[7]) >= sp_order(entry_sp)) {
             uint32_t rte_next;
             M68kiStatus rst = exec_one(&ins, &rte_next);
             if (rst != M68KI_OK) return rst;
@@ -1589,7 +1595,7 @@ M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t add
         uint32_t pc = g_cpu.PC & 0xFFFFFFu;
         if (!pc_fetchable(pc)) { g_m68ki_bad_pc = pc; return M68KI_HALT_BADADDR; }
         if (interp_game_hook(pc)) {
-            if ((g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) return M68KI_OK;
+            if (sp_order(g_cpu.A[7]) >= sp_order(entry_sp)) return M68KI_OK;
             g_cpu.PC = pop32_rts() & 0xFFFFFFu;
             continue;
         }
@@ -1598,8 +1604,8 @@ M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t add
             g_m68ki_bad_pc = pc; g_m68ki_bad_op = m68k_read16(pc);
             return M68KI_HALT_UNIMPL;
         }
-        if ((ins.mnemonic == MN_RTS && (g_cpu.A[7] & 0xFFFFFFu) >= entry_sp) ||
-            (ins.mnemonic == MN_RTR && ((g_cpu.A[7] + 2u) & 0xFFFFFFu) >= entry_sp)) {
+        if ((ins.mnemonic == MN_RTS && sp_order(g_cpu.A[7]) >= sp_order(entry_sp)) ||
+            (ins.mnemonic == MN_RTR && sp_order(g_cpu.A[7] + 2u) >= sp_order(entry_sp))) {
             if (ins.mnemonic == MN_RTR) {   /* restore CCR; the slot stays */
                 g_cpu.SR = (uint16_t)((g_cpu.SR & 0xFF00u) | (m68k_read16(g_cpu.A[7]) & 0xFFu));
                 g_cpu.A[7] += 2;
