@@ -421,6 +421,10 @@ void machine_set_pad_type(int port, int six_button)
 #define LINES_TOTAL     262
 #define MASTER_PER_LINE 3420u
 #define M68K_PER_LINE   488u
+/* Local change: on hardware the V-int follows the vblank status flag by 788
+ * master cycles (~112 68K cycles) on the first vblank line; see
+ * machine_run_frame_ex. */
+#define M68K_VINT_DELAY 112u
 /* The Z80 on Mega Drive hardware runs at 3.58 MHz = master/15, NOT the 68K's
  * 7.6 MHz: 3420/15 = 228 master cycles per Z80 cycle. (An earlier local change
  * to 488 = master/7 claimed the Z80 shared the 68K clock; that ran every
@@ -758,6 +762,18 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
 
         /* Advance the recompiled 68K ~one scanline (it parks at WaitForVBlank). */
         GenesisStage stage = gstage_enter_fine(GSTAGE_M68K);
+        /* Local change: the first vblank line delivers the V-int M68K_VINT_DELAY
+         * cycles in, not after the whole line. A main loop polling the status
+         * port's vblank flag otherwise ran ~375 cycles past it before the
+         * handler: Double Dragon V waits for the flag ($39232), then writes a
+         * DMA command in two words; the handler's first control write ($8F02)
+         * completed the half-written command, so the title text's sprite-table
+         * DMA became a plain VRAM write and no text appeared. */
+        if (irq & GVDP_IRQ_VBLANK) {
+            glue_run_game_chunk(M68K_VINT_DELAY);
+            glue_own_interrupt(6, &m->vdp);
+            glue_run_game_chunk(M68K_PER_LINE - M68K_VINT_DELAY);
+        } else
         glue_run_game_chunk(M68K_PER_LINE);
 
         /* If a prior V-int was latched while the 68K had IRQs masked (e.g. a
@@ -805,11 +821,7 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
             if (s_z80_irq_early) s_z80_irq_early--;
             else z80_assert_vblank_irq(m);
         }
-        if (irq & GVDP_IRQ_VBLANK) {
-            stage = gstage_enter_fine(GSTAGE_M68K);
-            glue_own_interrupt(6, &m->vdp);
-            gstage_leave_fine(stage);
-        }
+        /* (The V-int itself is delivered in the line's 68K chunk above.) */
 
         /* Render + emit active scanlines. In interlace mode 2 each raster
          * line yields TWO output rows (the even and odd fields' lines,

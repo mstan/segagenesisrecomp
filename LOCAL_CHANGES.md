@@ -1532,3 +1532,14 @@ An audit of the snapshot's "Local change" notes against the current tree (see `K
 - Checked: Devil Crash MD reaches the pinball table from NEW GAME; 0.17 ms of 68000 time per frame. Thunder Force III
   and IV, Landstalker, Gunstar Heroes, Golden Axe, Alien Storm, Earthworm Jim and Sol-Deace, regenerated, give
   screenshots identical to their previous builds at frames 400, 800, 1400 and 2060 of the same input script.
+
+## Fixed: Double Dragon V (USA) title text missing; V-int 112 cycles into the first vblank line (2026-12-20)
+
+- `machine_run_frame_ex` (`runner/video/genesis_machine.c`) set the vblank status flag at line 224 and delivered the
+  V-int after that line's whole 68K chunk. Line 224 now runs `M68K_VINT_DELAY` (112) cycles, delivers the V-int, then
+  runs the rest of the line: on hardware the V-int follows the flag by 788 master cycles. Double Dragon V polls the
+  flag (`$39232`) and then writes a two-word DMA command; the handler arrived between the words, its `$8F02` register
+  write completed the command without the DMA bit, and the title's sprite table (logo and subtitle) was never uploaded.
+- Checked: Double Dragon V shows its title logo and plays through the menus into Quest Mode. Eighteen other ports
+  (including Darius II in its LLE build) give screenshots identical to their previous builds at frames 400, 800, 1400
+  and 2060 of the same input script.

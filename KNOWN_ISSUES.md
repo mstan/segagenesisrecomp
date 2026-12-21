@@ -25,6 +25,25 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
 - **Next:** user confirms in the running game. Other ports built since 2157bc4 that call RAM routines starting
   with a JSR need a rebuild to pick this up.
 
+### Double Dragon V (USA): no text on the title screen — fix applied, awaiting user confirmation
+
+- **Symptom:** the title showed the Shadow Boss art but not the DOUBLE DRAGON V logo or "The Shadow Falls" (both
+  sprites). The interpreter-only (LLE) build did the same, so it was not a recompilation bug.
+- **Cause:** the reveal loop at `$3BE92` builds the sprite list at `$FF0A4A` and uploads it with `$3A0BC`, after
+  `$39232` polls the status port until the vblank flag is set. `$3A0BC` writes the DMA command as two words. The
+  machine loop (`runner/video/genesis_machine.c`, `machine_run_frame_ex`) set the vblank flag at line 224 but
+  delivered the V-int only after that line's whole 68K chunk (488 cycles), so the game got past its wait and wrote the
+  first command word before the handler ran. The handler's first control write (`$8F02`) completed the command as a
+  plain VRAM write to `$B800` without the DMA bit (VDP event ring: CMD code 1, value `$8F02`), and the sprite table
+  stayed empty. On hardware the V-int follows the flag by 788 master cycles (~112 68K cycles).
+- **State (2026-12-20):** line 224 now runs 112 cycles, delivers the V-int, then runs the rest of the line. The port
+  shows the logo, then the menu, character select, map and Quest Mode gameplay. Old exe:
+  `b/Release/GenesisPort.before-fix.exe`. Regression check: 18 ports (Thunder Force III and IV, Landstalker, Gunstar
+  Heroes, Golden Axe, Alien Storm, Earthworm Jim, Sol-Deace, Devil Crash, Darius II (LLE), Sonic 1, 2 and 3&K, Streets
+  of Rage 2, Castlevania Bloodlines, Contra Hard Corps, Battletoads & Double Dragon, Phantasy Star IV) give screenshots
+  identical to their previous exes (`GenesisPort.before-vint.exe`) at frames 400, 800, 1400 and 2060. Not committed.
+- **Next:** user plays it. Other ports pick this up when rebuilt.
+
 ### Devil Crash MD (Japan): black screen after the SEGA logo — fix applied, awaiting user confirmation
 
 - **Symptom:** the port in `.local/ports/Devil-Crash-MD-Japan` showed the SEGA logo, then nothing. Log: `[FLOOR][UNSAFE]
