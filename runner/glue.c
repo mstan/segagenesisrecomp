@@ -1441,6 +1441,18 @@ static void svc_fiber_entry(void *arg)
 
 static void own_deliver_vint_sliced(GVDP *vdp)
 {
+    /* Local change: every V-int, including one latched while the 68K had
+     * IRQs masked, starts the status register's H-blank timing where an
+     * on-time V-int arrives (M68K_VINT_DELAY, 112 cycles into the line; see
+     * gbus_hblank_mark_line). A latched V-int is delivered when the mask
+     * drops, after the scheduler has cut the line short; with nothing else
+     * changing that point repeats every frame. Double Dragon II (Japan) masks
+     * IRQs for half of its state-$0C loop (the pad read at $100C), and its
+     * handler ($416) returns when either of two status reads shows H-blank:
+     * timed from the delivery point, one of them always did, the handler
+     * never ran, and the screen stayed black after START. On hardware the
+     * loop drifts against the frame and the handler soon runs. */
+    gbus_hblank_mark_line(112u);
     if (!s_main_fiber || fiber_current() != s_main_fiber || s_svc_fiber_running ||
         s_native_pc_scope || genesis_force_interp()) {
         own_deliver_vint(vdp);

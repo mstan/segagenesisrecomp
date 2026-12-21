@@ -144,6 +144,10 @@ void gbus_sram_setup(GenesisBus *b, uint32_t rom_size);
 void gbus_sram_set_geometry(GenesisBus *b, uint32_t start, uint32_t end,
                             uint32_t rom_size);
 
+/* Local change: mark the 68K's position in the current scanline (68K cycles
+ * since the line started) for the status register's timed H-blank flag.
+ * Called by the machine loop at each line start and at V-int delivery. */
+void gbus_hblank_mark_line(uint32_t cycles_into_line);
 uint16_t gbus_read16 (GenesisBus *b, uint32_t addr);
 uint8_t  gbus_read8  (GenesisBus *b, uint32_t addr);
 /* Side-effect-free reads for HOST inspection (glue_peek*): same memory view

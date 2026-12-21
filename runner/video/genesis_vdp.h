@@ -182,6 +182,9 @@ void     gvdp_write_data   (GVDP *v, uint16_t value);
 void     gvdp_write_control(GVDP *v, uint16_t value);
 uint16_t gvdp_read_data    (GVDP *v);
 uint16_t gvdp_read_control (GVDP *v);          /* status register             */
+/* Local change: status read with the H-blank flag given by the caller (timed
+ * from the 68K's scanline position); no phantom toggle. See genesis_vdp.c. */
+uint16_t gvdp_read_control_hblank(GVDP *v, int in_hblank);
 
 /* H/V counter read ($C00008). */
 uint16_t gvdp_read_hv_counter(const GVDP *v);

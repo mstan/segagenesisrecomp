@@ -65,6 +65,40 @@ extern uint32_t machine_z80_stamp(void);      /* genesis_machine.c, master cycle
 extern uint32_t g_68k_stamp_rebase;
 #define STAMP_68K() (g_audio_cycle_counter * 7u + g_68k_stamp_rebase)
 
+/* Local change: the status register's H-blank flag from the 68K's position in
+ * the scanline. As in Genesis Plus GX, the flag is set for the first 588
+ * master cycles (84 68K cycles) of each 488-cycle line, and the V-int arrives
+ * 788 master cycles (M68K_VINT_DELAY) into the first vblank line, after the
+ * flag has dropped. genesis_machine.c marks each line start and the V-int
+ * delivery point on the g_audio_cycle_counter axis, which the generated code
+ * and the interpreter advance per instruction, inside handlers too. When no
+ * 68K time has passed since the previous status read (a caller that does not
+ * advance the counter), the read falls back to the old phantom toggle so a
+ * polling loop still sees the flag change. */
+#define HBLANK_LINE_CYCLES 488u
+#define HBLANK_FLAG_CYCLES 84u
+static uint32_t s_hblank_line_base;      /* counter value at this line's start */
+static uint32_t s_hblank_last_read;      /* counter value at the previous read */
+static int      s_hblank_have_read;
+
+void gbus_hblank_mark_line(uint32_t cycles_into_line)
+{
+    s_hblank_line_base = g_audio_cycle_counter - cycles_into_line;
+    s_hblank_have_read = 0;   /* the fallback compares reads within one line only,
+                               * so rewind and replay re-derive it from the line */
+}
+
+static uint16_t vdp_status_read(GenesisBus *b)
+{
+    const uint32_t now = g_audio_cycle_counter;
+    if (s_hblank_have_read && now == s_hblank_last_read)
+        return gvdp_read_control(b->vdp);
+    s_hblank_have_read = 1;
+    s_hblank_last_read = now;
+    const uint32_t phase = (now - s_hblank_line_base) % HBLANK_LINE_CYCLES;
+    return gvdp_read_control_hblank(b->vdp, phase < HBLANK_FLAG_CYCLES);
+}
+
 /* [SND-TRACE] sound-command lifecycle trace (defined in genesis_machine.c). */
 extern uint8_t g_sndwatch[0x2000];
 extern unsigned long g_snd_frame;
@@ -374,7 +408,7 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t a)
     }
     if (a >= 0xC00000u && a < 0xC00010u) {                          /* VDP      */
         if (a < 0xC00004u) return gvdp_read_data(b->vdp);
-        if (a < 0xC00008u) return gvdp_read_control(b->vdp);
+        if (a < 0xC00008u) return vdp_status_read(b);   /* local change: timed H-blank */
         return gvdp_read_hv_counter(b->vdp);
     }
     if (a >= 0xA00000u && a < 0xA10000u) {                          /* Z80/FM   */

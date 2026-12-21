@@ -759,6 +759,7 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
         s_line_base = (uint32_t)line * MASTER_PER_LINE;
         s_z80_off   = 0;   /* 68K writes during the chunk below land at the line start */
         s_z80_line_target = 0;   /* Z80 sits at line-relative z80_cycle_debt */
+        gbus_hblank_mark_line(0);   /* local change: timed status H-blank (genesis_bus.c) */
 
         /* Advance the recompiled 68K ~one scanline (it parks at WaitForVBlank). */
         GenesisStage stage = gstage_enter_fine(GSTAGE_M68K);
@@ -771,6 +772,7 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
          * DMA became a plain VRAM write and no text appeared. */
         if (irq & GVDP_IRQ_VBLANK) {
             glue_run_game_chunk(M68K_VINT_DELAY);
+            gbus_hblank_mark_line(M68K_VINT_DELAY);   /* local change: wherever the main loop parked */
             glue_own_interrupt(6, &m->vdp);
             glue_run_game_chunk(M68K_PER_LINE - M68K_VINT_DELAY);
         } else

@@ -516,6 +516,21 @@ uint16_t gvdp_peek_status(const GVDP *v)
     return s;
 }
 
+/* Local change: the status read with the H-blank flag supplied by the caller
+ * from the 68K's position in the scanline (genesis_bus.c, gbus_read16), not
+ * the phantom toggle below. Double Dragon II (Japan) reads the status twice
+ * at the top of its V-int ($416, $440) and returns at once if either read shows
+ * H-blank; the toggle made the two reads differ, so the handler never ran,
+ * never cleared its frame flag ($FFF810), and the main loop waited forever. */
+uint16_t gvdp_read_control_hblank(GVDP *v, int in_hblank)
+{
+    v->in_hblank = in_hblank ? 1 : 0;
+    v->control_pending = 0;
+    uint16_t s = gvdp_peek_status(v);
+    v->vint_pending = 0;
+    return s;
+}
+
 uint16_t gvdp_read_control(GVDP *v)
 {
     /* Reading the control port resets the write FSM and clears the V-int flag. */
