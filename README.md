@@ -249,6 +249,8 @@ left, 1 top right, 2 bottom left, 3 bottom right). It shows:
 - a graph of the last 300 frame times (0-50 ms, lines at 16.7 and 33.3 ms)
 - a log-scale histogram of the last minute
 
+![Performance overlay in Air Diver](docs/assets/perf-overlay-airdiver.png)
+
 A frame over 1.5 frame periods (25 ms) is a hitch. Whether or not the card is
 shown, each hitch is written to `console.log` with that frame's stages, for
 example `[perf] hitch: 31.8 ms at frame 1773 (events 1.6, emulate 0.4, audio
