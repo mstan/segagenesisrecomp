@@ -59,6 +59,15 @@ typedef enum PauseMenuInput {
     PM_IN_PREV_SECTION, PM_IN_NEXT_SECTION
 } PauseMenuInput;
 
+/* Local change: what the mouse did, for pause_menu_mouse (as the sibling runners' menus take it). */
+typedef enum PauseMenuMouse {
+    PM_MOUSE_MOVE,        /* over a row: that row is chosen */
+    PM_MOUSE_CLICK,       /* left button: chooses the row under it and does what Enter does there */
+    PM_MOUSE_BACK,        /* right button (anywhere): what Esc does */
+    PM_MOUSE_WHEEL_UP,    /* the row above, as Up */
+    PM_MOUSE_WHEEL_DOWN   /* the row below, as Down */
+} PauseMenuMouse;
+
 /* Outcome of a binding capture, for pause_menu_capture_end(). */
 typedef enum PauseMenuCapture {
     PM_CAPTURE_CANCELLED, PM_CAPTURE_BOUND, PM_CAPTURE_CLEARED
@@ -81,6 +90,8 @@ void pause_menu_host_bind_label(PauseMenuId id, char *out, int cap);
 void pause_menu_open(const char *title);
 int  pause_menu_is_open(void);
 void pause_menu_input(PauseMenuInput in);
+/* Local change: the mouse at x, y in the panel's pixels (640x448, as pause_menu_render draws it; -1 off the panel). */
+void pause_menu_mouse(PauseMenuMouse what, int x, int y);
 /* Non-zero once the menu has closed; reading it resets it. */
 PauseMenuResult pause_menu_take_result(void);
 /* Rebuild the item list (after the cheat file is reloaded). */

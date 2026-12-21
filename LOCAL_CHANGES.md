@@ -1586,3 +1586,22 @@ An audit of the snapshot's "Local change" notes against the current tree (see `K
 - `runner/glue.c` (`glue_check_vblank`): the nested-V-int branch also needs `!s_svc_sliced`. The latched V-int is
   taken on the handler's own fiber after it resumes, at the raster position it resumes at.
 - Checked by the user: the voice sounds like the original.
+
+## Mouse in the ESC menu (2026-12-21)
+
+Local change (marked in the source): the in-game ESC menu takes the mouse, as every sibling runner's ESC menu does (the
+CPS-1 runner's `menu_mouse` / recomp-common `Menu::Mouse`). Until now only the F7 save state browser and F8 rewind did,
+so the newest ports showed a cursor the menu ignored.
+
+- `runner/pause_menu.c`/`.h`: `pause_menu_mouse(PauseMenuMouse, x, y)`, in the panel's 640x448 pixels. Hovering a row
+  chooses it (headers can't be chosen); a left click does what Enter does there, and on a value's `<` or `>` what Left
+  or Right does; a right click is Esc; the wheel is Up/Down. A press away from the rows does nothing, and a click does
+  not scroll the list under the pointer. Ignored while a binding is being captured.
+- `runner/main.c`: `menu_panel_rect` (where the panel is drawn; the drawing and the mouse both use it) and `menu_mouse`
+  (window point to panel pixels, as `states_mouse` does), called from `pause_menu_modal` for motion, button and wheel
+  events.
+
+Checked here: `pause_menu.c` compiles without warnings (`-Wall -Wextra`), `main.c` passes a syntax check with the same
+warning count as before, and a stub-host test of hover, click, `<`/`>`, off-panel clicks and right click behaves as
+described. Not rebuilt or tried in a window: the ports need rebuilding to get it.
+

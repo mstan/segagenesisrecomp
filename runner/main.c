@@ -719,7 +719,7 @@ static int display_logical_width(void)
 /* Local change: in fullscreen, hide the mouse cursor after MOUSE HIDE seconds
  * (pause menu, Display; settings.ini [menu] mouse_hide, 1-10, default 8)
  * without mouse activity; moving the mouse, a button or the wheel shows it
- * again, as does leaving fullscreen. The runner itself uses no mouse input.
+ * again, as does leaving fullscreen. (The ESC menu and the state browser take the mouse.)
  * Call with each polled event, and once per frame with ev == NULL. */
 #define CURSOR_AUTOHIDE_MS ((Uint32)(g_app_config.mouse_hide < 1 ? 1 : g_app_config.mouse_hide) * 1000u)
 static void cursor_autohide_update(SDL_Window *window, const SDL_Event *ev)
@@ -3388,6 +3388,59 @@ void pause_menu_host_save(void)
         fprintf(stderr, "[cheats] could not write the on/off switches to %s\n", genesis_cheats_path());
 }
 
+/* Local change: where the ESC menu's panel (pw x ph) goes, in the renderer's logical units: the full height, centred.
+ * The drawing and the mouse both use it. */
+static SDL_Rect menu_panel_rect(SDL_Renderer *renderer, int pw, int ph)
+{
+    int lw = 0, lh = 0;
+    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    if (lw <= 0 || lh <= 0) { lw = s_screen_width; lh = s_screen_height; }
+    int dw = lh * pw / ph;
+    if (dw > lw) dw = lw;
+    SDL_Rect dst = {(lw - dw) / 2, 0, dw, lh};
+    return dst;
+}
+
+/* Local change: a mouse event over the ESC menu, handed to pause_menu_mouse in the panel's pixels (as states_mouse
+ * does for the state browser). A wheel turn is placed where the pointer last moved. */
+static void menu_mouse(SDL_Renderer *renderer, const SDL_Event *ev)
+{
+    static int last_x = -1, last_y = -1;
+    int x, y;
+    PauseMenuMouse what;
+    switch (ev->type) {
+    case SDL_MOUSEMOTION: x = ev->motion.x; y = ev->motion.y; what = PM_MOUSE_MOVE; break;
+    case SDL_MOUSEBUTTONDOWN:
+        x = ev->button.x; y = ev->button.y;
+        if (ev->button.button == SDL_BUTTON_LEFT) what = PM_MOUSE_CLICK;
+        else if (ev->button.button == SDL_BUTTON_RIGHT) what = PM_MOUSE_BACK;
+        else return;
+        break;
+    case SDL_MOUSEWHEEL:
+        if (ev->wheel.y == 0) return;
+        x = last_x; y = last_y;
+        what = ev->wheel.y > 0 ? PM_MOUSE_WHEEL_UP : PM_MOUSE_WHEEL_DOWN;
+        break;
+    default: return;
+    }
+    if (ev->type != SDL_MOUSEWHEEL) {
+        int logical_w = 0, logical_h = 0;
+        SDL_RenderGetLogicalSize(renderer, &logical_w, &logical_h);
+        if (logical_w <= 0 || logical_h <= 0) {   /* (window points to output pixels: high DPI) */
+            int ww = 0, wh = 0, ow = 0, oh = 0;
+            SDL_GetWindowSize(SDL_RenderGetWindow(renderer), &ww, &wh);
+            SDL_GetRendererOutputSize(renderer, &ow, &oh);
+            if (ww > 0 && wh > 0) { x = (int)((int64_t)x * ow / ww); y = (int)((int64_t)y * oh / wh); }
+        }
+        last_x = x; last_y = y;
+    }
+    const SDL_Rect dst = menu_panel_rect(renderer, 640, 448);
+    if (dst.w < 1 || dst.h < 1) return;
+    const int px = x < dst.x ? -1 : (int)((int64_t)(x - dst.x) * 640 / dst.w);
+    const int py = y < dst.y ? -1 : (int)((int64_t)(y - dst.y) * 448 / dst.h);
+    pause_menu_mouse(what, px, py);
+}
+
 /* Runs the ESC menu over the frozen game. Returns what to do next. */
 static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *game,
                                         int *running, int turbo)
@@ -3455,6 +3508,10 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                     }
                     continue;
                 }
+                if (ev.type == SDL_MOUSEMOTION || ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEWHEEL) {
+                    menu_mouse(renderer, &ev);   /* Local change: the mouse */
+                    continue;
+                }
                 if (ev.type != SDL_KEYDOWN) continue;
                 switch (ev.key.keysym.sym) {
                 case SDLK_PAGEUP:   pause_menu_input(PM_IN_PREV_SECTION); break;
@@ -3504,12 +3561,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
         const uint32_t *pixels = pause_menu_render(&pw, &ph);
         SDL_UpdateTexture(panel, NULL, pixels, pw * (int)sizeof(uint32_t));
         SDL_Rect src = {0, 0, s_screen_width, s_screen_height};
-        int lw = 0, lh = 0;
-        SDL_RenderGetLogicalSize(renderer, &lw, &lh);
-        if (lw <= 0 || lh <= 0) { lw = s_screen_width; lh = s_screen_height; }
-        int dw = lh * pw / ph;
-        if (dw > lw) dw = lw;
-        SDL_Rect dst = {(lw - dw) / 2, 0, dw, lh};
+        SDL_Rect dst = menu_panel_rect(renderer, pw, ph);   /* Local change: shared with the mouse */
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, game, &src, NULL);

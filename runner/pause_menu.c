@@ -325,6 +325,49 @@ void pause_menu_input(PauseMenuInput in)
         --s_scroll;
 }
 
+/* Local change: the mouse, as the sibling runners' menus take it. Hovering a row chooses it, a left click does what
+ * Enter does there (on a value's "<" or ">", what Left or Right does), a right click is Esc and the wheel is Up/Down.
+ * A press away from the rows does nothing. The list does not scroll under a resting pointer. */
+static int row_at(int x, int y)
+{
+    if (x < 16 || x >= PANEL_W - 16 || y < LIST_Y) return -1;
+    int i = (y - LIST_Y) / ROW_H;
+    if (i >= LIST_ROWS || y - LIST_Y - i * ROW_H >= ROW_H - 1) return -1;
+    int r = s_scroll + i;
+    return selectable(r) ? r : -1;
+}
+
+static void format_value(const MenuRow *row, char *out, size_t cap);
+
+void pause_menu_mouse(PauseMenuMouse what, int x, int y)
+{
+    if (!s_open || s_capture_id >= 0) return;
+    switch (what) {
+    case PM_MOUSE_BACK:       pause_menu_input(PM_IN_BACK); return;
+    case PM_MOUSE_WHEEL_UP:   pause_menu_input(PM_IN_UP); return;
+    case PM_MOUSE_WHEEL_DOWN: pause_menu_input(PM_IN_DOWN); return;
+    default: break;
+    }
+    int r = row_at(x, y);
+    if (r < 0) return;
+    if (r != s_selected) { s_selected = r; s_confirm_id = -1; s_status[0] = 0; }
+    if (what != PM_MOUSE_CLICK) return;
+    const MenuRow *row = &s_rows[r];
+    const int scroll = s_scroll;   /* (the click acts where it is: the list stays put) */
+    PauseMenuInput in = PM_IN_ACCEPT;
+    if (row->kind == K_CHOICE || row->kind == K_INT) {
+        /* the value is drawn right-aligned at PANEL_W - 32, 16 px a character: "< VALUE >" */
+        char value[64];
+        format_value(row, value, sizeof value);
+        int right = PANEL_W - 32, left = right - (int)strlen(value) * 16;
+        const char *gt = strchr(value, '>');
+        if (value[0] == '<' && x >= left && x < left + 16) in = PM_IN_LEFT;
+        else if (gt && x >= left + (int)(gt - value) * 16 && x < left + (int)(gt - value) * 16 + 16) in = PM_IN_RIGHT;
+    }
+    pause_menu_input(in);
+    if (s_open) s_scroll = scroll;
+}
+
 /* ---- drawing ------------------------------------------------------------- */
 
 static void text(int x, int y, const char *s, uint32_t c, int scale)
