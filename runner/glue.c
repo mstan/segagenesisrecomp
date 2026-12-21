@@ -420,6 +420,14 @@ uint32_t recomp_resolve_ram_trampoline(uint32_t addr)
         uint16_t opcode = recomp_ram_read16_direct(resolved);
         uint32_t next;
 
+        /* Local change: a JSR is a trampoline only when RTS follows it.
+         * Alien Storm's V-int calls a RAM routine at $FFC900 that starts
+         * JSR $1F0E (stop the Z80), then writes the DMA registers and ends
+         * JMP $1F04: resolving it to $1F0E skipped every DMA (palette,
+         * sprites, scroll) and the screen stayed black. */
+        if ((opcode == 0x4EB9u && recomp_ram_read16_direct(resolved + 6u) != 0x4E75u) ||
+            (opcode == 0x4EB8u && recomp_ram_read16_direct(resolved + 4u) != 0x4E75u))
+            break;
         if (opcode == 0x4EF9u || opcode == 0x4EB9u) {
             next = recomp_ram_read32_direct(resolved + 2u) & 0xFFFFFFu;
         } else if (opcode == 0x4EF8u || opcode == 0x4EB8u) {
@@ -612,10 +620,54 @@ static uint32_t interp_waitvbl_pc(void) {
  * V-int/H-int handlers are delivered by glue_own_interrupt exactly as for the
  * recomp (only the handler BODY differs). Halts LOUDLY on an unimplemented
  * instruction (never silently mis-executes) and parks. */
+/* Local change: interrupts in the interpreter-only (LLE) build are taken by the
+ * interpreter itself, at an instruction boundary, as on a 68000. The scheduler
+ * only marks them pending (glue_own_interrupt); interp_drive_mainloop pushes
+ * PC and SR on the supervisor stack and continues at the autovector, so the
+ * handler is ordinary interpreted code. Darius II and DJ Boy run the whole
+ * game in their interrupt handlers: Darius II's V-int is a task scheduler
+ * that RTSes into a task on the task's own stack, and DJ Boy resumes tasks by
+ * rewriting its exception frame. Run atomically to an RTE at the entry frame
+ * (the HLE delivery), neither handler ever finished and the instruction
+ * watchdog stopped the game. The snapshot engine's GameSpec.force_interp did
+ * this by running handlers on the game fiber. */
+static unsigned s_lle_irq_pending = 0;   /* bit 6: V-int, bit 4: H-int */
+static uint64_t s_irq_deliveries;        /* fwd: defined below */
+static void irq_enter_supervisor(void);  /* fwd: defined below */
+
+static int lle_irq_takeable(void)
+{
+    const unsigned imask = (g_cpu.SR >> 8) & 7u;
+    if ((s_lle_irq_pending & 0x40u) && imask < 6u) return 6;
+    if ((s_lle_irq_pending & 0x10u) && imask < 4u && (g_machine.vdp.reg[0] & 16u)) return 4;
+    return 0;
+}
+
+static void lle_irq_take(void)
+{
+    const int level = lle_irq_takeable();
+    if (!level) return;
+    s_lle_irq_pending &= ~(1u << level);
+    const uint16_t sr = g_cpu.SR;
+    irq_enter_supervisor();
+    g_cpu.A[7] -= 4u; m68k_write32(g_cpu.A[7], g_cpu.PC & 0xFFFFFFu);
+    g_cpu.A[7] -= 2u; m68k_write16(g_cpu.A[7], sr);
+    g_cpu.SR = (uint16_t)(((sr | 0x2000u) & 0x78FFu) | ((unsigned)level << 8));
+    g_cpu.PC = m68k_read32(0x60u + (uint32_t)level * 4u) & 0xFFFFFFu;
+    g_audio_cycle_counter += 44u;          /* interrupt acknowledge + vector fetch */
+    g_cycle_accumulator   += 44u;
+    s_irq_deliveries++;
+}
+
 static void interp_drive_mainloop(uint32_t entry_pc) {
     g_cpu.PC = entry_pc & 0xFFFFFFu;
     uint32_t wpc = interp_waitvbl_pc();
     for (;;) {
+        /* Local change: see s_lle_irq_pending. The budget check lets the
+         * raster run (and raise the next interrupt) between instructions
+         * that touch no bus, such as an idle BRA *. */
+        check_cycle_budget();
+        if (s_lle_irq_pending) lle_irq_take();
         /* Converge with the recompiled WaitForVBla stub: set SR + yield the frame
          * + RTS, exactly as func_XXXX() does, instead of interpreting the spin. */
         if (wpc && (g_cpu.PC & 0xFFFFFFu) == wpc) {
@@ -1519,6 +1571,11 @@ static void own_run_handler_interleaved(int level, GVDP *vdp)
 void glue_own_interrupt(int level, GVDP *vdp)
 {
     if (!s_game_running) return;
+    if (genesis_force_interp()) {   /* Local change: see s_lle_irq_pending */
+        (void)vdp;
+        s_lle_irq_pending |= 1u << (level & 7);
+        return;
+    }
     if (s_svc_sliced) {   /* Local change: see svc_slice_check */
         if (level == 4) s_own_hint_latched = 1;
         return;
@@ -1871,6 +1928,13 @@ void glue_yield_for_interrupt_poll(void)
 void genesis_stop_until_interrupt(uint16_t sr_imm)
 {
     g_cpu.SR = sr_imm;
+    if (genesis_force_interp()) {   /* Local change: see s_lle_irq_pending */
+        while (!lle_irq_takeable() && s_main_fiber) {
+            s_watchdog_counter = 0;
+            yield_to_main(GLUE_YIELD_IRQPOLL);
+        }
+        return;
+    }
     if (s_in_vblank_service || s_irq_in_progress || !s_main_fiber)
         return;
     const uint64_t start = s_irq_deliveries;

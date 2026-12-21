@@ -9,7 +9,61 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
 
 ## Open
 
-_None recorded._
+### Alien Storm (World): black screen at startup — fix applied, awaiting user confirmation
+
+- **Symptom:** the port in `.local/ports/Alien-Storm-World` ran (PC moving, sound driver running) but never drew
+  anything; VRAM stayed nearly empty and the exit summary showed `ram_calls=0`.
+- **Cause:** the V-int calls a DMA routine copied to work RAM (`JSR $C900.W` → `$FFC900`). That routine starts
+  `JSR $1F0E`, then writes the DMA registers and ends `JMP $1F04`. `recomp_resolve_ram_trampoline`
+  (`runner/glue.c`) treated any leading JSR as a trampoline and ran `$1F0E` instead, so no DMA happened.
+- **History:** this was fixed before (see the Alien Storm entry in `LOCAL_CHANGES.md`, commit 4d6505c on
+  `snapshot-local`), but the fix was lost when local work was carried onto the new upstream (2157bc4).
+- **State (2026-12-20):** the guard (a JSR counts as a trampoline only when an RTS follows it) is back in
+  `runner/glue.c`. The port is rebuilt; the old exe is kept as `b/Release/GenesisPort.before-fix.exe`. A
+  scripted run shows the SEGA logo at frame 300 and the title menu by frame 900, with `ram_calls=1304`,
+  `ram_failures=0` and an empty `dispatch_misses.toml`. Not yet committed.
+- **Next:** user confirms in the running game. Other ports built since 2157bc4 that call RAM routines starting
+  with a JSR need a rebuild to pick this up.
+
+### Snapshot fixes lost in the carry-over to upstream (audit, 2026-12-20)
+
+Commit 2157bc4 moved the snapshot's local work (`snapshot-local`, 4d6505c on base 031e5b1) onto upstream and
+kept upstream's code where both had changed `glue.c` / `m68k_interp.c`. Every snapshot "Local change" note in
+`runner/glue.c`, `runner/m68k_interp.c`, `runner/m68k_interp.h`, `runner/include/genesis_runtime.h` and
+`runner/game_spec.h` was checked against the current tree by symbol. The affected ports were rebuilt on the
+current engine (old exes kept as `b/Release/GenesisPort.before-audit.exe`) and boot-tested with the same
+script: START at frames 400, 800 and 1100, then C and RIGHT, with screenshots to frame 2060.
+
+**Dropped and still broken:**
+
+- **`GameSpec.force_interp`** (fix applied 2026-12-20, awaiting user confirmation): Darius II (Japan) and DJ Boy
+  (Japan) run their whole game in interrupt handlers and only work fully interpreted. The field is gone;
+  upstream's LLE build replaces it, but that build ran handlers atomically and never yielded on `BRA *`.
+  Was: Darius II black screen then a watchdog crash at frame 1600; DJ Boy (Japan) crashed at frame 1155 after
+  START. Now the LLE build takes interrupts inside the interpreter (see `LOCAL_CHANGES.md`, "Restored: two
+  snapshot fixes"), both ports are LLE builds, and the drag-and-drop tool builds them that way. Darius II reaches
+  zone A gameplay, DJ Boy round 1. Old exes: `b/Release/GenesisPort.before-audit.exe` (DJ Boy only; the Darius II
+  folder was regenerated). Next: the user plays both.
+- **RAM JSR trampoline guard**: Alien Storm; restored, see the entry above.
+
+**Missing by name but covered or not reproducing:**
+
+- `genesis_sr_changed` (take a latched V-int when the mask drops; Golden Axe): upstream's `glue_sr_written`
+  ends the chunk at the mask-lowering instruction. Golden Axe reaches gameplay.
+- `g_m68ki_rte_any_level` (Thunder Force III START): replaced by the real exception frame (3aa29a7). Thunder
+  Force III reaches stage select and gameplay.
+- `s_native_slot` (Musha Aleste (Japan) decompressor MOVEM frame): not present, but the game reaches
+  gameplay in this script. Watch for it if that port misbehaves later.
+- Nested interrupts on the game fiber: replaced by b81675e (nest V-ints inside long V-int handlers).
+- Preempted-job resume (frame sentinel `$FFFFFF`, Ristar): no longer needed. Interrupt frames now hold the real
+  interrupted PC: after START, `$FFE6CE` held `$004C44`, inside the decompression job. The audit's "START does
+  nothing" was the test script: its first START lands in the intro and skips it, so the third press only opens the
+  menu. With START at frames 1200, 1500 and 1800, Ristar reaches Round 1 Planet Flora and is playable (checked
+  2026-12-20). The `[IRQ] handler returned to $006C74` lines are the game pausing its decompression job each
+  V-int, which is normal.
+
+Not audited: the snapshot's `external/m68k-recomp-core` changes beyond the symbols above, and ports other than
+those named here.
 
 ## Resolved
 

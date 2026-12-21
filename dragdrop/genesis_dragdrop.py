@@ -42,6 +42,14 @@ PLAY_BAT = ("@echo off\r\n"
 PREFIX = "game"                       # C identifier used for generated files
 BUILD_JOBS = max(2, min(os.cpu_count() or 2, 16))
 GENERATOR = "Ninja"   # the framework builds Windows ports with MinGW GCC/G++ and Ninja
+# Cartridges (by CRC32) built as the engine's interpreter-only LLE program
+# (GENESIS_EXECUTION_PROFILE=lle). Their whole game runs in interrupt handlers
+# that switch tasks, which recompiled code's native call stack cannot follow;
+# see the "interrupts in the interpreter-only build" entry in LOCAL_CHANGES.md.
+INTERPRETED_GAMES = {
+    0x25DFE62A: "Darius II (Japan): V-int task scheduler",
+    0x202ABAA8: "DJ Boy (Japan): handlers resume tasks by rewriting the exception frame",
+}
 
 
 def mingw_root():
@@ -364,7 +372,10 @@ def recompile(rom, refine_pass=True):
     build = port / "b"
     log = port / "build.log"
     log.write_text("", encoding="utf-8")
-    cmake_build(port, build, log, configure=True)
+    lle = INTERPRETED_GAMES.get(h["crc32"])
+    if lle:
+        say(f"  interpreter-only build: {lle}")
+    cmake_build(port, build, log, configure=True, lle=bool(lle))
     exe = build / "Release" / "GenesisPort.exe"
     if not exe.exists():
         raise SystemExit(f"Build finished but {exe} is missing; see {log}")
@@ -404,12 +415,13 @@ def recompile(rom, refine_pass=True):
     say(f"  Executable  : {exe}")
 
 
-def cmake_build(port, build, log, configure):
+def cmake_build(port, build, log, configure, lle=False):
     cmds = [["cmake", "--build", build, "--config", "Release", "--parallel", BUILD_JOBS]]
     if configure:
         cfg = ["cmake", "-S", port, "-B", build, "-G", GENERATOR,
                "-DCMAKE_C_COMPILER=gcc", "-DCMAKE_CXX_COMPILER=g++",
-               "-DCMAKE_BUILD_TYPE=Release"]
+               "-DCMAKE_BUILD_TYPE=Release",
+               "-DGENESIS_EXECUTION_PROFILE=" + ("lle" if lle else "hle")]
         root = mingw_root()
         if root:
             cfg.append("-DGENESIS_MINGW_ROOT=" + root.as_posix())

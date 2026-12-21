@@ -1487,3 +1487,28 @@ Compiled (`local_states.c`, `main.c`, no new warnings); not tried in a window, a
 (`runner/local_states.c`): navy panel, an orange strip along the top, gold title, section names and chosen row, white
 text, the chosen row filled 0x3E5A88 with a gold outline, rules 0x556481. Same look as every sibling runner's ESC menu.
 Compiled and checked as an offline render of `pause_menu_render`; no title builds against this checkout here.
+
+## Restored: two snapshot fixes lost when local work moved to upstream (2026-12-20)
+
+An audit of the snapshot's "Local change" notes against the current tree (see `KNOWN_ISSUES.md`) found fixes that
+2157bc4 dropped:
+
+- **Alien Storm (World): black screen again.** The JSR guard in `recomp_resolve_ram_trampoline` (`runner/glue.c`)
+  is back: a leading JSR in a RAM routine counts as a trampoline only when an RTS follows it. Its V-int calls a DMA
+  routine at `$FFC900` that starts `JSR $1F0E`; following that JSR skipped every DMA. See the snapshot's entry above.
+- **Interrupts in the interpreter-only build.** Darius II (Japan) and DJ Boy (Japan) run their whole game in
+  interrupt handlers that switch tasks, so they need the whole program interpreted. The snapshot's
+  `GameSpec.force_interp` is gone; upstream's equivalent is the LLE build (`GENESIS_EXECUTION_PROFILE=lle`). That
+  build ran each handler atomically to an RTE at its entry frame, which these handlers never reach, and its driver
+  loop never yielded on an idle `BRA *`: the watchdog stopped Darius II at frame 15. In the LLE build
+  (`runner/glue.c`, `s_lle_irq_pending`) the scheduler now only marks V-int/H-int pending
+  (`glue_own_interrupt`); `interp_drive_mainloop` takes a pending interrupt at the next instruction boundary when
+  the mask allows (push PC and SR on the supervisor stack, mask to the level, jump to the autovector, 44 cycles),
+  and checks the cycle budget every instruction so the raster runs. H-int also needs IE1 at that moment. `STOP`
+  waits for a takeable interrupt. HLE builds do not reach any of this (`genesis_force_interp()` is 0 there).
+  `dragdrop/genesis_dragdrop.py` builds the cartridges in its `INTERPRETED_GAMES` table (by CRC32: these two) with
+  `-DGENESIS_EXECUTION_PROFILE=lle` and says so.
+- Checked with a scripted boot (START at frames 400, 800 and 1100, then C and RIGHT, screenshots to frame 2060):
+  Alien Storm reaches its title menu; Darius II reaches zone A gameplay (also after regenerating the port with the
+  drag-and-drop tool); DJ Boy reaches round 1. Darius II in real time: 0.4 ms of 68000 time per frame. Not yet
+  confirmed by the user in play.
