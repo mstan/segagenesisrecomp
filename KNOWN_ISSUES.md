@@ -108,4 +108,13 @@ those named here.
 
 ## Resolved
 
-_None recorded._
+### Earth Defense (USA, Asia) (Unl): title froze on the ship picture, START did nothing
+
+- Fixed by seeding the work RAM its Realtec boot block leaves behind; confirmed by the user in the running game
+  (2026-12-20). See the `LOCAL_CHANGES.md` entry "Fixed: Earth Defense (Unl) froze on its intro".
+
+### Double Dragon II - The Revenge (Japan) (En): did not boot, then black screen after START
+
+- Fixed with a timed status H-blank flag; confirmed by the user in the running game (2026-12-20). See the
+  `LOCAL_CHANGES.md` entry "Fixed: Double Dragon II (Japan) did not boot, then went black after START". The other
+  ports have not been re-checked against this change (Sonic 1's SEGA chant polls H-blank).

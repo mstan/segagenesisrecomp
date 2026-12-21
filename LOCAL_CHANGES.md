@@ -1543,3 +1543,32 @@ An audit of the snapshot's "Local change" notes against the current tree (see `K
 - Checked: Double Dragon V shows its title logo and plays through the menus into Quest Mode. Eighteen other ports
   (including Darius II in its LLE build) give screenshots identical to their previous builds at frames 400, 800, 1400
   and 2060 of the same input script.
+
+## Fixed: Double Dragon II (Japan) did not boot, then went black after START; timed status H-blank (2026-12-20)
+
+- The VDP status register's H-blank bit was a phantom flag that flipped on every read (`gvdp_read_control`). Double
+  Dragon II's V-int (`$416`) reads the status twice and returns if either read shows H-blank, so the two reads always
+  disagreed, the handler never cleared `$FFF810`, and the main loop's wait at `$F86` never ended.
+- The 68K's status read (`vdp_status_read`, `runner/video/genesis_bus.c`) now takes H-blank from the 68K's position in
+  the line: set for the first 84 of 488 cycles (588 master cycles, as in Genesis Plus GX), on the
+  `g_audio_cycle_counter` axis. `machine_run_frame_ex` marks each line start and the V-int point
+  (`gbus_hblank_mark_line`); `own_deliver_vint_sliced` (`runner/glue.c`) marks the V-int point for every delivery,
+  latched ones included. A read with no 68K time since the previous read in that line falls back to the old toggle.
+  New `gvdp_read_control_hblank` (`runner/video/genesis_vdp.c`/`.h`).
+- The second mark fixes the black screen after START: the state-`$0C` loop masks IRQs during its pad read (`$100C`),
+  its V-int was delivered when the mask dropped at a point that repeated every frame, and timed from there one of
+  the handler's reads always showed H-blank, so the fade-in at `$FF4886` never stepped.
+- Checked by the user: the port boots, START leads into the game. The other ports have not been re-checked against
+  this change.
+
+## Fixed: Earth Defense (Unl) froze on its intro; boot-ROM RAM for drag-and-drop ports (2026-12-20)
+
+- Earth Defense is a Realtec cartridge: the console starts in the boot block at ROM `$7E000`, which writes
+  `$0031`/`$0025`/`$008C` at `$E09000` (the `$FF9000` mirror) and `$FFF800-$FFF807`, sets the mapper to the whole
+  512 KB linear and jumps to the game at `$300`. The port starts at `$300` and never ran the block. The game clears
+  only `$FF0000-$FF6BFF`, and its intro turns on the V-int's START check only when `$FF9000`/`$FF9002` hold
+  `$0031`/`$0025` (`$D4A0`, `$D88E`), so it waited forever on the ship picture.
+- `dragdrop/genesis_dragdrop.py`: a `BOOT_RAM` table (by CRC32, like `INTERPRETED_GAMES`) of work RAM a cartridge's
+  own boot ROM leaves behind; the generated GameSpec writes it as its entry point runs (`game_boot_ram`).
+  `GameSpec.on_post_reset` is declared but this engine never calls it. Earth Defense is the one entry.
+- Checked by the user: START reaches the game.

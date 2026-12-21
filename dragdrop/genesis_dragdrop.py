@@ -51,6 +51,23 @@ INTERPRETED_GAMES = {
     0x25DFE62A: "Darius II (Japan): V-int task scheduler",
     0x202ABAA8: "DJ Boy (Japan): handlers resume tasks by rewriting the exception frame",
 }
+# Cartridges (by CRC32) whose own boot ROM runs before the game and leaves work
+# RAM the game reads without setting. The port starts at the game's reset
+# vector, so the generated GameSpec writes these bytes as its entry point runs
+# (where the boot ROM would have run; GameSpec.on_post_reset is never called by
+# this engine); each list holds only what survives the game's own RAM clear.
+# Earth Defense is a Realtec cart: the console starts in the boot block at ROM
+# $7E000 (its own vectors), which writes $0031/$0025/$008C at $E09000 (the
+# $FF9000 mirror) and $FFF800-$FFF807, then programs the mapper ($402000 = 4,
+# $404000 = 0, $400000 = 1: the whole 512 KB linear) and jumps to the game at
+# $300. The game clears only $FF0000-$FF6BFF ($AC28), and its intro ($D4A0,
+# $D88E) runs the START check only when $FF9000/$FF9002 hold $0031/$0025;
+# without them the title froze on the ship picture and ignored START.
+BOOT_RAM = {
+    0x3519C422: ("Earth Defense (Realtec boot block at ROM $7E000)",
+                 [(0xFF9000, bytes.fromhex("00310025008C")),
+                  (0xFFF800, bytes.fromhex("0098040080010098"))]),
+}
 
 
 def mingw_root():
@@ -247,6 +264,15 @@ extra = [{", ".join(f"0x{s:06X}" for s in seeds)}]
     if h.get("console"):
         region_line = (f"\n    /* From the ROM file's region tag; header region \"{h['region']}\". */"
                        f"\n    .console_region        = '{h['console']}',")
+    boot_ram = BOOT_RAM.get(h["crc32"])
+    boot_fn = boot_call = ""
+    if boot_ram:
+        writes = "".join(f"\n    g_ram[0x{(a + i) & 0xFFFF:04X}] = 0x{b:02X};"
+                         for a, data in boot_ram[1] for i, b in enumerate(data))
+        boot_fn = (f"/* Work RAM left by the cartridge's own boot ROM, which the port does not run:"
+                   f"\n * {boot_ram[0]}. See BOOT_RAM in genesis_dragdrop.py. */"
+                   f"\nstatic void game_boot_ram(void)\n{{{writes}\n}}\n\n")
+        boot_call = "game_boot_ram(); "
     (game / f"{PREFIX}_spec.c").write_text(f"""/*
  * Generic GameSpec written by genesis_dragdrop.py for {h['title']}.
  * Minimal bring-up spec (entry + interrupt dispatchers + ROM identity), the
@@ -258,7 +284,7 @@ extra = [{", ".join(f"0x{s:06X}" for s in seeds)}]
 #include <stddef.h>
 #include <stdint.h>
 
-static void game_call_entry_point(void) {{ recomp_call_addr(0x{h['entry'] & 0xFFFFFF:06X}u); }}
+{boot_fn}static void game_call_entry_point(void) {{ {boot_call}recomp_call_addr(0x{h['entry'] & 0xFFFFFF:06X}u); }}
 static void game_call_vblank(void)      {{ recomp_call_addr(0x{h['vblank'] & 0xFFFFFF:06X}u); }}
 static void game_call_hblank(void)      {{ recomp_call_addr(0x{h['hblank'] & 0xFFFFFF:06X}u); }}
 
