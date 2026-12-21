@@ -21,7 +21,8 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
 - **State (2026-12-20):** the guard (a JSR counts as a trampoline only when an RTS follows it) is back in
   `runner/glue.c`. The port is rebuilt; the old exe is kept as `b/Release/GenesisPort.before-fix.exe`. A
   scripted run shows the SEGA logo at frame 300 and the title menu by frame 900, with `ram_calls=1304`,
-  `ram_failures=0` and an empty `dispatch_misses.toml`. Not yet committed.
+  `ram_failures=0` and an empty `dispatch_misses.toml`. Committed in 23b7559 ("Restore two fixes lost in the
+  carry-over to upstream") on `local-changes`, pushed to `origin` 2026-12-20.
 - **Next:** user confirms in the running game. Other ports built since 2157bc4 that call RAM routines starting
   with a JSR need a rebuild to pick this up.
 
@@ -41,7 +42,8 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
   `b/Release/GenesisPort.before-fix.exe`. Regression check: 18 ports (Thunder Force III and IV, Landstalker, Gunstar
   Heroes, Golden Axe, Alien Storm, Earthworm Jim, Sol-Deace, Devil Crash, Darius II (LLE), Sonic 1, 2 and 3&K, Streets
   of Rage 2, Castlevania Bloodlines, Contra Hard Corps, Battletoads & Double Dragon, Phantasy Star IV) give screenshots
-  identical to their previous exes (`GenesisPort.before-vint.exe`) at frames 400, 800, 1400 and 2060. Not committed.
+  identical to their previous exes (`GenesisPort.before-vint.exe`) at frames 400, 800, 1400 and 2060. Committed in
+  4be38f7 on `local-changes`, pushed to `origin` 2026-12-20.
 - **Next:** user plays it. Other ports pick this up when rebuilt.
 
 ### Devil Crash MD (Japan): black screen after the SEGA logo — fix applied, awaiting user confirmation
@@ -62,9 +64,22 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
   SELECT, NEW GAME and the pinball table (flippers respond). Real time: 0.17 ms of 68000 time per frame. Old exe:
   `b/Release/GenesisPort.before-fix.exe`. Regression check: Thunder Force III and IV, Landstalker, Gunstar Heroes,
   Golden Axe, Alien Storm, Earthworm Jim and Sol-Deace regenerated; screenshots at frames 400, 800, 1400 and 2060
-  are pixel-identical to their previous exes (kept as `GenesisPort.before-devil.exe`). Not committed (engine and
-  the `external/m68k-recomp-core` submodule).
+  are pixel-identical to their previous exes (kept as `GenesisPort.before-devil.exe`). Committed in 8c5e9af on
+  `local-changes`, pushed to `origin` 2026-12-20; check that the `external/m68k-recomp-core` submodule commit it
+  points to was pushed to that submodule's own remote.
 - **Next:** user plays it. Other ports pick this up only when regenerated (`cmake --build` in the port's `b`).
+
+### Timed H-blank flag: other ports not re-checked (2026-12-20)
+
+- **What changed:** commit 60f108c (Double Dragon II) replaced the status register's phantom H-blank toggle with a
+  flag timed from the 68K's position in the line, and every V-int now starts that timing 112 cycles into the line
+  (`gbus_hblank_mark_line`, `runner/video/genesis_bus.c`; `own_deliver_vint_sliced`, `runner/glue.c`).
+- **Risk:** games that poll the H-blank bit. Sonic 1's SEGA chant feeds its DAC by polling bit 2 between samples; the
+  old toggle was added for it. A read with no 68K time since the previous read in the same line still falls back to
+  the toggle.
+- **Next:** rebuild the 18 ports of the Double Dragon V regression set and compare screenshots at frames 400, 800,
+  1400 and 2060 with their current exes. Ports pick up the change only when rebuilt. Sonic 1 (USA, Europe) has
+  been rebuilt with it and its SEGA chant checked by the user (2026-12-20).
 
 ### Snapshot fixes lost in the carry-over to upstream (audit, 2026-12-20)
 
@@ -84,7 +99,7 @@ script: START at frames 400, 800 and 1100, then C and RIGHT, with screenshots to
   START. Now the LLE build takes interrupts inside the interpreter (see `LOCAL_CHANGES.md`, "Restored: two
   snapshot fixes"), both ports are LLE builds, and the drag-and-drop tool builds them that way. Darius II reaches
   zone A gameplay, DJ Boy round 1. Old exes: `b/Release/GenesisPort.before-audit.exe` (DJ Boy only; the Darius II
-  folder was regenerated). Next: the user plays both.
+  folder was regenerated). Committed in 23b7559, pushed. Next: the user plays both.
 - **RAM JSR trampoline guard**: Alien Storm; restored, see the entry above.
 
 **Missing by name but covered or not reproducing:**
@@ -108,13 +123,21 @@ those named here.
 
 ## Resolved
 
+### Sonic The Hedgehog (USA, Europe): SEGA voice sounded static
+
+- Fixed: the end-of-frame forced V-int no longer runs a nested V-int while the long SEGA V-int handler is parked;
+  confirmed by the user in the running game (2026-12-20). See the `LOCAL_CHANGES.md` entry "Fixed: Sonic 1's
+  SEGA voice sounded static".
+
 ### Earth Defense (USA, Asia) (Unl): title froze on the ship picture, START did nothing
 
 - Fixed by seeding the work RAM its Realtec boot block leaves behind; confirmed by the user in the running game
-  (2026-12-20). See the `LOCAL_CHANGES.md` entry "Fixed: Earth Defense (Unl) froze on its intro".
+  (2026-12-20). See the `LOCAL_CHANGES.md` entry "Fixed: Earth Defense (Unl) froze on its intro". Commit 08f876a,
+  pushed.
 
 ### Double Dragon II - The Revenge (Japan) (En): did not boot, then black screen after START
 
 - Fixed with a timed status H-blank flag; confirmed by the user in the running game (2026-12-20). See the
   `LOCAL_CHANGES.md` entry "Fixed: Double Dragon II (Japan) did not boot, then went black after START". The other
-  ports have not been re-checked against this change (Sonic 1's SEGA chant polls H-blank).
+  ports have not been re-checked against this change; see "Timed H-blank flag" under Open. Commit 60f108c,
+  pushed.

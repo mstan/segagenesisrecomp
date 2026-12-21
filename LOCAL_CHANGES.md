@@ -1572,3 +1572,17 @@ An audit of the snapshot's "Local change" notes against the current tree (see `K
   own boot ROM leaves behind; the generated GameSpec writes it as its entry point runs (`game_boot_ram`).
   `GameSpec.on_post_reset` is declared but this engine never calls it. Earth Defense is the one entry.
 - Checked by the user: START reaches the game.
+
+## Fixed: Sonic 1's SEGA voice sounded static; no nested V-int from the end-of-frame force-fire (2026-12-20)
+
+- Sonic 1 plays the SEGA voice from its V-int: the 68K driver (`$71FAC`) starts the Z80's PCM loop and busy-waits
+  about 2 s inside the handler. The handler is given to the raster a frame at a time (`svc_slice_check`), and while
+  it was parked `glue_end_of_wall_frame`'s force-fire called `glue_check_vblank` on the main fiber, which took the
+  latched V-int there (`own_deliver_nested_vint`; the non-precise delivery leaves the interrupted mask, 3). The
+  nested handler's sound driver (`$71B4C`) touched `$A11100` with the parked handler's stale stamp base, so
+  `machine_z80_sync_to` ran the Z80 from line 261 to its IRQ cap, about 225 lines ahead. The mixer deferred those
+  DAC writes a frame, so every frame about 2.4 ms of the voice played one frame late, out of order (the
+  WAV showed the next frame's audio, correlation 0.99; all 27,000 samples were right and in order in the dump).
+- `runner/glue.c` (`glue_check_vblank`): the nested-V-int branch also needs `!s_svc_sliced`. The latched V-int is
+  taken on the handler's own fiber after it resumes, at the raster position it resumes at.
+- Checked by the user: the voice sounds like the original.

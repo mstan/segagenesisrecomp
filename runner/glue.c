@@ -2138,8 +2138,17 @@ void glue_check_vblank(void)
      * glue_end_of_wall_frame) and never reach this. */
     /* Local change: a V-int due inside a V-int handler that lowered the mask
      * (see s_nested_vint_credit). Not from an interpreter run: a nested floor
-     * run would be declined. */
-    if (s_svc_vint && s_in_vblank_service && !s_nested_vint_depth && !s_in_floor &&
+     * run would be declined. Local change: not while the handler is parked
+     * at a frame (s_svc_sliced): then the caller is the main fiber's
+     * end-of-wall-frame force-fire, and the nested handler ran at the frame
+     * boundary with the parked handler's stale audio stamp base. Sonic 1's
+     * SEGA PCM handler: the nested V-int's sound driver touched $A11100,
+     * machine_z80_sync_to ran the Z80 225 lines ahead from line 261, the
+     * mixer deferred those DAC writes a frame, and every frame ~2.4 ms of
+     * the voice played out of order (static). The latched V-int is taken
+     * on the handler's own fiber once it resumes. */
+    if (s_svc_vint && s_in_vblank_service && !s_svc_sliced &&
+        !s_nested_vint_depth && !s_in_floor &&
         !genesis_force_interp() && ((g_cpu.SR >> 8) & 7) < 6) {
         /* Local change: give the frame to the raster first when the handler
          * can wait for it (svc_slice_check); its V-int is then pending. */
