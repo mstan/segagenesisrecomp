@@ -549,6 +549,11 @@ use `intr_stack` only when the interrupted code's A7 is outside work RAM.
   images are not supported.
 - **Vectors:** the entry point must be in ROM. V-int and H-int may point into
   ROM or work RAM; a jump the game writes into RAM is dispatched at run time.
+  A vector pointing into the header/vector-table region below `$200` (Desert
+  Strike's H-int points at an `RTE` stub at `$80`) is called too — the
+  interpreter floor runs whatever the cartridge's vectors point at, as the
+  console does. A vector outside both the ROM and work RAM leaves that hook
+  NULL, so the runner skips the interrupt instead of the build failing.
 - **Save states belong to one build:** a save state holds the recompiled
   code's position as memory addresses. On Windows these are fixed, so a
   state loads in any later run of the same executable. Rebuilding the port

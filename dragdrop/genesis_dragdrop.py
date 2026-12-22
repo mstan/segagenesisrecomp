@@ -233,13 +233,29 @@ def write_project(port, rom_name, h):
     if (h["entry"] & 0xFFFFFF) not in seeds:
         raise SystemExit(f"The entry-point vector ${h['entry']:08X} does not point into the ROM; "
                          "this image cannot be handled generically.")
+    # Interrupt hooks. A vector into the seeded ROM region or into work RAM is
+    # called directly (a work-RAM jump the game writes at boot is dispatched at
+    # run time). A vector anywhere else in the ROM - the header/vector-table
+    # region below $200; Desert Strike's H-int points at an RTE stub at $80 -
+    # is still called: the Tier-3 interpreter floor executes whatever the
+    # cartridge's own vectors point at, as the console does. A vector outside
+    # both the ROM and work RAM has no faithful target: the hook stays NULL
+    # (game_spec.h NULL-checks every hook) and the runner skips that interrupt.
+    hooks = {}
     for name, addr in (("V-int (IRQ6)", h["vblank"]), ("H-int (IRQ4)", h["hblank"])):
         a = addr & 0xFFFFFF
-        # Many games point an interrupt vector at a JMP the game writes into
-        # work RAM at boot; that target is dispatched at run time, not seeded.
         if a not in seeds and not 0xFF0000 <= a <= 0xFFFFFE:
-            raise SystemExit(f"The {name} vector ${addr:08X} points neither into the ROM nor into "
-                             "work RAM; this image cannot be handled generically.")
+            if not a & 1 and a < h["size"]:
+                say(f"  NOTE: the {name} vector ${addr:08X} points into the header/vector-table "
+                    "region; the interpreter floor runs what is there, as the cartridge's own "
+                    "vectors do.")
+                hooks[name] = a
+            else:
+                say(f"  NOTE: the {name} vector ${addr:08X} points neither into the ROM nor into "
+                    "work RAM; the port gets no hook for it and the runner skips that interrupt.")
+                hooks[name] = None
+        else:
+            hooks[name] = a
     ssp = h["ssp"] & 0xFFFFFF
     if ssp == 0:
         # SSP $00000000 is legal: the first push wraps to $FFFFFC, so the stack
@@ -297,10 +313,22 @@ extra = [{", ".join(f"0x{s:06X}" for s in seeds)}]
                    f"\n * {boot_ram[0]}. See BOOT_RAM in genesis_dragdrop.py. */"
                    f"\nstatic void game_boot_ram(void)\n{{{writes}\n}}\n\n")
         boot_call = "game_boot_ram(); "
+    vint_fn = vint_field = ""
+    if hooks["V-int (IRQ6)"] is not None:
+        vint_fn = f"static void game_call_vblank(void) {{ recomp_call_addr(0x{hooks['V-int (IRQ6)']:06X}u); }}\n"
+        vint_field = "\n    .call_vblank           = game_call_vblank,"
+    hint_fn = hint_field = ""
+    if hooks["H-int (IRQ4)"] is not None:
+        hint_fn = f"static void game_call_hblank(void) {{ recomp_call_addr(0x{hooks['H-int (IRQ4)']:06X}u); }}\n"
+        hint_field = "\n    .call_hblank           = game_call_hblank,"
     (game / f"{PREFIX}_spec.c").write_text(f"""/*
  * Generic GameSpec written by genesis_dragdrop.py for {h['title']}.
  * Minimal bring-up spec (entry + interrupt dispatchers + ROM identity), the
  * framework's documented posture for a game without a curated disassembly.
+ *
+ * An omitted interrupt hook stays NULL: the cartridge's vector for that
+ * interrupt points outside the ROM and work RAM, so the port has no faithful
+ * target for it; the runner NULL-checks every hook and skips that interrupt.
  */
 #include "game_spec.h"
 #include "genesis_runtime.h"
@@ -309,17 +337,13 @@ extra = [{", ".join(f"0x{s:06X}" for s in seeds)}]
 #include <stdint.h>
 
 {boot_fn}static void game_call_entry_point(void) {{ {boot_call}recomp_call_addr(0x{h['entry'] & 0xFFFFFF:06X}u); }}
-static void game_call_vblank(void)      {{ recomp_call_addr(0x{h['vblank'] & 0xFFFFFF:06X}u); }}
-static void game_call_hblank(void)      {{ recomp_call_addr(0x{h['hblank'] & 0xFFFFFF:06X}u); }}
-
+{vint_fn}{hint_fn}
 const GameSpec g_game_spec = {{
     .display_name          = {c_string(h['title'])},
     .short_name            = "GENERIC",
     .expected_rom_crc32    = 0x{h['crc32']:08X}u,
     .expected_rom_size     = 0x{h['size']:X}u,
-    .call_entry_point      = game_call_entry_point,
-    .call_vblank           = game_call_vblank,
-    .call_hblank           = game_call_hblank,{region_line}
+    .call_entry_point      = game_call_entry_point,{vint_field}{hint_field}{region_line}
 }};
 """, encoding="utf-8", newline="\n")
 

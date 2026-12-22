@@ -1623,3 +1623,20 @@ Titles that change, from every port in `.local/ports` (the other 74 are the same
 The title is written into each port's `game/game_spec.c`, `game.toml` and `genesis-dragdrop-port.json` when its ROM is
 dropped, so these four ports show the new title once their ROMs are dropped again; rebuilding a port's `b` tree alone
 keeps the old one. Not tried in a window.
+
+## Fixed: Desert Strike's H-int vector failed the generic port's check; interrupt hooks now follow the cartridge (2026-12-21)
+
+- Desert Strike - Return to the Gulf (USA, Europe), the No-Intro dump (CRC32 `67A9860B`), fills its unused IRQ
+  vector slots (ROM `$60`-`$70` and `$7C`) with `$00000080`, the address of an `RTE` stub the cartridge itself
+  places there - a no-op handler - and keeps its H-int (IRQ4) vector at `$80` too. The drag-and-drop tool refused
+  the image ("points neither into the ROM nor into work RAM"), although the dump is genuine and the console would
+  simply execute the stub.
+- `dragdrop/genesis_dragdrop.py` (`write_project`): the V-int/H-int check no longer fails the build. A vector into
+  the seeded ROM region or into work RAM is called as before; a vector anywhere else in the ROM (the
+  header/vector-table region below `$200`) is called too - the Tier-3 interpreter floor executes what the
+  cartridge's own vectors point at, as the console does; a vector outside both the ROM and work RAM leaves that
+  hook NULL (`game_spec.h` NULL-checks every hook), so the runner skips that interrupt and the tool prints a NOTE
+  naming the vector. The entry-point check is unchanged, and vectors that took the old path are unaffected.
+- Checked: Desert Strike regenerated (seeds `$000200` entry and `$0089B8` V-int), rebuilt, and its scripted
+  headless boot ran to frame 1201 with the refine pass adding 25 executed entries (573 functions recompiled). A
+  screenshot run shows the title passing into the MAIN MENU on START. Not played further in a window.
