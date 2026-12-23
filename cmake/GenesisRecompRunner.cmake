@@ -42,6 +42,10 @@ endif()
 message(STATUS "Genesis VDP planes = ${GENESIS_VDP_PLANE_IMPL} (build-fixed)")
 
 get_filename_component(GENESIS_RUNNER_ENGINE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+# The standard review facade belongs solely to the SDL frontend. Keep the
+# generated guest objects independent of the developer listener setting.
+set_property(SOURCE "${GENESIS_RUNNER_ENGINE_ROOT}/runner/main.c" APPEND PROPERTY
+    COMPILE_DEFINITIONS GENESIS_STANDARD_REVIEW=$<BOOL:${GENESIS_STANDARD_REVIEW}>)
 set(_genesis_rbe_root "${GENESIS_RUNNER_ENGINE_ROOT}/external/rbengine")
 if(NOT EXISTS "${_genesis_rbe_root}/CMakeLists.txt")
     message(FATAL_ERROR "Local rewind needs external/rbengine; initialize that submodule")

@@ -48,7 +48,6 @@ set(GENESIS_STANDARD_REVIEW ON CACHE INTERNAL "Shared developer review facade" F
 if(GENESIS_BUILD_PROFILE STREQUAL release)
     set(GENESIS_STANDARD_REVIEW OFF CACHE INTERNAL "Shared developer review facade" FORCE)
 endif()
-add_compile_definitions(GENESIS_STANDARD_REVIEW=$<BOOL:${GENESIS_STANDARD_REVIEW}>)
 set(GENESIS_DEBUG_RINGS ${_genesis_rings} CACHE INTERNAL
     "Debug rings are present in development builds and absent in player builds" FORCE)
 # Compatibility names for existing title source lists; engine policy owns them.
