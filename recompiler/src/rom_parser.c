@@ -84,10 +84,10 @@ bool rom_parse(const char *path, GenesisRom *out) {
     }
 
     /* Read vector table (big-endian 32-bit values at $000000) */
-    out->initial_sp = (uint32_t)(out->rom_data[0] << 24 | out->rom_data[1] << 16 |
-                                  out->rom_data[2] << 8  | out->rom_data[3]);
-    out->initial_pc = (uint32_t)(out->rom_data[4] << 24 | out->rom_data[5] << 16 |
-                                  out->rom_data[6] << 8  | out->rom_data[7]);
+    out->initial_sp = (uint32_t)out->rom_data[0] << 24 | (uint32_t)out->rom_data[1] << 16 |
+                      (uint32_t)out->rom_data[2] << 8  | (uint32_t)out->rom_data[3];
+    out->initial_pc = (uint32_t)out->rom_data[4] << 24 | (uint32_t)out->rom_data[5] << 16 |
+                      (uint32_t)out->rom_data[6] << 8  | (uint32_t)out->rom_data[7];
 
     /* Extract header checksum (big-endian 16-bit) */
     out->header_checksum = (uint16_t)(out->rom_data[HDR_CHECKSUM] << 8 |
@@ -143,7 +143,7 @@ uint32_t rom_read32(const GenesisRom *rom, uint32_t addr) {
     if (rom->read8_override)
         return ((uint32_t)rom_read16(rom, addr) << 16) | rom_read16(rom, addr + 2);
     if (addr + 3 < rom->rom_size)
-        return (uint32_t)(rom->rom_data[addr]   << 24 | rom->rom_data[addr+1] << 16 |
-                          rom->rom_data[addr+2] << 8  | rom->rom_data[addr+3]);
+        return (uint32_t)rom->rom_data[addr]   << 24 | (uint32_t)rom->rom_data[addr+1] << 16 |
+               (uint32_t)rom->rom_data[addr+2] << 8  | (uint32_t)rom->rom_data[addr+3];
     return 0xFFFFFFFF;
 }
