@@ -1669,3 +1669,13 @@ code and font (`overlay_draw.c`, the same 8x8 capitals); no code of the family's
   the two fonts differ. The browser against the family's `rh_states.c`: 322 pixels differ, all in E and F. Not yet
   seen in a window: rebuild with UPDATE_RUNNERS.bat (settings and states are kept).
 
+## Fixed: Fantasia (World, Rev A) did not link: `genesis_reset_devices` (2026-12-23)
+
+Local change. The port's build stopped at the link since it was made (2026-12-22): `undefined reference to
+genesis_reset_devices` from its generated code. The code generator emits that call for the 68000's RESET instruction
+(`code_generator.c`), and `runner/include/genesis_runtime.h` declares it, but nothing defined it; Fantasia Rev A is the
+first port whose code executes RESET. `runner/glue.c` now defines it, empty, as the header describes: runtime_init()
+has already brought up the Z80, YM2612 and PSG before the game can execute RESET, so the pulse re-initialises nothing.
+Only build-checked here (the hook compiles; the port is rebuilt on the PC by UPDATE_RUNNERS.bat). Whether Fantasia
+then boots and plays is the owner's check.
+

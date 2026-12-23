@@ -173,6 +173,11 @@ void m68k_illegal_trap(uint32_t pc, uint16_t op) {
                    (top4 == 0xF)  ? 11u : 4u;
     s_m68k_trap_die(vec, pc, op);
 }
+/* Local change: the RESET instruction's hook (genesis_runtime.h). It was declared and emitted by the code generator
+ * but defined nowhere, so a game that executes RESET did not link (Fantasia, World Rev A: undefined reference to
+ * genesis_reset_devices). As the declaration says, runtime_init() has already brought up the Z80, YM2612 and PSG
+ * before the game can execute RESET, so there is nothing to re-initialise: the pulse has no effect here. */
+void genesis_reset_devices(void) {}
 
 /* Pacing mode (see glue.h). Default stays FIBER_FULL because
  * CYCLE_ACCURATE measurement (Stage B, this branch) shows the cap
