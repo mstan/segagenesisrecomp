@@ -15,7 +15,7 @@ void audio_close(void);
  * and WAV capture are unchanged. SDL may negotiate another supported rate. */
 void audio_set_output_rate(int hz);
 
-/* Master output volume, 0..100 (settings.ini / launcher). Speaker stream only;
+/* Master output volume, 0..200 (settings.ini / launcher). Speaker stream only;
  * the WAV capture tap stays bit-exact. */
 void audio_set_master_volume(int pct);
 
@@ -24,6 +24,8 @@ void audio_set_master_volume(int pct);
  * state, so turbo is silent and normal-speed playback resumes cleanly. WAV
  * capture is independent and remains active. */
 void audio_set_playback_enabled(int enabled);
+/* Native window tracking can stall the producer; fade on underrun until a new frame. */
+void audio_set_host_modal(int active);
 /* Discard device/DRC samples from the timeline abandoned by a quickload. */
 void audio_discard_playback(void);
 

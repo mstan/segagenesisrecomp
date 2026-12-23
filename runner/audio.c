@@ -22,17 +22,18 @@
 static int s_psg_vol_div = 8;
 void audio_set_psg_vol_div(int d) { if (d >= 1 && d <= 64) s_psg_vol_div = d; }
 
-/* Master output volume (launcher / settings.ini). 0..256 fixed-point gain
+/* Master output volume (launcher / settings.ini). 0..512 fixed-point gain
  * applied to the SPEAKER stream only — the WAV capture tap stays bit-exact. */
 static int s_master_vol = 256;
 void audio_set_master_volume(int pct)
 {
-    if (pct < 0) pct = 0; else if (pct > 100) pct = 100;
+    if (pct < 0) pct = 0; else if (pct > 200) pct = 200;
     s_master_vol = pct * 256 / 100;
 }
 
 static SDL_AudioDeviceID s_dev = 0;
 static int               s_playback_enabled = 0;
+static int s_host_modal;
 
 /* DRC bridge state. Producer (rab_push) runs on the emulation/main thread inside
  * audio_flush under SDL_LockAudioDevice; consumer (rab_pull) runs on the SDL
@@ -278,6 +279,17 @@ void audio_set_playback_enabled(int enabled)
     if (enabled)
         SDL_PauseAudioDevice(s_dev, 0);
 }
+void audio_set_host_modal(int active)
+{
+    s_host_modal = active != 0;
+    if (!s_dev || !s_host_modal) return;
+    /* A native modal window loop may stop producing frames. Allow the
+     * existing buffer to play, then fade rather than repeating a waveform. */
+    SDL_LockAudioDevice(s_dev);
+    s_bridge.cfg.stretch_enable = 0;
+    s_bridge.concealing = 0;
+    SDL_UnlockAudioDevice(s_dev);
+}
 void audio_discard_playback(void)
 {
     if (!s_dev) return;
@@ -358,8 +370,12 @@ void audio_flush(uint32_t wall_frame, int realtime,
     /* Master volume — speaker output only (applied after the WAV tap, so paired
      * captures stay bit-deterministic regardless of this setting). */
     if (s_master_vol != 256) {
-        for (size_t i = 0; i < psg_frames * 2; i++)
-            s_out[i] = (int16_t)((int32_t)s_out[i] * s_master_vol / 256);
+        for (size_t i = 0; i < psg_frames * 2; i++) {
+            int32_t sample = (int32_t)s_out[i] * s_master_vol / 256;
+            if (sample > INT16_MAX) sample = INT16_MAX;
+            if (sample < INT16_MIN) sample = INT16_MIN;
+            s_out[i] = (int16_t)sample;
+        }
     }
 
     /* Hand the mixed frame to the DRC bridge. Realtime only: in turbo there is
@@ -392,6 +408,8 @@ void audio_flush(uint32_t wall_frame, int realtime,
             Uint64 publish_begin = s_buffer_trace ? SDL_GetPerformanceCounter() : 0;
             int prepared = rab_try_push_prepared(&s_bridge, s_prepared, (int)psg_frames);
             if (!prepared) rab_push(&s_bridge, s_out, (int)psg_frames);
+            /* Restore concealment only after a fresh frame is available. */
+            s_bridge.cfg.stretch_enable = !s_host_modal;
             if (s_buffer_trace) {
                 Uint64 ended = SDL_GetPerformanceCounter();
                 Uint64 ticks = ended - publish_begin;

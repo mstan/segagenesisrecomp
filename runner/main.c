@@ -52,6 +52,10 @@
 #include "diagnostic_replay.h"
 #include "console_capture.h"
 #include "online_diagnostics.h"
+#if GENESIS_STANDARD_REVIEW
+#include "recomp_diagnostics/review_server.h"
+#include "genesis_build_info.h"
+#endif
 
 static GenesisLoadHold s_load_hold;
 static SDL_Keycode s_load_key;
@@ -2416,6 +2420,12 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
 #endif
         gi.pad_mode_supported   = 1;   /* 3-Button / 6-Button selector */
         gi.pad_mode_selectable  = 1;
+#ifdef RECOMP_LAUNCHER_HAS_COMBINED_INPUT
+        gi.combined_input_supported = 1;
+#endif
+#ifdef RECOMP_LAUNCHER_HAS_VOLUME_MAX
+        gi.volume_max_percent = 200;
+#endif
 #ifdef RECOMP_LAUNCHER_HAS_REWIND_DEPTH
         gi.has_rewind_depth     = 1;
 #endif
@@ -2617,6 +2627,82 @@ static void replay_view(GenesisReplayView *v,int apply)
     }
 }
 
+#if GENESIS_STANDARD_REVIEW
+static RecompReviewServer *s_standard_review;
+static uint32_t *s_review_frame;
+static int s_review_paused,s_review_pending,s_review_ready,s_review_quit;
+static SDL_Renderer *s_review_renderer;
+static SDL_Texture *s_review_texture;
+static SDL_Rect s_review_src;
+static const char *s_review_scene="none",*s_review_completion="cold_start";
+static int standard_review_online(void) {
+#if GENESIS_HAS_RECOMP_NET
+    return genesis_netplay_active();
+#else
+    return 0;
+#endif
+}
+static void standard_review_presented(SDL_Renderer *renderer,SDL_Texture *texture,const SDL_Rect *src) {
+    if(!s_standard_review)return;
+    s_review_renderer=renderer;s_review_texture=texture;s_review_src=*src;
+    if(s_review_pending){s_review_pending=0;s_review_paused=1;s_review_ready=1;s_review_scene=s_review_completion;}
+}
+static void standard_review_status(void *unused,RecompReviewStatus *s) {
+    (void)unused;s->frame=*s_review_frame;s->paused=s_review_paused;
+    s->phase=s_review_pending?"preparing":s_review_paused?(s_review_ready?"ready":"paused"):"running";
+    s->scene=s_review_scene;s->scripted_input=input_script_active()||s_tcp_input_active;
+}
+static bool standard_review_prepare(void *unused,const char *key,const char *mode,const char *args,char *error,size_t size) {
+    (void)unused;(void)key;(void)mode;
+    if(standard_review_online()){snprintf(error,size,"Local preparation is unavailable in netplay");return false;}
+    char state[32768];int found=recomp_review_json_string(args,"state",state,sizeof state);
+    if(found<0||(found&&!state[0])){snprintf(error,size,"Invalid state path");return false;}
+    s_review_ready=0;
+    if(found&&!runner_load_state_file(state)){
+        s_review_scene="failed";s_review_pending=0;s_review_paused=1;return true;
+    }
+    s_review_completion=found?"restored":"cold_start";s_review_scene="pending";
+    s_review_pending=1;s_review_paused=0;return true;
+}
+static bool standard_review_pause(void *unused,char *error,size_t size) {
+    (void)unused;
+    if(standard_review_online()||s_review_pending){snprintf(error,size,"Local pause is unavailable during preparation or netplay");return false;}
+    s_review_paused=1;s_review_ready=0;return true;
+}
+static bool standard_review_resume(void *unused,char *error,size_t size) {
+    (void)unused;
+    if(standard_review_online()||s_review_pending){snprintf(error,size,"Local resume is unavailable during preparation or netplay");return false;}
+    input_script_load(NULL);s_tcp_input_active=0;s_tcp_input_keys=0;cancel_load_hold();
+    s_review_paused=0;s_review_ready=0;return true;
+}
+static bool standard_review_capture(void *unused,const char *path,const char *view,char *error,size_t size) {
+    (void)unused;(void)view;
+    if(!s_review_renderer||!s_review_texture){snprintf(error,size,"No complete presented picture yet");return false;}
+    SDL_Renderer *r=s_review_renderer;int width=0,height=0,lw=0,lh=0;
+    SDL_RenderClear(r);SDL_RenderCopy(r,s_review_texture,&s_review_src,NULL);draw_load_hold(r);
+    SDL_RenderGetLogicalSize(r,&lw,&lh);SDL_RenderSetLogicalSize(r,0,0);
+    SDL_GetRendererOutputSize(r,&width,&height);
+    unsigned char *rgba=NULL;bool ok=false;
+    if(width>0&&height>0&&(uint64_t)width*height<=16000000u)rgba=malloc((size_t)width*height*4);
+    if(rgba&&SDL_RenderReadPixels(r,NULL,SDL_PIXELFORMAT_RGBA32,rgba,width*4)==0)
+        ok=recomp_review_write_png_rgba(path,(unsigned)width,(unsigned)height,rgba,(size_t)width*4,error,size);
+    else snprintf(error,size,"Presented client readback is unavailable");
+    free(rgba);SDL_RenderSetLogicalSize(r,lw,lh);SDL_RenderPresent(r);return ok;
+}
+static void standard_review_quit(void *unused){(void)unused;s_review_quit=1;}
+static int standard_review_begin(uint32_t *frame) {
+    s_review_frame=frame;RecompReviewConfig c={0};c.engine="segagenesisrecomp";
+    c.build_json="{\"purpose\":\"developer\",\"source\":\"" GENESIS_BUILD_ENGINE_GIT "\",\"game\":\"" GENESIS_BUILD_GAME_GIT "\"}";
+    c.prepare="in_process";c.restart="relaunch_owner_play";
+    c.status=standard_review_status;c.prepare_case=standard_review_prepare;
+    c.pause=standard_review_pause;c.resume=standard_review_resume;
+    c.capture_png=standard_review_capture;c.request_quit=standard_review_quit;
+    char error[1024];s_standard_review=recomp_review_create_from_env(&c,error,sizeof error);
+    if(!s_standard_review&&error[0]){fprintf(stderr,"[review] %s\n",error);return 0;}
+    if(s_standard_review){s_review_pending=1;s_review_scene="pending";}
+    return 1;
+}
+#endif
 #if defined(__ANDROID__)
 DECLSPEC int SDLCALL SDL_main(int argc, char *argv[])
 #else
@@ -2631,6 +2717,17 @@ int main(int argc, char *argv[])
 #endif
     init_exe_dir(argv[0]);
     const char *user_dir=getenv("GENESIS_USER_DIR");
+#if GENESIS_STANDARD_REVIEW
+    char review_profile[sizeof s_data_dir],review_endpoint[32768];
+    int review_env=recomp_review_environment("RECOMP_REVIEW_ENDPOINT_FILE",review_endpoint,sizeof review_endpoint);
+    if(review_env<0){fprintf(stderr,"Invalid review endpoint environment\n");return 1;}
+    if(review_env){
+        if(recomp_review_environment("RECOMP_REVIEW_PROFILE_DIR",review_profile,sizeof review_profile)!=1){
+            fprintf(stderr,"An isolated review profile directory is required\n");return 1;
+        }
+        user_dir=review_profile;
+    }
+#endif
     if(user_dir && *user_dir) {
         if(!path_is_absolute(user_dir) || strlen(user_dir)>sizeof s_data_dir-2) {
             fprintf(stderr,"GENESIS_USER_DIR must be an absolute directory path\n");return 1;
@@ -3446,6 +3543,9 @@ int main(int argc, char *argv[])
 #if RECOMP_LAUNCHER
     {
         RecompRuntimeUiStandardConfig cfg = {0};
+#ifdef RECOMP_RUNTIME_UI_HAS_VOLUME_MAX
+        cfg.volume_max_percent = 200;
+#endif
         s_runtime_ui.window = window; s_runtime_ui.renderer = renderer; s_runtime_ui.texture = texture;
         s_runtime_ui.view_mode = s_ws_user_on ? RECOMP_RUNTIME_UI_VIEW_FIXED_16_9 : RECOMP_RUNTIME_UI_VIEW_NATIVE;
         if (game_video_viewport_enabled(g_game_spec.video)) s_runtime_ui.view_mode = RECOMP_RUNTIME_UI_VIEW_ADAPTIVE;
@@ -3808,6 +3908,7 @@ session_begin:;
     }
 #endif
     (void)window_pump_init(window);
+    window_pump_set_modal_callback(audio_set_host_modal);
     int running = 1;
     int window_close_requested = 0;
     int turbo   = start_turbo;   /* F5 toggles turbo (uncapped frame rate, no audio) */
@@ -3844,6 +3945,9 @@ session_begin:;
     uint64_t benchmark_cycles_start =
         (benchmark_frames || runtime_measure_frames) ? benchmark_process_cpu_cycles() : 0;
     genesis_stage_begin();
+#if GENESIS_STANDARD_REVIEW
+    if(!standard_review_begin(&frame_num))return 1;
+#endif
 
     while (running) {
         if (max_frames && frame_num >= max_frames) break;
@@ -3856,6 +3960,10 @@ session_begin:;
 #define FRAME_PHASE(n) do { Uint64 now=SDL_GetPerformanceCounter(); phase_us[n]=(uint32_t)((now-phase_start)*1000000ull/host_perf_freq); phase_start=now; } while (0)
 
         runner_sram_complete(1); /* before guest progress or session/input changes */
+#if GENESIS_STANDARD_REVIEW
+        recomp_review_poll(s_standard_review);
+        if(s_review_quit){running=0;break;}
+#endif
 
         /* Poll TCP debug server */
         CmdResult cmd_cr = {0};
@@ -3873,7 +3981,11 @@ session_begin:;
 
         /* Explicit offline review holds execution; bounded steps instead
          * complete the normal scripts/audio/bookkeeping/presentation path. */
-        if (cmd_server_is_paused() && !cmd_server_owner_review_can_advance()
+        if ((cmd_server_is_paused() && !cmd_server_owner_review_can_advance()
+#if GENESIS_STANDARD_REVIEW
+            || s_review_paused
+#endif
+            )
 #if GENESIS_HAS_RECOMP_NET
             && !genesis_netplay_active()   /* no pause online: it is refused at the server */
 #endif
@@ -4694,6 +4806,9 @@ session_begin:;
                 now=SDL_GetPerformanceCounter();
                 if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);}
                 draw_load_hold(renderer);
+#if GENESIS_STANDARD_REVIEW
+                standard_review_presented(renderer,texture,&src);
+#endif
                 SDL_RenderPresent(renderer);
                 gunit_add(GUNIT_PRESENTS, 1);
                 submitted=1;
@@ -4753,6 +4868,9 @@ session_begin:;
                 capture_written++;
             }
         }
+#if GENESIS_STANDARD_REVIEW
+        standard_review_presented(renderer,frame_texture,&src);
+#endif
         SDL_RenderPresent(renderer);++presentation_count;
         gunit_add(GUNIT_PRESENTS, 1);
         }
@@ -4990,6 +5108,9 @@ session_begin:;
     (void)genesis_persist_destroy(s_sram_writer);s_sram_writer=NULL;
 #if GENESIS_HAS_RECOMP_NET
     genesis_netplay_shutdown();
+#endif
+#if GENESIS_STANDARD_REVIEW
+    recomp_review_destroy(s_standard_review);s_standard_review=NULL;
 #endif
     if (s_debug_enabled) cmd_server_shutdown();
     if (s_framelog_file) fclose(s_framelog_file);

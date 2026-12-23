@@ -18,34 +18,46 @@ static struct {
     SDL_Event event;
     int result,modal,resume;
     unsigned yields;
+    void (*modal_notify)(int active);
 } window_pump;
+static void window_pump_set_modal_callback(void (*notify)(int active))
+{
+    window_pump.modal_notify=notify;
+}
+static void window_pump_modal_begin(HWND window)
+{
+    if(window_pump.modal)return;
+    window_pump.modal=1;
+    if(window_pump.modal_notify)window_pump.modal_notify(1);
+    SetTimer(window,(UINT_PTR)&window_pump,10,NULL);
+}
+static void window_pump_modal_end(HWND window)
+{
+    if(!window_pump.modal)return;
+    KillTimer(window,(UINT_PTR)&window_pump);
+    window_pump.modal=0;
+    if(window_pump.modal_notify)window_pump.modal_notify(0);
+}
 static LRESULT CALLBACK window_pump_proc(HWND window,UINT message,WPARAM w,LPARAM l)
 {
     /* Caption tracking need not send WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE.
      * Cover the forwarded press itself, retaining any enclosing modal loop. */
     int caption=message==WM_NCLBUTTONDOWN &&
-                (w==HTMINBUTTON || w==HTMAXBUTTON || w==HTCLOSE);
+                (w==HTCAPTION || w==HTMINBUTTON || w==HTMAXBUTTON || w==HTCLOSE ||
+                 (w>=HTLEFT && w<=HTBOTTOMRIGHT));
     int enclosing_modal=window_pump.modal;
-    if(caption && !enclosing_modal) {
-        window_pump.modal=1;
-        SetTimer(window,(UINT_PTR)&window_pump,10,NULL);
-    }
+    if(caption && !enclosing_modal)window_pump_modal_begin(window);
     if(message==WM_ENTERSIZEMOVE) {
-        window_pump.modal=1;
-        SetTimer(window,(UINT_PTR)&window_pump,10,NULL);
+        window_pump_modal_begin(window);
     } else if(message==WM_EXITSIZEMOVE) {
-        KillTimer(window,(UINT_PTR)&window_pump);
-        window_pump.modal=0;
+        window_pump_modal_end(window);
     } else if(message==WM_TIMER && w==(UINT_PTR)&window_pump &&
               window_pump.modal && fiber_current()==window_pump.pump) {
         ++window_pump.yields;
         fiber_switch(window_pump.caller);
     }
     LRESULT result=CallWindowProcW(window_pump.original,window,message,w,l);
-    if(caption && !enclosing_modal) {
-        KillTimer(window,(UINT_PTR)&window_pump);
-        window_pump.modal=0;
-    }
+    if(caption && !enclosing_modal)window_pump_modal_end(window);
     return result;
 }
 static void window_pump_entry(void *unused)
@@ -124,6 +136,7 @@ static int window_wait_event_timeout(SDL_Event *event,int timeout)
     } while(1);
 }
 #else
+static void window_pump_set_modal_callback(void (*notify)(int active)) { (void)notify; }
 static int window_pump_init(SDL_Window *window) { (void)window;return 1; }
 static int window_poll_event(SDL_Event *event) { return SDL_PollEvent(event); }
 static int window_wait_event_timeout(SDL_Event *event,int timeout)

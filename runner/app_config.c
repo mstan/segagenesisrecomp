@@ -170,7 +170,10 @@ int app_config_load(const char *path)
                 g_app_config.presentation_rate=rate==120 || rate==144 || rate==-1?rate:0;
             }
         } else if (section == 1) {
-            if (!strcmp(key, "volume")) g_app_config.volume = atoi(val);
+            if (!strcmp(key, "volume")) {
+                int volume=atoi(val);
+                g_app_config.volume = volume<0?0:volume>200?200:volume;
+            }
             else if (!strcmp(key,"bypass_filter")) g_app_config.audio_filter_bypass=atoi(val)==1;
             else if (!strcmp(key, "frequency")) {
                 int rate = atoi(val);

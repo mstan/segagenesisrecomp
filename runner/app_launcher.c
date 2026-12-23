@@ -29,8 +29,15 @@ void genesis_app_launcher_settings(RecompLauncherCSettings *settings)
 #endif
     for (int p = 0; p < INPUT_MAX_PLAYERS; p++) {
         int dev = g_input_map.p[p].device;
-        settings->player_src[p] = (dev == INPUT_DEV_NONE)    ? 0
+#ifdef RECOMP_LAUNCHER_HAS_COMBINED_INPUT
+        settings->player_src[p] = dev == (INPUT_DEV_KEYBOARD | INPUT_DEV_GAMEPAD)
+            ? RECOMP_LAUNCHER_SRC_BOTH : dev;
+        memcpy(settings->player_gamepad_guid[p], g_input_map.p[p].gamepad_guid,
+               sizeof g_input_map.p[p].gamepad_guid);
+#else
+        settings->player_src[p] = (dev == INPUT_DEV_NONE) ? 0
                          : (dev & INPUT_DEV_KEYBOARD) ? 1 : 2;
+#endif
         settings->pad_mode[p]   = (g_input_map.p[p].pad_type == PAD_6BUTTON) ? 1 : 0;
         settings->deadzone[p]   = g_input_map.p[p].deadzone_pct;
     }
@@ -71,14 +78,26 @@ void genesis_app_launcher_finish(int lr, const RecompLauncherCSettings *settings
 #endif
         for (int p = 0; p < game->num_players; p++) {
             int src = settings->player_src[p];
-            /* The UI's source vocabulary has no combined keyboard/pad
-             * entry. Keep that native choice when its displayed keyboard
-             * source was left selected; choosing None/Gamepad still edits it. */
+#ifdef RECOMP_LAUNCHER_HAS_COMBINED_INPUT
+            g_input_map.p[p].device = src == RECOMP_LAUNCHER_SRC_BOTH
+                ? INPUT_DEV_KEYBOARD | INPUT_DEV_GAMEPAD
+                : src == 1 ? INPUT_DEV_KEYBOARD : src == 2 ? INPUT_DEV_GAMEPAD : INPUT_DEV_NONE;
+            if (g_input_map.p[p].device & INPUT_DEV_GAMEPAD) {
+                const char *guid=settings->player_gamepad_guid[p];
+                if(strcmp(g_input_map.p[p].gamepad_guid,guid)) {
+                    g_input_map.p[p].gamepad_order=0;
+                    memcpy(g_input_map.p[p].gamepad_guid,guid,sizeof g_input_map.p[p].gamepad_guid);
+                    g_input_map.p[p].gamepad_guid[sizeof g_input_map.p[p].gamepad_guid-1]=0;
+                }
+            }
+#else
+            /* Older launcher pins expose the combined choice as Keyboard. */
             if (!(src == 1 && g_input_map.p[p].device ==
                   (INPUT_DEV_KEYBOARD | INPUT_DEV_GAMEPAD)))
                 g_input_map.p[p].device = (src == 1) ? INPUT_DEV_KEYBOARD
                                             : (src == 2) ? INPUT_DEV_GAMEPAD
                                             : INPUT_DEV_NONE;
+#endif
             if (game->pad_mode_selectable)
                 g_input_map.p[p].pad_type = (settings->pad_mode[p] == 1) ? PAD_6BUTTON : PAD_3BUTTON;
             g_input_map.p[p].deadzone_pct = settings->deadzone[p];
