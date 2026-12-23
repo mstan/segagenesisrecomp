@@ -5,6 +5,23 @@
 
 struct GVDP;
 struct GVDPRasterRow;
+
+/* VDP sprite publication identity follows the active chain, including link
+ * values. Unreachable SAT tail storage is not part of the displayed picture. */
+static inline int game_video_sat_matches(const uint8_t *published,const uint8_t *vram,
+                                         unsigned base,unsigned entries)
+{
+    unsigned entry=0;
+    for(unsigned count=0;count<entries;++count) {
+        unsigned offset=entry*8;
+        for(unsigned k=0;k<8;++k)
+            if(published[offset+k]!=vram[(base+offset+k)&65535u])return 0;
+        entry=published[offset+3]&127u;
+        if(!entry)return 1;
+        if(entry>=entries)return 0;
+    }
+    return 0;
+}
 /* Synchronous, memoized original image for the current row. Valid only during
  * scanline_lazy; callers that fully draw the row need not request it. */
 typedef const uint32_t *(*GameVideoNativeRow)(void *ctx);
