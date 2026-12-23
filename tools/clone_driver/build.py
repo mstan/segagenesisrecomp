@@ -198,28 +198,37 @@ def assemble(source, assembler, p2bin, out, profile):
             assert text.count(marker) == 1, 'Upstream song variables changed'
             text = text.replace(marker, '\tv_native_speedup: ds.b 1\n\tv_native_speedup_timeout: ds.b 1\n\tv_foreign_s3: ds.b 1\n\n' + marker, 1)
         if name == 'Sound/Engine/Sonic 2 Clone Driver v2.asm':
-            # Imported S3 music keeps advancing while an SFX borrows FM.
-            # Returning that channel must restore its current pitch/key,
-            # unless the sequence is resting or holding a note without an
-            # attack. The song header selects the S3 FM return contract.
+            # The original S3 driver restores the instrument when an SFX
+            # releases an FM channel, leaving the next music event to decide
+            # when to key on. The legacy driver puts the track at rest.
             marker = ("\tbclr\t#2,SMPS_Track.PlaybackControl(a5)\t; Clear 'SFX overriding' bit\n"
                       "\tbset\t#1,SMPS_Track.PlaybackControl(a5)\t; Set 'track at rest' bit\n"
                       '\tbsr.w\tSetVoice\n')
             assert text.count(marker) == 1, 'Upstream FM SFX return changed'
             text = text.replace(marker, '''\tbclr #2,SMPS_Track.PlaybackControl(a5)
 \ttst.b SMPS_RAM.variables.v_foreign_s3(a6)
-\tbeq.s .legacyFMReturn
-\tbsr.w SetVoice
-\tbtst #1,SMPS_Track.PlaybackControl(a5)
-\tbne.s .novoiceupd
-\tbtst #4,SMPS_Track.PlaybackControl(a5)
-\tbne.s .novoiceupd
-\tbsr.w FMPrepareNote
-\tbsr.w FMNoteOn
-\tbra.s .novoiceupd
-.legacyFMReturn:
+\tbne.s .restoreFMVoice
 \tbset #1,SMPS_Track.PlaybackControl(a5)
+.restoreFMVoice:
 \tbsr.w SetVoice
+''', 1)
+            # An S3 NoAttack event may change frequency while a held note is
+            # silent, so suppress its key-on after the normal frequency
+            # update. Restrict this to S3-format FM music, as the legacy music
+            # and independent SFX tracks keep their own attack rules.
+            marker = ('\tbsr.w\tFMPrepareNote\t; \'bsr\' is necessary in case this function alters the stack pointer\n'
+                      '\tbra.w\tFMNoteOn\n')
+            assert text.count(marker) == 1, 'Upstream FM note update changed'
+            text = text.replace(marker, marker.splitlines(keepends=True)[0] + '''\tbtst #4,SMPS_Track.PlaybackControl(a5)
+\tbeq.s .nativeKeyOn
+\ttst.b SMPS_RAM.variables.v_foreign_s3(a6)
+\tbeq.s .nativeKeyOn
+\tmove.l a5,d0
+\tsub.l a6,d0
+\tcmpi.w #SMPS_RAM.v_music_fm_tracks_end,d0
+\tblo.s .locret
+.nativeKeyOn:
+\tbra.w FMNoteOn
 ''', 1)
             # S3 accelerates music with extra music updates, preserving its
             # ordinary tempo accumulator. An alternate tempo of 1 is much
