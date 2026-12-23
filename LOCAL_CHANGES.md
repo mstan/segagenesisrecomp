@@ -1640,3 +1640,32 @@ keeps the old one. Not tried in a window.
 - Checked: Desert Strike regenerated (seeds `$000200` entry and `$0089B8` V-int), rebuilt, and its scripted
   headless boot ran to frame 1201 with the refine pass adding 25 executed entries (573 functions recompiled). A
   screenshot run shows the title passing into the MAIN MENU on START. Not played further in a window.
+
+## The family's menu look: ESC menu, F7 browser and F8 rewind (2026-12-23)
+
+Local change (owner: the Genesis ports "do not have the correct menu look, title bar, font size"). The three panels now
+follow `C:\agent\RUNNER_MENUS.md`, the look every other C:\agent port's runner has, written here in this runner's own
+code and font (`overlay_draw.c`, the same 8x8 capitals); no code of the family's GPL runner was copied in.
+
+- `runner/pause_menu.c` (ESC menu): a first page (Resume; Save state, Load state, Slot; Display, Graphics, Audio,
+  States, Cheats, Controls; Reset game, Quit game) and one page per subject; Controls opens Buttons, Rapid fire and
+  Hotkeys. Each page is a 576-wide box in the 640x448 panel, sized to the page and centred: an 8-pixel orange bar, the
+  heading (the game's title on the first page) in scale-2 gold capitals, rows of scale-2 capitals 22 pixels apart, the
+  chosen row filled and ringed in gold, values right-aligned (gold when set, grey when off or at their first choice),
+  a page's row showing how many of its settings are on and a `>`, lines between the first page's groups, a three-line
+  description (a status line in gold above it) and the key hint at the foot. Esc/B on a page goes back to the page
+  above; on the first page it closes. A long page (the cheats) scrolls, "MORE ABOVE / BELOW" on its heading line.
+  Menu opacity now steps by 5 (the default is 75) and blends the whole box, letters too, over the dimmed game, as the
+  family's menus do; outside the box the panel is transparent. `pause_menu.h` (the API main.c uses) is unchanged;
+  every setting, action, binding capture, cheat and the mouse work as before.
+- `runner/local_states.c` (F7 / F8): the browser is the family's 576x404 box at (32, 22) with the 8-pixel bar, nine
+  cells 177x98 (a 108x81 picture, the slot's name, LOAD and SAVE 50x18), BACK 60x20 at its top right and the status at
+  its foot; outside the box the game shows. The rewind band's top is the same 8-pixel orange bar (it was a 3-pixel gold
+  line). The help lines name A, B and X as the family's do.
+- `runner/main.c`: `panel_fit` places both panels as the family does, the largest 640x448 the window holds, centred
+  (they filled the window's height before, and squeezed in a narrow window); the drawing and the mouse share it.
+- Checked here: the ESC menu rendered by a harness beside the family menu (the fork's `rh_menu.cpp`) at the same
+  size: the box, bar, heading, rows, lines, description and hint fall on the same pixels; only the letters E and F of
+  the two fonts differ. The browser against the family's `rh_states.c`: 322 pixels differ, all in E and F. Not yet
+  seen in a window: rebuild with UPDATE_RUNNERS.bat (settings and states are kept).
+

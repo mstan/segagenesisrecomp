@@ -68,7 +68,7 @@ void app_config_defaults(void)
     /* Local change: in-game ESC menu (runner/pause_menu.c). */
     g_app_config.audio_enabled    = 1;
     g_app_config.menu_dim         = 60;
-    g_app_config.menu_opacity     = 90;
+    g_app_config.menu_opacity     = 75;   /* Local change: owner 2026-12-23, 75 in all menus (was 90) */
     g_app_config.pause_in_menu    = 1;
     g_app_config.edge_hud         = 0;
     g_app_config.cheats_enabled   = 0;   /* Local change: cheats start off */

@@ -2818,8 +2818,18 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
 
 /* The guest is frozen while browsing a save or picking a rewind snapshot.
  * Present the last game texture behind the software-drawn panel. */
+/* Local change: where a 640x448 panel (pw x ph) goes in lw x lh: the largest of its shape the area holds, centred, as
+ * the family's runners place theirs (C:\agent\RUNNER_MENUS.md: scale = min(w/640, h/448)). */
+static SDL_Rect panel_fit(int lw, int lh, int pw, int ph)
+{
+    int dw = lw, dh = (int)((int64_t)lw * ph / pw);
+    if (dh > lh) { dh = lh; dw = (int)((int64_t)lh * pw / ph); }
+    SDL_Rect dst = {(lw - dw) / 2, (lh - dh) / 2, dw, dh};
+    return dst;
+}
+
 /* Local change: where the state panel (pw x ph) goes, in the renderer's logical units (its output pixels when no logical
- * size is set): the full height, centred. */
+ * size is set). */
 static SDL_Rect states_panel_rect(SDL_Renderer *renderer, int pw, int ph)
 {
     int logical_w=0,logical_h=0;
@@ -2827,10 +2837,7 @@ static SDL_Rect states_panel_rect(SDL_Renderer *renderer, int pw, int ph)
     if(logical_w<=0 || logical_h<=0) {
         logical_w=display_logical_width();logical_h=display_logical_height();
     }
-    int dw = logical_h * pw / ph;
-    if (dw > logical_w) dw = logical_w;
-    SDL_Rect dst = {(logical_w - dw) / 2, 0, dw, logical_h};
-    return dst;
+    return panel_fit(logical_w, logical_h, pw, ph);
 }
 
 /* Local change: a mouse event over the state panel, in the panel's pixels. With a logical size SDL gives motion and
@@ -3388,17 +3395,14 @@ void pause_menu_host_save(void)
         fprintf(stderr, "[cheats] could not write the on/off switches to %s\n", genesis_cheats_path());
 }
 
-/* Local change: where the ESC menu's panel (pw x ph) goes, in the renderer's logical units: the full height, centred.
- * The drawing and the mouse both use it. */
+/* Local change: where the ESC menu's panel (pw x ph) goes, in the renderer's logical units: as the state panel
+ * (panel_fit). The drawing and the mouse both use it. */
 static SDL_Rect menu_panel_rect(SDL_Renderer *renderer, int pw, int ph)
 {
     int lw = 0, lh = 0;
     SDL_RenderGetLogicalSize(renderer, &lw, &lh);
     if (lw <= 0 || lh <= 0) { lw = s_screen_width; lh = s_screen_height; }
-    int dw = lh * pw / ph;
-    if (dw > lw) dw = lw;
-    SDL_Rect dst = {(lw - dw) / 2, 0, dw, lh};
-    return dst;
+    return panel_fit(lw, lh, pw, ph);
 }
 
 /* Local change: a mouse event over the ESC menu, handed to pause_menu_mouse in the panel's pixels (as states_mouse
