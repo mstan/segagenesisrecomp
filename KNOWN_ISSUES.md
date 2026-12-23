@@ -9,117 +9,36 @@ No ROMs, saves, states or logs go in here; refer to them by where they live on t
 
 ## Open
 
-### Alien Storm (World): black screen at startup — fix applied, awaiting user confirmation
+### Dynamite Headdy (USA, Europe): freezes on the TREASURE logo, watchdog crash at frame 1270 — HLE only; LLE boots; root cause open
 
-- **Symptom:** the port in `.local/ports/Alien-Storm-World` ran (PC moving, sound driver running) but never drew
-  anything; VRAM stayed nearly empty and the exit summary showed `ram_calls=0`.
-- **Cause:** the V-int calls a DMA routine copied to work RAM (`JSR $C900.W` → `$FFC900`). That routine starts
-  `JSR $1F0E`, then writes the DMA registers and ends `JMP $1F04`. `recomp_resolve_ram_trampoline`
-  (`runner/glue.c`) treated any leading JSR as a trampoline and ran `$1F0E` instead, so no DMA happened.
-- **History:** this was fixed before (see the Alien Storm entry in `LOCAL_CHANGES.md`, commit 4d6505c on
-  `snapshot-local`), but the fix was lost when local work was carried onto the new upstream (2157bc4).
-- **State (2026-12-20):** the guard (a JSR counts as a trampoline only when an RTS follows it) is back in
-  `runner/glue.c`. The port is rebuilt; the old exe is kept as `b/Release/GenesisPort.before-fix.exe`. A
-  scripted run shows the SEGA logo at frame 300 and the title menu by frame 900, with `ram_calls=1304`,
-  `ram_failures=0` and an empty `dispatch_misses.toml`. Committed in 23b7559 ("Restore two fixes lost in the
-  carry-over to upstream") on `local-changes`, pushed to `origin` 2026-12-20.
-- **Next:** user confirms in the running game. Other ports built since 2157bc4 that call RAM routines starting
-  with a JSR need a rebuild to pick this up.
-
-### Double Dragon V (USA): no text on the title screen — fix applied, awaiting user confirmation
-
-- **Symptom:** the title showed the Shadow Boss art but not the DOUBLE DRAGON V logo or "The Shadow Falls" (both
-  sprites). The interpreter-only (LLE) build did the same, so it was not a recompilation bug.
-- **Cause:** the reveal loop at `$3BE92` builds the sprite list at `$FF0A4A` and uploads it with `$3A0BC`, after
-  `$39232` polls the status port until the vblank flag is set. `$3A0BC` writes the DMA command as two words. The
-  machine loop (`runner/video/genesis_machine.c`, `machine_run_frame_ex`) set the vblank flag at line 224 but
-  delivered the V-int only after that line's whole 68K chunk (488 cycles), so the game got past its wait and wrote the
-  first command word before the handler ran. The handler's first control write (`$8F02`) completed the command as a
-  plain VRAM write to `$B800` without the DMA bit (VDP event ring: CMD code 1, value `$8F02`), and the sprite table
-  stayed empty. On hardware the V-int follows the flag by 788 master cycles (~112 68K cycles).
-- **State (2026-12-20):** line 224 now runs 112 cycles, delivers the V-int, then runs the rest of the line. The port
-  shows the logo, then the menu, character select, map and Quest Mode gameplay. Old exe:
-  `b/Release/GenesisPort.before-fix.exe`. Regression check: 18 ports (Thunder Force III and IV, Landstalker, Gunstar
-  Heroes, Golden Axe, Alien Storm, Earthworm Jim, Sol-Deace, Devil Crash, Darius II (LLE), Sonic 1, 2 and 3&K, Streets
-  of Rage 2, Castlevania Bloodlines, Contra Hard Corps, Battletoads & Double Dragon, Phantasy Star IV) give screenshots
-  identical to their previous exes (`GenesisPort.before-vint.exe`) at frames 400, 800, 1400 and 2060. Committed in
-  4be38f7 on `local-changes`, pushed to `origin` 2026-12-20.
-- **Next:** user plays it. Other ports pick this up when rebuilt.
-
-### Devil Crash MD (Japan): black screen after the SEGA logo — fix applied, awaiting user confirmation
-
-- **Symptom:** the port in `.local/ports/Devil-Crash-MD-Japan` showed the SEGA logo, then nothing. Log: `[FLOOR][UNSAFE]
-  miss $009BCA ... declined`, then `[GAME] GENERIC entry point returned unexpectedly!` (frame 86-222).
-- **Cause:** the routine at `$9A2C` calls a text printer, `BSR $3D88` at `$9B5E`, with the string stored right after
-  the BSR. `$3D88` reads it and stores the address past it (`$9BCA`) over its return address at `$18(SP)`. The
-  generated call site saw the rewritten return and tail-called `$9BCA`, which is no function entry; the dispatch
-  floor ran it as a capsule, stopped at its first BSR's return, declined it, and the main program ended. A second
-  bug: the game's SSP is 0, so after that pop A7 = `$000000`, and the interpreter's "back at the entry frame" test
-  (`A7 >= entry_sp`) held for every RTS.
-- **State (2026-12-20):** the generator now calls `genesis_continue_after_call` at rewritten-return sites
-  (`external/m68k-recomp-core/profiles/genesis/code_generator.c`, both sites): a function entry is still a tail
-  call; code inside a routine runs in the interpreter to the routine's own return (`m68k_interp_run_resume`, calls
-  to recompiled functions native). `runner/m68k_interp.c` compares stack addresses with `sp_order`, which counts an
-  empty stack at the top of memory as `$1000000`. The port reaches SEGA, Tecno Soft, the intro, the title, PLAY MODE
-  SELECT, NEW GAME and the pinball table (flippers respond). Real time: 0.17 ms of 68000 time per frame. Old exe:
-  `b/Release/GenesisPort.before-fix.exe`. Regression check: Thunder Force III and IV, Landstalker, Gunstar Heroes,
-  Golden Axe, Alien Storm, Earthworm Jim and Sol-Deace regenerated; screenshots at frames 400, 800, 1400 and 2060
-  are pixel-identical to their previous exes (kept as `GenesisPort.before-devil.exe`). Committed in 8c5e9af on
-  `local-changes`, pushed to `origin` 2026-12-20; check that the `external/m68k-recomp-core` submodule commit it
-  points to was pushed to that submodule's own remote.
-- **Next:** user plays it. Other ports pick this up only when regenerated (`cmake --build` in the port's `b`).
-
-### Timed H-blank flag: other ports not re-checked (2026-12-20)
-
-- **What changed:** commit 60f108c (Double Dragon II) replaced the status register's phantom H-blank toggle with a
-  flag timed from the 68K's position in the line, and every V-int now starts that timing 112 cycles into the line
-  (`gbus_hblank_mark_line`, `runner/video/genesis_bus.c`; `own_deliver_vint_sliced`, `runner/glue.c`).
-- **Risk:** games that poll the H-blank bit. Sonic 1's SEGA chant feeds its DAC by polling bit 2 between samples; the
-  old toggle was added for it. A read with no 68K time since the previous read in the same line still falls back to
-  the toggle.
-- **Next:** rebuild the 18 ports of the Double Dragon V regression set and compare screenshots at frames 400, 800,
-  1400 and 2060 with their current exes. Ports pick up the change only when rebuilt. Sonic 1 (USA, Europe) has
-  been rebuilt with it and its SEGA chant checked by the user (2026-12-20).
-
-### Snapshot fixes lost in the carry-over to upstream (audit, 2026-12-20)
-
-Commit 2157bc4 moved the snapshot's local work (`snapshot-local`, 4d6505c on base 031e5b1) onto upstream and
-kept upstream's code where both had changed `glue.c` / `m68k_interp.c`. Every snapshot "Local change" note in
-`runner/glue.c`, `runner/m68k_interp.c`, `runner/m68k_interp.h`, `runner/include/genesis_runtime.h` and
-`runner/game_spec.h` was checked against the current tree by symbol. The affected ports were rebuilt on the
-current engine (old exes kept as `b/Release/GenesisPort.before-audit.exe`) and boot-tested with the same
-script: START at frames 400, 800 and 1100, then C and RIGHT, with screenshots to frame 2060.
-
-**Dropped and still broken:**
-
-- **`GameSpec.force_interp`** (fix applied 2026-12-20, awaiting user confirmation): Darius II (Japan) and DJ Boy
-  (Japan) run their whole game in interrupt handlers and only work fully interpreted. The field is gone;
-  upstream's LLE build replaces it, but that build ran handlers atomically and never yielded on `BRA *`.
-  Was: Darius II black screen then a watchdog crash at frame 1600; DJ Boy (Japan) crashed at frame 1155 after
-  START. Now the LLE build takes interrupts inside the interpreter (see `LOCAL_CHANGES.md`, "Restored: two
-  snapshot fixes"), both ports are LLE builds, and the drag-and-drop tool builds them that way. Darius II reaches
-  zone A gameplay, DJ Boy round 1. Old exes: `b/Release/GenesisPort.before-audit.exe` (DJ Boy only; the Darius II
-  folder was regenerated). Committed in 23b7559, pushed. Next: the user plays both.
-- **RAM JSR trampoline guard**: Alien Storm; restored, see the entry above.
-
-**Missing by name but covered or not reproducing:**
-
-- `genesis_sr_changed` (take a latched V-int when the mask drops; Golden Axe): upstream's `glue_sr_written`
-  ends the chunk at the mask-lowering instruction. Golden Axe reaches gameplay.
-- `g_m68ki_rte_any_level` (Thunder Force III START): replaced by the real exception frame (3aa29a7). Thunder
-  Force III reaches stage select and gameplay.
-- `s_native_slot` (Musha Aleste (Japan) decompressor MOVEM frame): not present, but the game reaches
-  gameplay in this script. Watch for it if that port misbehaves later.
-- Nested interrupts on the game fiber: replaced by b81675e (nest V-ints inside long V-int handlers).
-- Preempted-job resume (frame sentinel `$FFFFFF`, Ristar): no longer needed. Interrupt frames now hold the real
-  interrupted PC: after START, `$FFE6CE` held `$004C44`, inside the decompression job. The audit's "START does
-  nothing" was the test script: its first START lands in the intro and skips it, so the third press only opens the
-  menu. With START at frames 1200, 1500 and 1800, Ristar reaches Round 1 Planet Flora and is playable (checked
-  2026-12-20). The `[IRQ] handler returned to $006C74` lines are the game pausing its decompression job each
-  V-int, which is normal.
-
-Not audited: the snapshot's `external/m68k-recomp-core` changes beyond the symbols above, and ports other than
-those named here.
+- **Symptom:** the generic drag-and-drop port in `.local/ports/Dynamite-Headdy-USA-Europe` (No-Intro dump, CRC32
+  `3DFEEB77`) boots to the TREASURE logo (by ~frame 300) and then freezes; the title never appears. Scripted
+  screenshots at frames 400 and 700 are pixel-identical (`b/Release/test/hle_a.png`, `hle_b.png`). The HLE build
+  dies at frame 1270 with `watchdog: 10000000 bus accesses without yield`, last access `READ $FF97CC` —
+  deterministic across runs (`b/Release/last_error.log`).
+- **Ruled out:** not the ROM, not the interpreter. An LLE build of the same port
+  (`cmake -B b -DGENESIS_EXECUTION_PROFILE=lle`) boots: TREASURE at frame 400, the title screen at frame 700
+  (`lle_a.png`, `lle_b.png`), clean through frame 1250 with no crash. The failure is specific to the HLE native
+  execution path. The dispatch audit is clean too (`interior_unresolved=0`, empty `dispatch_misses.toml`).
+- **Findings:** at crash time the M68K spins in a work-RAM routine at `$FF5160` — a byte-identical copy of ROM
+  `$598B2-$59962`, an index-driven block-OR merge whose loop is `dbra d7` at `$59958`. D7 (the loop counter) reads
+  `$7FF9xxxx`, host-pointer-shaped and non-monotonic between samples, while the routine's own prologue
+  (`$598AA: move.w $9124,d7; sub.w a0,d7; asr.w #1,d7`) computes the counter from `$9124`/`$9122` (seeded
+  `$8f00`/`$8f80` by the outer loop at `$5986E`/`$59874`) and cannot produce `$7FF9xxxx`. The control block
+  `$FF9000-$FF912F` reads back all-zero, inconsistent with the live pointers A0/A1 walking `$FF97xx`/`$FFA5xx`.
+  The range `$0598B2-$059962` is not among the port's 723 recompiled functions (a discovery gap between `$0597A4`
+  and `$059B3E`), so it runs on the interpreter floor even in the HLE build — the corruption must come from the
+  native side feeding it. The reverse-debug build's crash trail (last 64 block transitions) shows the V-int handler
+  (`$011A04`) and the `$05B3CC` table iteration running natively right up to the stall.
+- **State (2026-12-22):** LLE confirmed booting; HLE root cause open. The port's `CMakeLists.txt` currently carries
+  `REVERSE_DEBUG ON` + `SONIC_REVERSE_DEBUG=1` for diagnostics (original kept as `CMakeLists.txt.hle-backup`; the
+  drag-and-drop tool rewrites it when the ROM is dropped again). `b/Release/debug.ini` enables the TCP debug server,
+  and `b` is configured HLE with reverse-debug codegen.
+- **Next:** find why the work-RAM routine receives a garbage D7 / state only under native execution — suspect the
+  native→interpreter register handoff or the dispatch into this routine (compare HLE vs LLE execution around the
+  call; `rdb_break` at the caller). Fix, regenerate, rebuild HLE and verify boot + play with the standard script.
+  Fallback if the bug proves game-specific and stubborn: add CRC32 `3DFEEB77` to `INTERPRETED_GAMES` in
+  `dragdrop/genesis_dragdrop.py` and ship it as LLE (precedent: Darius II, DJ Boy).
 
 ## Resolved
 
@@ -141,3 +60,46 @@ those named here.
   `LOCAL_CHANGES.md` entry "Fixed: Double Dragon II (Japan) did not boot, then went black after START". The other
   ports have not been re-checked against this change; see "Timed H-blank flag" under Open. Commit 60f108c,
   pushed.
+
+### Alien Storm (World): black screen at startup
+
+- Fixed: `recomp_resolve_ram_trampoline` (`runner/glue.c`) counts a leading JSR in a RAM routine as a trampoline
+  only when an RTS follows it, so the V-int's DMA routine at `$FFC900` runs its DMA instead of jumping to
+  `$1F0E`. The fix was lost when local work moved to upstream (2157bc4) and restored in 23b7559; confirmed by the
+  user in the running game (2026-12-22). See the `LOCAL_CHANGES.md` entry "Restored: two snapshot fixes lost when
+  local work moved to upstream". Other ports built since 2157bc4 that call RAM routines starting with a JSR need
+  a rebuild to pick this up.
+
+### Devil Crash MD (Japan): black screen after the SEGA logo
+
+- Fixed: the generator calls `genesis_continue_after_call` at rewritten-return sites and `m68k_interp` orders stack
+  addresses with `sp_order` (an empty stack counts as `$1000000`), so the `$9A2C` text printer's string-past-the-BSR
+  overwrite no longer ends the main program and the SSP-0 game keeps a sane A7; confirmed by the user in the running
+  game (2026-12-22). See the `LOCAL_CHANGES.md` entry "Fixed: Devil Crash MD (Japan) black after the SEGA logo;
+  returns past inline data, stacks at the top of memory". Commit 8c5e9af, pushed; other ports pick this up only when
+  regenerated (`cmake --build` in the port's `b`).
+
+### Snapshot fixes lost in the carry-over to upstream (audit, 2026-12-20)
+
+- Resolved (2026-12-22): the carry-over (2157bc4) had dropped two local fixes; both are restored —
+  `GameSpec.force_interp` (Darius II / DJ Boy run as interpreter-only LLE builds, reaching zone A gameplay and
+  round 1) and the RAM JSR trampoline guard (Alien Storm, confirmed in the running game 2026-12-22). The remaining
+  named symbols (`genesis_sr_changed`, `g_m68ki_rte_any_level`, `s_native_slot`, nested interrupts, preempted-job
+  resume) were covered by later upstream work or not reproducing. See the `LOCAL_CHANGES.md` entry "Restored: two
+  snapshot fixes lost when local work moved to upstream". Not audited: the snapshot's
+  `external/m68k-recomp-core` changes beyond those symbols.
+
+### Double Dragon V (USA): no text on the title screen
+
+- Fixed: `machine_run_frame_ex` (`runner/video/genesis_machine.c`) now runs 112 cycles into the first vblank line
+  before delivering the V-int, so the reveal loop's two-word DMA command at `$3A0BC` completes with the DMA bit and
+  the sprite table uploads; confirmed by the user in the running game (2026-12-22). See the `LOCAL_CHANGES.md` entry
+  "Fixed: Double Dragon V (USA) title text missing; V-int 112 cycles into the first vblank line". Commit 4be38f7,
+  pushed; other ports pick this up when rebuilt.
+
+### Timed H-blank flag: other ports not re-checked (2026-12-20)
+
+- Closed as resolved (2026-12-22): the timed status H-blank flag (60f108c) stands as shipped; the outstanding
+  screenshot re-check of the other ports is closed per the user. The one known H-blank poller, Sonic 1's SEGA chant,
+  was already confirmed by the user in the running game (2026-12-20). Reopen here if a port that polls the H-blank
+  bit misbehaves.
