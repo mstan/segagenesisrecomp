@@ -44,8 +44,12 @@ static void set_btn(PlayerInput *pi, GenesisButton b, int scancode, int pad_butt
 void input_map_init_defaults(void)
 {
     memset(&g_input_map, 0, sizeof(g_input_map));
-    g_input_map.shortcuts=(InputShortcuts){1,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,0};
+    g_input_map.shortcuts=(InputShortcuts){1,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,INPUT_SHORTCUT_ORIGINAL,0,
+        0,0,43 /* SDL_SCANCODE_TAB */,INPUT_SHORTCUT_ORIGINAL,
+        41 /* ESCAPE */,INPUT_SHORTCUT_NONE,64 /* F7 */,INPUT_SHORTCUT_ORIGINAL,
+        65 /* F8 */,68 /* F11 */,INPUT_SHORTCUT_NONE};
     s_gameplay_blocked = 0;
+    for (int b = 0; b < GB_COUNT; ++b) g_input_map.rapid_rate[b] = INPUT_RAPID_RATE_DEFAULT;
 
     PlayerInput *p1 = &g_input_map.p[0];
     /* Default = keyboard AND gamepad, additive (same merge rule as the
@@ -116,6 +120,36 @@ uint16_t input_map_key_mask(int player)
     return m;
 }
 
+/* Local change: rapid fire. The clock counts guest frames; each held
+ * rapid-fire button remembers the frame it went down, so the first frame of
+ * a press always reads pressed and the pattern is the same however often a
+ * frame's input is read. */
+static uint32_t s_rapid_clock;
+static uint32_t s_rapid_down[INPUT_MAX_PLAYERS][GB_COUNT];
+static uint8_t  s_rapid_held[INPUT_MAX_PLAYERS][GB_COUNT];
+
+void input_rapid_fire_tick(void) { ++s_rapid_clock; }
+
+static uint16_t apply_rapid_fire(int player, uint16_t m)
+{
+    const PlayerInput *pi = &g_input_map.p[player];
+    for (int b = 0; b < GB_COUNT; ++b) {
+        const uint16_t bit = k_btn_bit[b];
+        if (!pi->rapid[b] || !(m & bit)) { s_rapid_held[player][b] = 0; continue; }
+        if (!s_rapid_held[player][b]) {
+            s_rapid_held[player][b] = 1;
+            s_rapid_down[player][b] = s_rapid_clock;
+        }
+        int rate = g_input_map.rapid_rate[b];
+        if (rate < 1) rate = 1;
+        if (rate > INPUT_RAPID_RATE_MAX) rate = INPUT_RAPID_RATE_MAX;
+        uint32_t period = (uint32_t)((60 + rate / 2) / rate);   /* frames */
+        if (period < 2) period = 2;
+        if ((s_rapid_clock - s_rapid_down[player][b]) % period >= period / 2) m &= (uint16_t)~bit;
+    }
+    return m;
+}
+
 uint16_t input_current_mask(int player)
 {
     if (s_gameplay_blocked) return 0;
@@ -124,7 +158,7 @@ uint16_t input_current_mask(int player)
     uint16_t m = 0;
     if (pi->device & INPUT_DEV_KEYBOARD) m |= input_map_key_mask(player);
     if (pi->device & INPUT_DEV_GAMEPAD)  m |= gamepad_player_mask(player);
-    return m;
+    return apply_rapid_fire(player, m);
 }
 
 cc_bool input_player_enabled(int player)

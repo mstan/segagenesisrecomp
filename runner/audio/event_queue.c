@@ -53,7 +53,7 @@ int audio_event_rb_load(const void *src, size_t len)
     for (uint32_t i = 0; i < n; ++i) {
         AudioEvent e;
         memcpy(&e, (const uint8_t *)src + sizeof n + (size_t)i * sizeof e, sizeof e);
-        if (e.port > AUDIO_PORT_PSG) return 0;
+        if (e.port > AUDIO_PORT_FM_RESET) return 0;
     }
     memcpy(s_ring, (const uint8_t *)src + sizeof n, (size_t)n * sizeof(AudioEvent));
     s_tail = 0;
@@ -76,7 +76,7 @@ int audio_event_state_load(const void *data,size_t size,int apply)
     if (n>=QUEUE_CAP) return 0;
     for (uint32_t i=0;i<n;++i) {
         AudioEvent e; memcpy(&e,(const uint8_t *)data+sizeof n+i*sizeof e,sizeof e);
-        if (e.port>AUDIO_PORT_PSG) return 0;
+        if (e.port>AUDIO_PORT_FM_RESET) return 0;
     }
     if (apply) {
         memcpy(s_ring,(const uint8_t *)data+sizeof n,n*sizeof(AudioEvent));
@@ -149,7 +149,7 @@ void audio_event_push(uint32_t cycle_stamp, uint8_t port, uint8_t value)
     g_snd_mc   = (unsigned long)cycle_stamp;
     if (port == AUDIO_PORT_PSG)
         snd_trace_chip(CHIP_PSG, 0, value);
-    else                                    /* FM ports 0..3 map 1:1 to a&3 */
+    else if (port < 4u)                     /* FM ports 0..3 map 1:1 to a&3 */
         snd_trace_chip(CHIP_FM, port, value);
 
     /* Always-on WHOLE-RUN write-stream dump for the render-differential measurement

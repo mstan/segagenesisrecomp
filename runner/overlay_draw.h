@@ -15,4 +15,10 @@ void gen_ovl_draw_char(uint32_t *dst, int stride, int height,
 void gen_ovl_draw_text(uint32_t *dst, int stride, int height,
                        int x, int y, const char *text, uint32_t color, int scale);
 
+/* Local change: a one-line message card (saved and loaded states). `scale` is
+ * in pixels per font dot; the caller supplies width*height pixels. */
+void gen_ovl_notice_size(const char *text, int scale, int *width, int *height);
+void gen_ovl_draw_notice(uint32_t *dst, int width, int height,
+                         const char *text, int scale);
+
 #endif

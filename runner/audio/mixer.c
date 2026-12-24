@@ -124,6 +124,7 @@ static void mixer_fm_job(void *context)
             case AUDIO_PORT_FM1_DATA:ym2612_write(1,e.value);break;
             case AUDIO_PORT_FM2_ADDR:ym2612_write(2,e.value);break;
             case AUDIO_PORT_FM2_DATA:ym2612_write(3,e.value);break;
+            case AUDIO_PORT_FM_RESET:ym2612_write(AUDIO_PORT_FM_RESET,0);break;
             default:break;
         }
         previous=e.cycle_stamp;
@@ -165,7 +166,7 @@ static void mixer_shadow_job(void *context)
         AudioEvent e=job->events[i].e;if(e.port==AUDIO_PORT_PSG)continue;
         if(e.cycle_stamp<previous)e.cycle_stamp=previous;
         if(e.cycle_stamp>previous)fm_shadow_advance(e.cycle_stamp-previous);
-        if(e.port<4u)fm_shadow_write(e.port,e.value);
+        if(e.port<=AUDIO_PORT_FM_RESET)fm_shadow_write(e.port,e.value);
         previous=e.cycle_stamp;
     }
     if(job->end>previous)fm_shadow_advance(job->end-previous);
@@ -320,6 +321,7 @@ void audio_mixer_drain(uint32_t frame_end_cycle,
                 case AUDIO_PORT_FM1_DATA: ym2612_write(1, e.value); fm_shadow_write(1, e.value); break;
                 case AUDIO_PORT_FM2_ADDR: ym2612_write(2, e.value); fm_shadow_write(2, e.value); break;
                 case AUDIO_PORT_FM2_DATA: ym2612_write(3, e.value); fm_shadow_write(3, e.value); break;
+                case AUDIO_PORT_FM_RESET: ym2612_write(AUDIO_PORT_FM_RESET, 0); fm_shadow_write(AUDIO_PORT_FM_RESET, 0); break;
                 default: break;
             }
             fm_prev = e.cycle_stamp;

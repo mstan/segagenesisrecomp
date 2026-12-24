@@ -81,6 +81,13 @@ M68kiStatus m68k_interp_step(void);
  * is the interpreted twin of g_game_spec.call_vblank()/call_hblank(). */
 M68kiStatus m68k_interp_run_handler(uint32_t entry_pc);
 
+/* Local change: run the main program from `entry_pc` (a return address or
+ * other point inside a function) until it returns from the frame it started
+ * in, leaving that return slot on the stack, as m68k_interp_run_framed does.
+ * JSR/BSR to an address `native` accepts call the recompiled function. No
+ * instruction limit: a main loop may never return. */
+M68kiStatus m68k_interp_run_resume(uint32_t entry_pc, int (*native)(uint32_t addr));
+
 /* --- Executed-PC coverage -------------------------------------------------
  * Always-on: every instruction the interpreter retires is recorded, from
  * process start. Replaces the coverage the deleted clown68000 oracle gave.
@@ -102,6 +109,16 @@ extern uint64_t g_m68ki_insn_count;  /* instructions retired by the last run    
  * charging cycles, so they are separate from that historical total. */
 extern uint64_t g_m68ki_retired_accounted_insns;
 extern uint64_t g_m68ki_retired_capsule_returns;
+
+/* Local change: RTE inside m68k_interp_run_framed. When the caller sets
+ * g_m68ki_rte_exit (the run is part of an exception handler), an RTE whose
+ * frame is at or above the run's entry stack level ends the run: SR and PC are
+ * popped as usual, g_m68ki_exit_rte is set and *out_exit_pc is the popped PC.
+ * ESWAT's V-int handler jumps through a table (JMP (A2)) into handler code
+ * the recompiler did not reach, which ends in MOVEM + RTE; the run went on at
+ * the interrupted PC and ran off into data. */
+extern int g_m68ki_rte_exit;
+extern int g_m68ki_exit_rte;
 
 /* Coverage discovery: the distinct JSR/BSR/JMP targets traversed during the
  * last m68k_interp_run() — i.e. the missed function's call/jump subtree. The

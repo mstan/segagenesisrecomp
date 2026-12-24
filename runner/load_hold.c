@@ -2,6 +2,10 @@
 #include "overlay_draw.h"
 #include <string.h>
 
+static unsigned s_duration_ms = GENESIS_LOAD_HOLD_MS;   /* Local change */
+void genesis_load_hold_set_duration_ms(unsigned ms) { s_duration_ms = ms; }
+unsigned genesis_load_hold_duration_ms(void) { return s_duration_ms; }
+
 void genesis_load_hold_cancel(GenesisLoadHold *h)
 {
     memset(h, 0, sizeof *h);
@@ -23,7 +27,7 @@ unsigned genesis_load_hold_elapsed(const GenesisLoadHold *h, uint64_t now_ms)
 {
     if (!h->source || now_ms < h->started_ms) return 0;
     uint64_t elapsed = now_ms - h->started_ms;
-    return elapsed < GENESIS_LOAD_HOLD_MS ? (unsigned)elapsed : GENESIS_LOAD_HOLD_MS;
+    return elapsed < s_duration_ms ? (unsigned)elapsed : s_duration_ms;
 }
 
 int genesis_load_hold_update(GenesisLoadHold *h, uint64_t now_ms,
@@ -34,7 +38,7 @@ int genesis_load_hold_update(GenesisLoadHold *h, uint64_t now_ms,
         genesis_load_hold_cancel(h);
         return 0;
     }
-    if (!h->fired && genesis_load_hold_elapsed(h, now_ms) == GENESIS_LOAD_HOLD_MS) {
+    if (!h->fired && genesis_load_hold_elapsed(h, now_ms) == s_duration_ms) {
         h->fired = 1;
         return h->slot;
     }
@@ -56,6 +60,7 @@ void genesis_load_hold_draw(const GenesisLoadHold *h, uint64_t now_ms,
     gen_ovl_stroke_rect(pixels, w, height, 0, 0, w, height, 0xFFF6C66Bu);
     gen_ovl_draw_text(pixels, w, height, 12, 8, "Loading State...", 0xFFF2F1EAu, 1);
     gen_ovl_fill_rect(pixels, w, height, 12, 24, w - 24, 6, 0xFF23324Cu);
-    int filled = (int)((w - 24) * genesis_load_hold_elapsed(h, now_ms) / GENESIS_LOAD_HOLD_MS);
+    int filled = s_duration_ms
+        ? (int)((w - 24) * genesis_load_hold_elapsed(h, now_ms) / s_duration_ms) : w - 24;
     gen_ovl_fill_rect(pixels, w, height, 12, 24, filled, 6, 0xFFF6C66Bu);
 }

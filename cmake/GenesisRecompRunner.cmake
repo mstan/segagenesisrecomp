@@ -74,8 +74,12 @@ set(GENESIS_RUNNER_CORE_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    perf_overlay.c
+    pause_menu.c
+    cheats.c
     audio.c
     glue.c
+    guest_return.c
     runtime_evidence.c
     build_quality.c
     diagnostic_replay.c
@@ -134,6 +138,9 @@ set(GENESIS_RUNNER_RECONCILED_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    perf_overlay.c
+    pause_menu.c
+    cheats.c
     runtime_evidence.c
     build_quality.c
     diagnostic_replay.c
@@ -231,13 +238,6 @@ function(genesisrecomp_runner_target target)
     # fiber_convert_thread() also verifies the policy at startup.
     if(MSVC)
         target_link_options(${target} PRIVATE "/CETCOMPAT:NO")
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
-           CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
-           CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-        # An object without the SHSTK property keeps the whole ELF unmarked,
-        # so glibc never enables shadow stacks for the process.
-        target_compile_options(${target} PRIVATE
-            "$<$<COMPILE_LANGUAGE:C,CXX>:-fcf-protection=none>")
     endif()
     # Page-by-page stack probes for large frames on the game fiber, so a frame
     # bigger than the fiber guard region (FIBER_GUARD_BYTES, fiber_compat.h)

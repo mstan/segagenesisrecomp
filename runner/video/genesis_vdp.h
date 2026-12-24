@@ -182,6 +182,9 @@ void     gvdp_write_data   (GVDP *v, uint16_t value);
 void     gvdp_write_control(GVDP *v, uint16_t value);
 uint16_t gvdp_read_data    (GVDP *v);
 uint16_t gvdp_read_control (GVDP *v);          /* status register             */
+/* Local change: status read with the H-blank flag given by the caller (timed
+ * from the 68K's scanline position); no phantom toggle. See genesis_vdp.c. */
+uint16_t gvdp_read_control_hblank(GVDP *v, int in_hblank);
 
 /* H/V counter read ($C00008). */
 uint16_t gvdp_read_hv_counter(const GVDP *v);
@@ -204,6 +207,12 @@ uint16_t gvdp_peek_status(const GVDP *v);
 uint32_t gvdp_rb_pending_stall(void);
 void     gvdp_rb_set_pending_stall(uint32_t v);
 uint32_t gvdp_consume_68k_stall(GVDP *v);
+/* Local change: charge a 68K data-port write's wait for the VDP write FIFO
+ * (see genesis_vdp.c). Call before gvdp_write_data with the 68K cycle
+ * counter; the wait is added to the stall gvdp_consume_68k_stall returns. */
+void     gvdp_cpu_data_write_timing(GVDP *v, uint32_t now_68k_cycles);
+void     gvdp_rb_fifo(uint32_t *backlog, uint32_t *time);
+void     gvdp_rb_set_fifo(uint32_t backlog, uint32_t time);
 
 /* ---- Always-on VDP event ring ---------------------------------------------
  * Port-level flight recorder: every register write, completed control
@@ -334,7 +343,19 @@ const char *gvdp_plane_implementation(void);
 /* Called by the scheduler at the start of each scanline; advances the H-int
  * counter and sets/clears V-int pending at the vblank boundary. Returns a mask
  * of interrupts that should fire this line. */
-enum { GVDP_IRQ_HBLANK = 1, GVDP_IRQ_VBLANK = 2 };
+/* Local change: GVDP_IRQ_Z80 is the Z80's vblank INT, raised at every vblank
+ * whatever reg 1's V-int enable says (that bit gates the 68K's level 6 only). */
+/* Local change: GVDP_IRQ_HBLANK_PENDING is an H-int counter expiry while
+ * reg 0's IE1 is off. The VDP keeps that request pending and the 68K takes it
+ * as soon as IE1 is set again (Genesis Plus GX's hint_pending works the same
+ * way). Panorama Cotton depends on it: its last per-line H-int turns IE1 off
+ * with reg 10 = 0, the counter keeps expiring, and the V-int's $8014 write
+ * takes one H-int during vblank. Without it the H-int chain starts one H-int
+ * late and its per-line scroll table is applied 11 lines low (streaks and
+ * stray tiles over the stage 1 sky). Callers that do not latch requests may
+ * ignore it. */
+enum { GVDP_IRQ_HBLANK = 1, GVDP_IRQ_VBLANK = 2, GVDP_IRQ_Z80 = 4,
+       GVDP_IRQ_HBLANK_PENDING = 8 };
 unsigned gvdp_begin_scanline(GVDP *v, int line);
 
 #endif /* GENESIS_VDP_H */

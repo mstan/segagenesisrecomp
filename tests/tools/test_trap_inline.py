@@ -119,6 +119,7 @@ void m68k_trap_vector(uint8_t v) { fprintf(stderr,"unexpected trap vector %u\n",
 uint32_t recomp_resolve_ram_trampoline(uint32_t a) { return a; }
 int recomp_dispatch_ram_stub(uint32_t a) { (void)a; return 0; }
 void genesis_log_dispatch_miss(uint32_t a) { fprintf(stderr,"miss %x\n",a); abort(); }
+#include "../tests/tools/guest_runtime_stubs.h"
 void hybrid_jmp_interpret(uint32_t a) { call_by_address(a); }
 void hybrid_call_interpret(uint32_t a) { call_by_address(a); }
 void genesis_log_interior_label_miss(uint32_t a) { genesis_log_dispatch_miss(a); }
@@ -296,8 +297,7 @@ def off_cases(c):
     d, text, out = c.build("off", "")
     c.expect("loader line", "trap_return_detect: on" in out, False)
     c.expect("return detection emitted", "_trap_sp0" in text or "trap_frame_mismatch" in text, False)
-    c.expect("site consumes the RTE as before",
-             "if (g_rte_pending) --g_rte_pending; /* consume the handler's RTE */" in text, True)
+    c.expect("site is a runtime exception", "m68k_trap_exception(" in text, True)
     _, p = c.recompile("bad-value", "", 'trap_return_detect = "yes"')
     c.expect("non-boolean reported", "trap_return_detect must be true or false" in p.stderr, True)
     c.expect("non-boolean: recompile fails", p.returncode != 0, True)

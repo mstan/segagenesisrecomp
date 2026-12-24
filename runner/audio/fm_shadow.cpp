@@ -139,6 +139,7 @@ extern "C" void fm_shadow_write(uint8_t port, uint8_t value) {
     if (!s_enabled) return;
     if (!s_inited) lazy_init();
     if (port <= 3) s_chip->write(port, value);
+    else if (port == 5) s_chip->reset();   /* AUDIO_PORT_FM_RESET */
 }
 
 extern "C" void fm_shadow_advance(uint32_t cycles_master) {

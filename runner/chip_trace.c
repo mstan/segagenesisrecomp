@@ -38,6 +38,7 @@ void chip_trace_dump(const char *path)
 
 typedef struct {
     uint32_t frame, wall, mc, m68k_func, a5, a6, d6;
+    uint32_t ra, a0, d0, d1;        /* 68K return addr (A7[0]) + write operands */
     uint16_t line, pcz;
     uint8_t kind, port, val, pad;
 } ChipEvt;
@@ -63,6 +64,15 @@ void snd_trace_chip(int kind, uint8_t port, uint8_t val)
     e->m68k_func = 0;
 #endif
     e->a5 = g_cpu.A[5]; e->a6 = g_cpu.A[6]; e->d6 = g_cpu.D[6];
+    /* 68K-origin writes: the leaf write helper leaves the JSR return address on
+     * top of the 68K stack, so A7[0] names the caller. D0/D1/A0 are the write
+     * operands (register/data/table pointer). Meaningless for Z80-origin rows. */
+    if (g_snd_pcz == 0xFFFFu) {
+        e->ra = glue_peek32(g_cpu.A[7]) & 0xFFFFFFu;
+        e->a0 = g_cpu.A[0]; e->d0 = g_cpu.D[0]; e->d1 = g_cpu.D[1];
+    } else {
+        e->ra = 0; e->a0 = 0; e->d0 = 0; e->d1 = 0;
+    }
     e->kind  = (uint8_t)kind; e->port = port; e->val = val; e->pad = 0;
 }
 
@@ -81,8 +91,8 @@ void chip_trace_dump(const char *path)
         else
             fprintf(f, "f=%u sl=%u PSG $%02X mc=%u wf=%u pcz=$%04X",
                     e->frame, e->line, e->val, e->mc, e->wall, e->pcz);
-        fprintf(f, " pc68k=$%06X a5=$%08X a6=$%08X d6=$%08X\n",
-                e->m68k_func, e->a5, e->a6, e->d6);
+        fprintf(f, " pc68k=$%06X a5=$%08X a6=$%08X d6=$%08X ra=$%06X a0=$%08X d0=$%02X d1=$%02X\n",
+                e->m68k_func, e->a5, e->a6, e->d6, e->ra, e->a0, e->d0 & 0xFF, e->d1 & 0xFF);
     }
     fclose(f);
     fprintf(stderr, "[CHIP] dumped %u events to %s\n", n, path);

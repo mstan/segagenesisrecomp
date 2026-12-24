@@ -20,6 +20,13 @@ int runner_load_state_file(const char *path);
 #define PANEL_W 640
 #define PANEL_H 448
 #define SLOT_COUNT 9
+
+/* Local change: the browser's parts under the mouse, and what it is over now (local_states_mouse) */
+enum { HIT_NONE, HIT_PICTURE, HIT_LOAD, HIT_SAVE, HIT_BACK };
+static int s_hover_slot = -1, s_hover_part = HIT_NONE;   /* the browser: what the mouse is over */
+#ifndef stv_LOCAL_HISTORY_LIMIT
+#define stv_LOCAL_HISTORY_LIMIT (128u * 1024u * 1024u)
+#endif
 #ifndef GENESIS_LOCAL_HISTORY_LIMIT
 #define GENESIS_LOCAL_HISTORY_LIMIT (128u * 1024u * 1024u)
 #endif
@@ -285,6 +292,15 @@ int genesis_local_states_open_menu(void)
     return 1;
 }
 
+static int s_menu_slot;   /* Local change: the slot last chosen in the browser, for the STATE SLOT */
+void genesis_local_states_select(int slot)
+{
+    if (s_mode != 2) return;
+    s_selected = clamp(slot, 1, SLOT_COUNT) - 1;
+    s_menu_slot = 0;
+}
+int genesis_local_states_menu_slot(void) { return s_menu_slot; }
+
 int genesis_local_states_is_open(void) { return s_mode; }
 int genesis_local_states_selected_slot(void) { return s_selected + 1; }
 
@@ -294,9 +310,10 @@ void genesis_local_states_move(int direction)
     int max = s_mode == 1 ? s_count : SLOT_COUNT;
     int delta = s_mode == 1 ? -direction : direction;
     s_selected = clamp(s_selected + delta, 0, max - 1);
+    if (s_mode == 2) s_menu_slot = s_selected + 1;   /* Local change */
 }
 
-void genesis_local_states_cancel(void) { s_mode = 0; s_selected = 0; }
+void genesis_local_states_cancel(void) { s_mode = 0; s_selected = 0; s_hover_slot = -1; s_hover_part = HIT_NONE; }   /* Local change: hover */
 
 int genesis_local_states_accept(void)
 {
@@ -350,6 +367,109 @@ int genesis_local_states_save(void)
     return 1;
 }
 
+/* ---- Local change: the panel's layout (shared by drawing and the mouse) ----
+ * The family's browser (C:\agent\RUNNER_MENUS.md section 3): a 576x404 box in the middle of the 640x448 panel with
+ * the 8-pixel orange bar, nine cells 177x98 (a 108x81 picture, the slot's name, LOAD and SAVE), BACK at its top right;
+ * outside the box the game shows. The rewind band starts at 276 with the same bar. */
+
+#define BOX_W 576
+#define BOX_H 404
+#define BOX_X ((PANEL_W - BOX_W) / 2)
+#define BOX_Y ((PANEL_H - BOX_H) / 2)
+#define BAR_H 8
+#define CELL_W 177
+#define CELL_H 98
+static int cell_x(int i) { return BOX_X + 14 + (i % 3) * 185; }
+static int cell_y(int i) { return BOX_Y + 58 + (i / 3) * 104; }
+#define PIC_X 5     /* (the picture, inside a slot's box) */
+#define PIC_Y 5
+#define PIC_W 108
+#define PIC_H 81
+#define NAME_X 120
+#define NAME_Y 9
+#define BTN_X 120   /* (LOAD and SAVE, inside a slot's box) */
+#define BTN_W 50
+#define BTN_H 18
+#define LOAD_Y 28
+#define SAVE_Y 52
+#define NOTE_Y 88   /* ("SELECTED") */
+#define BACK_W 60   /* (the browser's BACK, top right) */
+#define BACK_H 20
+#define BACK_X (BOX_X + BOX_W - 14 - BACK_W)
+#define BACK_Y (BOX_Y + 14)
+#define BAND_Y 276
+#define REWIND_X(i) (20 + (i) * 153)
+#define REWIND_Y 334
+#define REWIND_W 141
+#define REWIND_H 99
+
+static int inside(int x, int y, int rx, int ry, int rw, int rh) { return x >= rx && y >= ry && x < rx + rw && y < ry + rh; }
+
+/* The browser: what is at x, y (the slot in *slot, -1 for none) */
+static int browser_hit(int x, int y, int *slot)
+{
+    *slot = -1;
+    if (inside(x, y, BACK_X, BACK_Y, BACK_W, BACK_H)) return HIT_BACK;
+    for (int i = 0; i < SLOT_COUNT; ++i) {
+        const int cx = cell_x(i), cy = cell_y(i);
+        if (!inside(x, y, cx, cy, CELL_W, CELL_H)) continue;
+        *slot = i;
+        if (inside(x, y, cx + BTN_X, cy + LOAD_Y, BTN_W, BTN_H)) return HIT_LOAD;
+        if (inside(x, y, cx + BTN_X, cy + SAVE_Y, BTN_W, BTN_H)) return HIT_SAVE;
+        if (inside(x, y, cx + PIC_X, cy + PIC_Y, PIC_W, PIC_H)) return HIT_PICTURE;
+        return HIT_NONE;
+    }
+    return HIT_NONE;
+}
+
+static void select_slot(int i)
+{
+    if (i == s_selected) return;
+    s_selected = i;
+    s_menu_slot = i + 1;   /* (the slot chosen is the STATE SLOT from now on) */
+    s_status[0] = 0;
+}
+
+int genesis_local_states_mouse(int what, int x, int y)
+{
+    if (s_mode == 2) {
+        int slot, part = browser_hit(x, y, &slot);
+        s_hover_slot = slot;
+        s_hover_part = part;
+        switch (what) {
+        case LS_MOUSE_BACK: genesis_local_states_cancel(); return 0;
+        case LS_MOUSE_WHEEL_UP: genesis_local_states_move(-1); return 0;
+        case LS_MOUSE_WHEEL_DOWN: genesis_local_states_move(1); return 0;
+        case LS_MOUSE_MOVE:
+            if (slot >= 0) select_slot(slot);
+            return 0;
+        case LS_MOUSE_CLICK:
+            if (part == HIT_BACK) { genesis_local_states_cancel(); return 0; }
+            if (slot < 0) return 0;
+            select_slot(slot);
+            if (part == HIT_SAVE) { genesis_local_states_save(); return 0; }
+            if (part == HIT_LOAD || part == HIT_PICTURE) return genesis_local_states_accept();
+            return 0;
+        default: return 0;
+        }
+    }
+    if (s_mode == 1) {
+        if (what == LS_MOUSE_BACK) { genesis_local_states_cancel(); return 0; }
+        if (what == LS_MOUSE_WHEEL_UP) { genesis_local_states_move(-1); return 0; }   /* (older) */
+        if (what == LS_MOUSE_WHEEL_DOWN) { genesis_local_states_move(1); return 0; }
+        if (what != LS_MOUSE_CLICK) return 0;
+        const int shown = s_count < 4 ? s_count : 4;
+        for (int i = 0; i < shown; ++i) {
+            if (!inside(x, y, REWIND_X(i), REWIND_Y, REWIND_W, REWIND_H)) continue;
+            const int index = clamp(s_selected + (shown - 1 - i), 0, s_count - 1);
+            if (index == s_selected) return genesis_local_states_accept();
+            s_selected = index;
+            return 0;
+        }
+    }
+    return 0;
+}
+
 static void rect(int x, int y, int w, int h, uint32_t c)
 { gen_ovl_fill_rect(s_panel, PANEL_W, PANEL_H, x, y, w, h, c); }
 static void border(int x, int y, int w, int h, uint32_t c)
@@ -367,34 +487,49 @@ static void thumb(int x, int y, int w, int h, const uint32_t *src)
 int genesis_local_states_overlay(const uint32_t **pixels, int *width, int *height)
 {
     if (!s_mode) return 0;
-    memset(s_panel, 0, sizeof s_panel);
-    const uint32_t gold = 0xFFF6C66Bu, white = 0xFFF2F1EAu;
+    memset(s_panel, 0, sizeof s_panel);   /* (transparent: the game shows around the box, and above the rewind band) */
+    const uint32_t gold = 0xFFF6C66Bu, white = 0xFFF2F1EAu, navy = 0xFF101A31u, orange = 0xFFB66937u,
+                   cell = 0xFF23324Cu, edge = 0xFF556481u, hot_fill = 0xFF3E5A88u, button = 0xFF2C3D5Cu,
+                   no_picture = 0xFF17243Cu, dim = 0xFF6F7C96u, strip_edge = 0xFF7483A0u;
     if (s_mode == 2) {
-        rect(0, 0, PANEL_W, PANEL_H, 0xFF101A31u);
-        rect(0, 0, PANEL_W, 9, 0xFFB66937u);
-        label(22, 20, "SAVE STATES", gold, 2);
-        label(23, 44, "SELECT A SLOT  |  ENTER LOADS  |  S SAVES  |  ESC BACK", white, 1);
+        rect(BOX_X, BOX_Y, BOX_W, BOX_H, navy);
+        rect(BOX_X, BOX_Y, BOX_W, BAR_H, orange);
+        label(BOX_X + 14, BOX_Y + 16, "SAVE STATES", gold, 2);
+        label(BOX_X + 14, BOX_Y + 38, "CHOOSE A SLOT | ENTER/A/CLICK LOADS | S/X SAVES | ESC/B BACK", white, 1);
+        {
+            const int hot = s_hover_part == HIT_BACK;
+            rect(BACK_X, BACK_Y, BACK_W, BACK_H, hot ? hot_fill : cell);
+            border(BACK_X, BACK_Y, BACK_W, BACK_H, hot ? gold : edge);
+            label(BACK_X + (BACK_W - 32) / 2, BACK_Y + 6, "BACK", hot ? gold : white, 1);
+        }
         for (int i = 0; i < SLOT_COUNT; ++i) {
-            int col = i % 3, row = i / 3;
-            int x = 20 + col * 207, y = 68 + row * 116;
-            rect(x, y, 194, 107, 0xFF23324Cu);
-            border(x, y, 194, 107, i == s_selected ? gold : 0xFF556481u);
+            int x = cell_x(i), y = cell_y(i);
+            rect(x, y, CELL_W, CELL_H, cell);
+            border(x, y, CELL_W, CELL_H, i == s_selected ? gold : edge);
             if (s_slot_exists[i] && s_slot_has_thumb[i])
-                thumb(x + 6, y + 5, 120, 84, s_slot_thumb[i]);
+                thumb(x + PIC_X, y + PIC_Y, PIC_W, PIC_H, s_slot_thumb[i]);
             else {
-                rect(x + 6, y + 5, 120, 84, 0xFF17243Cu);
-                label(x + 43, y + 44, s_slot_exists[i] ? "SAVED" : "EMPTY", white, 1);
+                const char *what = s_slot_exists[i] ? "SAVED" : "EMPTY";
+                rect(x + PIC_X, y + PIC_Y, PIC_W, PIC_H, no_picture);
+                label(x + PIC_X + (PIC_W - 40) / 2, y + PIC_Y + PIC_H / 2 - 4, what, white, 1);
             }
             char name[20];
             snprintf(name, sizeof name, "SLOT %d", i + 1);
-            label(x + 132, y + 12, name, gold, 1);
-            label(x + 132, y + 33, s_slot_exists[i] ? "LOAD" : "NEW", white, 1);
-            if (i == s_selected) label(x + 8, y + 94, "SELECTED", gold, 1);
+            label(x + NAME_X, y + NAME_Y, name, gold, 1);
+            for (int b = 0; b < 2; ++b) {   /* LOAD (dim on an empty slot), SAVE */
+                const int by = y + (b ? SAVE_Y : LOAD_Y), hot = s_hover_slot == i && s_hover_part == (b ? HIT_SAVE : HIT_LOAD);
+                const int live = b || s_slot_exists[i];
+                rect(x + BTN_X, by, BTN_W, BTN_H, hot && live ? hot_fill : button);
+                border(x + BTN_X, by, BTN_W, BTN_H, hot && live ? gold : edge);
+                label(x + BTN_X + (BTN_W - 32) / 2, by + (BTN_H - 8) / 2 + 1, b ? "SAVE" : "LOAD",
+                      !live ? dim : hot ? gold : white, 1);
+            }
+            if (i == s_selected) label(x + PIC_X, y + NOTE_Y, "SELECTED", gold, 1);
         }
-        if (s_status[0]) label(22, 421, s_status, gold, 1);
+        if (s_status[0]) label(BOX_X + 14, BOX_Y + BOX_H - 16, s_status, gold, 1);
     } else {
-        rect(0, 276, PANEL_W, 172, 0xEC101A31u);
-        rect(0, 276, PANEL_W, 3, gold);
+        rect(0, BAND_Y, PANEL_W, PANEL_H - BAND_Y, 0xEC101A31u);
+        rect(0, BAND_Y, PANEL_W, BAR_H, orange);   /* the pause menu's top bar (RUNNER_MENUS.md: one header everywhere) */
         label(20, 288, "REWIND", gold, 2);
         char info[64];
         snprintf(info, sizeof info, "%.1F SECONDS BACK  |  LEFT OLDER  RIGHT NEWER",
@@ -404,11 +539,11 @@ int genesis_local_states_overlay(const uint32_t **pixels, int *width, int *heigh
         for (int i = 0; i < shown; ++i) {
             int index = clamp(s_selected + (shown - 1 - i), 0, s_count - 1);
             LocalSnap *snap = snap_at(index);
-            int x = 20 + i * 153;
-            if (snap) thumb(x, 334, 141, 99, snap->thumb);
-            border(x, 334, 141, 99, index == s_selected ? gold : 0xFF7483A0u);
+            int x = REWIND_X(i);
+            if (snap) thumb(x, REWIND_Y, REWIND_W, REWIND_H, snap->thumb);
+            border(x, REWIND_Y, REWIND_W, REWIND_H, index == s_selected ? gold : strip_edge);
         }
-        label(20, 436, "ENTER RESTORE  |  ESC CANCEL", white, 1);
+        label(20, 436, "ENTER/A/CLICK GOES BACK  |  WHEEL MOVES  |  ESC/B/RIGHT CLICK CANCELS", white, 1);
     }
     *pixels = s_panel;
     *width = PANEL_W;
