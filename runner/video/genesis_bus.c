@@ -80,9 +80,15 @@ extern uint32_t g_68k_stamp_rebase;
 static uint32_t s_hblank_line_base;      /* counter value at this line's start */
 static uint32_t s_hblank_last_read;      /* counter value at the previous read */
 static int      s_hblank_have_read;
+/* Set once the machine marks its scanlines. The Sega CD and 32X machines share
+ * this bus but keep their own clocks and leave g_audio_cycle_counter at 0:
+ * read against that, the flag never changes and every data-port write looks
+ * like a full FIFO. They keep the toggle and pay no FIFO wait. */
+static int      s_68k_position_known;
 
 void gbus_hblank_mark_line(uint32_t cycles_into_line)
 {
+    s_68k_position_known = 1;
     s_hblank_line_base = g_audio_cycle_counter - cycles_into_line;
     s_hblank_have_read = 0;   /* the fallback compares reads within one line only,
                                * so rewind and replay re-derive it from the line */
@@ -90,6 +96,7 @@ void gbus_hblank_mark_line(uint32_t cycles_into_line)
 
 static uint16_t vdp_status_read(GenesisBus *b)
 {
+    if (!s_68k_position_known) return gvdp_read_control(b->vdp);
     const uint32_t now = g_audio_cycle_counter;
     if (s_hblank_have_read && now == s_hblank_last_read)
         return gvdp_read_control(b->vdp);
@@ -523,7 +530,8 @@ void gbus_write16(GenesisBus *b, uint32_t a, uint16_t v)
     if (a >= 0xC00000u && a < 0xC00010u) {                          /* VDP      */
         if (a < 0xC00004u) {
             /* Local change: wait for a VDP write FIFO entry. */
-            gvdp_cpu_data_write_timing(b->vdp, g_audio_cycle_counter);
+            if (s_68k_position_known)
+                gvdp_cpu_data_write_timing(b->vdp, g_audio_cycle_counter);
             gvdp_write_data(b->vdp, v);
         }
         else if (a < 0xC00008u) gvdp_write_control(b->vdp, v);
