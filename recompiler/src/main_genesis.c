@@ -225,6 +225,14 @@ int main(int argc, char *argv[]) {
         else if (strcmp(argv[i], "--fail-on-unsupported") == 0) fail_on_unsupported = true;
         else if (strcmp(argv[i], "--dump-functions") == 0 && i+1 < argc)
             codegen_set_dump_functions_path(argv[++i]);
+        else {
+            bool needs_value = strcmp(argv[i], "--game") == 0 ||
+                               strcmp(argv[i], "--output-dir") == 0 ||
+                               strcmp(argv[i], "--dump-functions") == 0;
+            fprintf(stderr, "[GenesisRecomp] %s '%s'\n",
+                    needs_value ? "missing value for option" : "unknown option", argv[i]);
+            return 1;
+        }
     }
 
     if (reverse_debug)
