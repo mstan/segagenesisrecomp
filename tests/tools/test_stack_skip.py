@@ -61,6 +61,7 @@ int recomp_dispatch_ram_stub(uint32_t a) {
     }
     return 0;
 }
+void m68k_illegal_trap(uint32_t pc,uint16_t op) { fprintf(stderr,"illegal %x at %x\n",op,pc); abort(); }
 void genesis_log_dispatch_miss(uint32_t a) { fprintf(stderr,"miss %x\n",a); abort(); }
 void hybrid_jmp_interpret(uint32_t a) { call_by_address(a); }
 void hybrid_call_interpret(uint32_t a) { call_by_address(a); }

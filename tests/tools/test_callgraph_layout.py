@@ -31,7 +31,7 @@ def main():
         cold=[0x1000+n*0x100 for n in range(64)]
         for pc in cold:rom[pc:pc+130]=bytes.fromhex('4e71')*64+bytes.fromhex('4e75')
         (root/'test.bin').write_bytes(rom)
-        config=CONFIG.replace('0x200, 0x240, 0x280, 0x2C0, 0x2E0, 0x2F0',','.join(hex(pc) for pc in [0x200,0x300,0x320,*cold]))
+        config=CONFIG.replace('0x200, 0x240, 0x280, 0x2C0, 0x2E0, 0x320',','.join(hex(pc) for pc in [0x200,0x300,0x320,*cold]))
         (root/'game.toml').write_text(config,encoding='utf8')
         run([args.recompiler.resolve(),'test.bin','--game','game.toml','--output-dir','generated'],root)
         bodies,parts=definitions(root/'generated');assert len(bodies)==67

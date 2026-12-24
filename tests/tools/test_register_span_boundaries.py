@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='genesis-register-boundaries-') as temp:
     code=bytes.fromhex('7001 06400001 7203 d141 41e80008 43e80004 3400 4e75')
     image[0x200:0x200+len(code)]=code
     (root/'test.bin').write_bytes(image)
-    (root/'game.toml').write_text(CONFIG.replace('extra = [0x200, 0x240, 0x280, 0x2C0, 0x2E0, 0x2F0]','extra = [0x200]'))
+    (root/'game.toml').write_text(CONFIG.replace('extra = [0x200, 0x240, 0x280, 0x2C0, 0x2E0, 0x320]','extra = [0x200]'))
     harness=HARNESS[:HARNESS.index('int main(')]
     harness=harness.replace('#include "game_spec.h"','#include "game_spec.h"\n#include "native_register_budget.h"')
     harness=harness.replace('void glue_check_vblank(void) { abort(); }',

@@ -44,7 +44,7 @@ def main():
         (td/"harness.c").write_text(HOOK_HARNESS)
         for split in (False,True):
             site=0x282 if split else 0x242
-            config=CONFIG.replace("0x2C0, 0x2E0, 0x2F0", "0x284")
+            config=CONFIG.replace("0x2C0, 0x2E0, 0x320", "0x284")
             config+=f'\n[[widescreen_site]]\naddr = {site}\nkind = "game_hook"\n'
             (td/"game.toml").write_text(config)
             rom=bytearray(b"\xff"*0x400)

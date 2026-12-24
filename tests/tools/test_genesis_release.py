@@ -85,6 +85,11 @@ foreach ($file in Get-ChildItem -LiteralPath $Root -Filter '*.bad' -File) {
             root = Path(work)
             source = root / "source"; source.mkdir()
             stage = root / "stage"; stage.mkdir()
+            for profile, rings in (("release", "OFF"), ("quick", "ON")):
+                build = root / ("build" if profile == "release" else profile); build.mkdir()
+                (build / "CMakeCache.txt").write_text(
+                    f"GENESIS_BUILD_PROFILE:STRING={profile}\nGENESIS_DEBUG_RINGS:BOOL={rings}\n"
+                    "GENESIS_EXECUTION_PROFILE:STRING=hle\nCMAKE_BUILD_TYPE:STRING=Release\n")
             pe(stage / "Game.exe", ["SDL2.dll", "VCRUNTIME140.dll", "api-ms-win-core-test.dll"])
             pe(source / "SDL2.dll", ["helper.dll"])
             pe(source / "helper.dll")
@@ -100,20 +105,26 @@ if ($added.Count -ne 3) { throw "Transitive closure differs: $added" }
 if ((Assert-RuntimeDllClosure -StageDir $stage) -ne 4) { throw 'Expected four PE files' }
 if (Test-SystemDll -Name 'vccorlib140.dll') { throw 'VC runtime classified as OS' }
 $zip = Join-Path $Root 'Game.zip'
-Write-GenesisReleaseArchive -StageDir $stage -Archive $zip
+$build = Join-Path $Root 'build'
+$quick = Join-Path $Root 'quick'
+Write-GenesisReleaseArchive -BuildDir $build -StageDir $stage -Archive $zip
 # Replacing an already verified archive is supported.
-Write-GenesisReleaseArchive -StageDir $stage -Archive $zip
+Write-GenesisReleaseArchive -BuildDir $build -StageDir $stage -Archive $zip
+$rejected = ''
+try { Write-GenesisReleaseArchive -BuildDir $quick -StageDir $stage -Archive (Join-Path $Root 'quick.zip') }
+catch { $rejected = "$_" }
+if ($rejected -notmatch 'Release packaging refused') { throw "Accepted a quick build: $rejected" }
 $z = [IO.Compression.ZipFile]::OpenRead($zip)
 try { if ($z.Entries.Count -ne 4) { throw 'Archive differs from dependency-closed stage' } }
 finally { $z.Dispose() }
 foreach ($name in @('settings.ini', 'progress.srm', 'capture.replay.json', 'rom-Game.cfg')) {
   $bad = Join-Path $stage $name
   [IO.File]::WriteAllText($bad, 'private')
-  $rejected = $false
-  try { Write-GenesisReleaseArchive -StageDir $stage -Archive (Join-Path $Root 'bad.zip') }
-  catch { $rejected = $true }
+  $rejected = ''
+  try { Write-GenesisReleaseArchive -BuildDir $build -StageDir $stage -Archive (Join-Path $Root 'bad.zip') }
+  catch { $rejected = "$_" }
   Remove-Item -LiteralPath $bad
-  if (-not $rejected) { throw "Accepted forbidden file: $name" }
+  if ($rejected -notmatch 'Forbidden release file') { throw "Accepted forbidden file: ${name}: $rejected" }
 }
 $helper = Join-Path $stage 'helper.dll'
 $bytes = [IO.File]::ReadAllBytes($helper)
