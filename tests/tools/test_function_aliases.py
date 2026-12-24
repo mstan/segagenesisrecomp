@@ -128,8 +128,7 @@ level_modes = []
         assert "{ 0x000200u, func_000200 }" in dispatch
         assert "{ 0x000208u, func_000208 }" in dispatch
         if args.cc or args.cmake:
-            harness=HARNESS.split('int main(')[0]+'''void m68k_illegal_trap(uint32_t pc,uint16_t op){(void)pc;(void)op;abort();}
-int main(void){
+            harness=HARNESS.split('int main(')[0]+'''int main(void){
  g_cpu.A[7]=0xfffe00;g_cpu.SR=0x2700;g_cpu.D[0]=99;recomp_call_addr(0x240);
  if(g_cpu.D[0]!=99||g_cpu.D[3]!=42||g_cpu.A[7]!=0xfffe00||pending||!g_native_direct_calls){fprintf(stderr,"alias D0=%u D3=%u SP=%x pending=%d calls=%llu\\n",g_cpu.D[0],g_cpu.D[3],g_cpu.A[7],pending,(unsigned long long)g_native_direct_calls);return 1;}return 0;}
 '''

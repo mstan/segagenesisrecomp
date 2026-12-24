@@ -63,6 +63,21 @@ int main(void) {
     CHECK(rom.initial_pc == 0x00000200u, "initial PC parsed big-endian");
     rom_free(&rom);
 
+    /* A top byte of 0x80 or more must decode without shifting into int's sign bit. */
+    const char *high_path = "rom_parser_high.tmp.bin";
+    uint8_t high[0x400];
+    make_valid_rom(high, sizeof(high));
+    high[0] = 0xFF; high[1] = 0xFF; high[2] = 0x00; high[3] = 0x00;
+    high[4] = 0xC0; high[5] = 0x00; high[6] = 0x02; high[7] = 0x00;
+    CHECK(write_file(high_path, high, sizeof(high)), "write high-byte vector fixture");
+    memset(&rom, 0, sizeof(rom));
+    CHECK(rom_parse(high_path, &rom), "ROM with high-byte vectors is accepted");
+    CHECK(rom.initial_sp == 0xFFFF0000u, "initial SSP with a high top byte");
+    CHECK(rom.initial_pc == 0xC0000200u, "initial PC with a high top byte");
+    CHECK(rom_read32(&rom, 0) == 0xFFFF0000u, "rom_read32 with a high top byte");
+    CHECK(rom_read32(&rom, 4) == 0xC0000200u, "rom_read32 of the PC vector");
+    rom_free(&rom);
+
     memset(&rom, 0, sizeof(rom));
     CHECK(!rom_parse(html_path, &rom), "HTML saved as .bin is rejected");
     CHECK(rom.rom_data == NULL, "failed parse leaves no ROM allocation");
@@ -70,6 +85,7 @@ int main(void) {
 
     remove(valid_path);
     remove(html_path);
+    remove(high_path);
 
     return g_failures ? 1 : 0;
 }

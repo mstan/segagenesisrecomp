@@ -321,6 +321,9 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME expansion_generation COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_expansion_generation.py"
             --recompiler "$<TARGET_FILE:GenesisRecomp>")
+        add_test(NAME cli_strict COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_cli_strict.py"
+            --recompiler "$<TARGET_FILE:GenesisRecomp>")
     endif()
     add_test(NAME generated_input_paths COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_generated_paths.py"

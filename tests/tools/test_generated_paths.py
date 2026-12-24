@@ -1,7 +1,7 @@
 """Configure the real generated-source helper with caller-owned and legacy inputs.
 
-No ROM, native compiler or game fixture is required; this checks the shared
-build contract using a synthetic imported generator, without running it.
+No ROM or game fixture is required; the build profile checks the configured
+compiler, so C and C++ are enabled. This checks the shared build contract using a synthetic imported generator, without running it.
 """
 import argparse
 from pathlib import Path
@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='genesis caller paths ') as temp:
         (game / 'game.toml').write_text('[game]\noutput_prefix="fixture"\n')
         game_argument = game.as_posix() if mode == 'absolute' else 'fixture'
         (consumer / 'CMakeLists.txt').write_text(
-            'cmake_minimum_required(VERSION 3.16)\nproject(PathContract NONE)\n'
+            'cmake_minimum_required(VERSION 3.16)\nproject(PathContract C CXX)\n'
             'add_executable(GenesisRecomp IMPORTED GLOBAL)\n'
             f'set_target_properties(GenesisRecomp PROPERTIES IMPORTED_LOCATION "{root.as_posix()}/not-run.exe")\n'
             f'set(RECOMP_ROOT "{framework.as_posix()}")\n'
