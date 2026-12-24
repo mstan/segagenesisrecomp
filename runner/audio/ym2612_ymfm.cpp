@@ -251,6 +251,8 @@ extern "C" void ym2612_write(uint8_t port, uint8_t value) {
      * exactly ymfm::ym2612::write()'s offset convention. */
     if (port <= 3)
         s_chip->write(port, value);
+    else if (port == 5)     /* AUDIO_PORT_FM_RESET: /IC pulled low */
+        s_chip->reset();
 }
 
 extern "C" size_t ym2612_render(int16_t *out, size_t sample_count) {

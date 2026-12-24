@@ -60,6 +60,8 @@ typedef struct GenesisScanlineProducer {
 } GenesisScanlineProducer;
 
 void machine_init(void);
+/* Local change: set the console region register from the cartridge header (after g_rom is loaded). */
+void machine_apply_header_region(void);
 void machine_set_pad(int port, uint16_t buttons);  /* GPAD_* bits (12)         */
 void machine_set_pad_type(int port, int six_button); /* 0 = 3-btn, 1 = 6-btn  */
 
@@ -87,6 +89,10 @@ int    machine_rb_load(const void *src, size_t len);
 void machine_z80_sync_to(uint32_t master_now);
 /* Monotonic executed-Z80-cycle count (progress witness, not simulation). */
 uint64_t machine_z80_progress(void);
+/* Local change: Z80 vblank IRQs asserted ahead of the scheduler (guest state).
+ * See machine_z80_sync_to. */
+uint32_t machine_z80_irq_early(void);
+void machine_z80_set_irq_early(uint32_t n);
 /* Process lifetime real interpreted instructions; excludes HALT refreshes. */
 uint64_t machine_z80_interpreted_instructions(void);
 /* [Z80-SYNC] counters: calls, runs, cycles run, halted advances, IRQ caps,

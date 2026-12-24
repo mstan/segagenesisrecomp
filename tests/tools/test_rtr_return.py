@@ -279,6 +279,7 @@ def alias_image():
 
 HARNESS = r'''
 #include "genesis_runtime.h"
+#include "guest_return.h"
 #include "game_spec.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -303,7 +304,7 @@ void m68k_write32(uint32_t a,uint32_t v) { m68k_write16(a,v>>16);m68k_write16(a+
 void recomp_push_return(uint32_t a) { g_cpu.A[7]-=4;m68k_write32(g_cpu.A[7],a); }
 /* "interrupt" / "debug-hook" runs: enter the generated handler at isr_addr as the
  * runner's glue does: save the CPU and the split delta, push a 6-byte frame
- * below A7, clear pending, call, clear pending, restore. The handler counts at
+ * below A7, give the handler its own RTE flag, call, restore. The handler counts at
  * $FF9000 once its own subroutine has returned into it. */
 static int irq_mode;   /* 1: at every cycle check, 2: from the block hook */
 static uint32_t isr_addr, isr_calls, in_isr, pc_want = 1u, pc_seen;
@@ -313,9 +314,11 @@ static void deliver(void) {
     in_isr = 1;
     M68KState saved = g_cpu; int split = g_split_sp_popped; g_split_sp_popped = 0;
     g_cpu.A[7] -= 6u; m68k_write16(g_cpu.A[7], g_cpu.SR); m68k_write32(g_cpu.A[7] + 2u, 0x00DEAD00u);
-    pending = 0; isr_calls++;
+    /* As own_deliver_vint: the handler raises its own flag, so a TRAP it interrupted keeps its. */
+    static int isr_pending; int *flag = g_rte_pending_ptr, *mark = genesis_rte_mark(NULL);
+    isr_pending = 0; g_rte_pending_ptr = &isr_pending; isr_calls++;
     recomp_call_addr(isr_addr);
-    pending = 0; g_cpu = saved; g_split_sp_popped = split;
+    g_rte_pending_ptr = flag; (void)genesis_rte_mark(mark); g_cpu = saved; g_split_sp_popped = split;
     in_isr = 0;
 }
 void glue_check_vblank(void) { if (irq_mode != 1) abort(); deliver(); }
@@ -330,6 +333,7 @@ void m68k_illegal_trap(uint32_t pc, uint16_t op) { fprintf(stderr,"illegal $%X a
 uint32_t recomp_resolve_ram_trampoline(uint32_t a) { return a; }
 int recomp_dispatch_ram_stub(uint32_t a) { (void)a; return 0; }
 void genesis_log_dispatch_miss(uint32_t a) { fprintf(stderr,"miss %x\n",a); abort(); }
+#include "../tests/tools/guest_runtime_stubs.h"
 void hybrid_jmp_interpret(uint32_t a) { call_by_address(a); }
 void hybrid_call_interpret(uint32_t a) { call_by_address(a); }
 void genesis_log_interior_label_miss(uint32_t a) { genesis_log_dispatch_miss(a); }

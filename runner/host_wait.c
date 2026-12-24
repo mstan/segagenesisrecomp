@@ -74,3 +74,14 @@ void genesis_host_park_until(uint64_t deadline, uint64_t frequency)
         now = SDL_GetPerformanceCounter();
     }
 }
+
+void genesis_host_frame_priority(int on)
+{
+    static int s_raised;
+    on = on != 0;
+    /* With few cores, what this would hold back is work the game needs. */
+    if (on == s_raised || SDL_GetCPUCount() < 4) return;
+    s_raised = on;
+    /* Refused without privileges on some systems: pacing then works as before. */
+    (void)SDL_SetThreadPriority(on ? SDL_THREAD_PRIORITY_TIME_CRITICAL : SDL_THREAD_PRIORITY_NORMAL);
+}

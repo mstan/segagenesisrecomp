@@ -15,14 +15,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <io.h>
+#include <direct.h>  /* _mkdir, for the title screen's .titlescreen folder */
 #endif
 #ifndef _WIN32
+#include <sys/stat.h> /* mkdir, for the title screen's .titlescreen folder */
 #include <unistd.h>   /* readlink, ssize_t â€” exe-dir resolution + popen picker */
 #ifdef __ANDROID__
 #include <dirent.h>   /* ROM scan of the app files dir (no file dialogs) */
@@ -48,7 +51,11 @@
 #include "runtime_evidence.h"
 #include "local_states.h"
 #include "load_hold.h"
+#include "overlay_draw.h"     /* Local change: draw_notice */
 #include "gamepad.h"
+#include "pause_menu.h"   /* Local change: in-game ESC menu */
+#include "perf_overlay.h" /* Local change: performance overlay (F10) */
+#include "cheats.h"       /* Local change: cheats/<game>.cht */
 #include "diagnostic_replay.h"
 #include "console_capture.h"
 #include "online_diagnostics.h"
@@ -111,6 +118,75 @@ static void draw_load_hold(SDL_Renderer *renderer)
     int height = width * GENESIS_LOAD_HOLD_HEIGHT / GENESIS_LOAD_HOLD_WIDTH;
     SDL_Rect dst = {(w - width) / 2, h - height - 8, width, height};
     SDL_RenderCopy(renderer, s_load_hold_texture, NULL, &dst);
+}
+
+/* ---- Local change: a message in the bottom left corner -------------------
+ * Saved and loaded states, for two seconds, in the output's own pixels. */
+static char s_notice[96];
+static Uint32 s_notice_until;
+static SDL_Texture *s_notice_texture;
+static SDL_Renderer *s_notice_renderer;
+static int s_notice_w, s_notice_h, s_notice_stale;
+
+static void runner_notice(const char *text)
+{
+    snprintf(s_notice, sizeof s_notice, "%s", text);
+    s_notice_until = SDL_GetTicks() + 2000;
+    s_notice_stale = 1;
+}
+
+/* "<done> <slot>", from the number in a native_save_N.bin path. */
+static void runner_state_notice(const char *done, const char *path)
+{
+    char text[96];
+    const char *name = strstr(path, "native_save_");
+    int slot = name ? atoi(name + 12) : 0;
+    if (slot > 0) snprintf(text, sizeof text, "%s slot %d", done, slot);
+    else snprintf(text, sizeof text, "%s state", done);
+    runner_notice(text);
+}
+
+static void draw_notice(SDL_Renderer *renderer)
+{
+    if (!s_notice[0]) return;
+    /* A texture goes with its renderer. */
+    if (s_notice_renderer != renderer) {
+        s_notice_texture = NULL; s_notice_renderer = renderer; s_notice_stale = 1;
+    }
+    int expired = (Sint32)(SDL_GetTicks() - s_notice_until) >= 0;
+    if ((expired || s_notice_stale) && s_notice_texture) {
+        SDL_DestroyTexture(s_notice_texture);
+        s_notice_texture = NULL;
+    }
+    if (expired) { s_notice[0] = 0; return; }
+    int lw = 0, lh = 0, ow = 0, oh = 0;
+    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    if (s_notice_stale) {
+        s_notice_stale = 0;
+        int scale = (oh + 270) / 540;
+        if (scale < 1) scale = 1;
+        gen_ovl_notice_size(s_notice, scale, &s_notice_w, &s_notice_h);
+        while (scale > 1 && s_notice_w > ow)
+            gen_ovl_notice_size(s_notice, --scale, &s_notice_w, &s_notice_h);
+        uint32_t *pixels = (uint32_t *)malloc((size_t)s_notice_w * s_notice_h * 4);
+        if (pixels) {
+            gen_ovl_draw_notice(pixels, s_notice_w, s_notice_h, s_notice, scale);
+            s_notice_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                                 SDL_TEXTUREACCESS_STATIC, s_notice_w, s_notice_h);
+            if (s_notice_texture) {
+                SDL_UpdateTexture(s_notice_texture, NULL, pixels, s_notice_w * 4);
+                SDL_SetTextureBlendMode(s_notice_texture, SDL_BLENDMODE_BLEND);
+            }
+            free(pixels);
+        }
+    }
+    if (s_notice_texture) {
+        SDL_Rect dst = {oh / 60, oh - s_notice_h - oh / 60, s_notice_w, s_notice_h};
+        SDL_RenderCopy(renderer, s_notice_texture, NULL, &dst);
+    }
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, lw, lh);
 }
 
 /* =========================================================================
@@ -363,7 +439,6 @@ typedef struct RuntimeUiContext {
     int view_mode;
 } RuntimeUiContext;
 static RuntimeUiContext s_runtime_ui;
-static int s_quickstate_slot=1;
 int runner_save_state_file(const char *path);
 int runner_load_state_file(const char *path);
 static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
@@ -395,7 +470,7 @@ static int runtime_ui_get(void *p, const RecompRuntimeUiItem *i, int *out) {
     else if (!strcmp(i->key,"mods.widescreen.aspect")) *out = g_app_config.custom_aspect;
     else if (!strcmp(i->key,"video.presentation_rate")) *out=app_config_presentation_index(g_app_config.presentation_rate);
     else if (!strcmp(i->key,"audio.bypass_filter")) *out=g_app_config.audio_filter_bypass;
-    else if (!strcmp(i->key,"states.slot")) *out = s_quickstate_slot;
+    else if (!strcmp(i->key,"states.slot")) *out = g_app_config.state_slot;
     else if (!strcmp(i->key,"video.internal_resolution")) {
         *out=0;for(int n=0;n<7;++n)if(s_hd_scales[n]==g_app_config.internal_scale)*out=n;
     }
@@ -407,7 +482,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
         if(v<0||v>6)return 0;
         g_app_config.internal_scale=s_hd_scales[v];return 1;
     }
-    if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; s_quickstate_slot=v; return 1; }
+    if (!strcmp(i->key,"states.slot")) { if (v<1 || v>9) return 0; g_app_config.state_slot=v; return 1; }
     if(!strcmp(i->key,"audio.bypass_filter")) {
         g_app_config.audio_filter_bypass=v!=0;audio_mixer_set_filter_bypass(v);return 1;
     }
@@ -459,7 +534,7 @@ static int runtime_ui_action(void *p, const RecompRuntimeUiItem *i) {
     RuntimeUiContext *c = (RuntimeUiContext *)p;
     if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_RESUME)) { recomp_runtime_ui_close(c->ui); return 1; }
     if (g_game_spec.state_size && (!strcmp(i->key,"states.save") || !strcmp(i->key,"states.load"))) {
-        char path[32]; snprintf(path,sizeof path,"native_save_%d.bin",s_quickstate_slot);
+        char path[32]; snprintf(path,sizeof path,"native_save_%d.bin",g_app_config.state_slot);
         int ok=!strcmp(i->key,"states.save")?runner_save_state_file(path):runner_load_state_file(path);
         if (ok) recomp_runtime_ui_close(c->ui);
         return ok;
@@ -643,6 +718,36 @@ static int display_logical_width(void)
      * Keep screenshots/hashes at 256 pixels; presentation fills the same
      * logical screen as H40. Expanded game-owned canvases retain their width. */
     return s_screen_width == 256 ? 320 : s_screen_width;
+}
+
+/* Local change: in fullscreen, hide the mouse cursor after MOUSE HIDE seconds
+ * (pause menu, Display; settings.ini [menu] mouse_hide, 1-10, default 8)
+ * without mouse activity; moving the mouse, a button or the wheel shows it
+ * again, as does leaving fullscreen. (The ESC menu and the state browser take the mouse.)
+ * Call with each polled event, and once per frame with ev == NULL. */
+#define CURSOR_AUTOHIDE_MS ((Uint32)(g_app_config.mouse_hide < 1 ? 1 : g_app_config.mouse_hide) * 1000u)
+static void cursor_autohide_update(SDL_Window *window, const SDL_Event *ev)
+{
+    static Uint32 s_last_activity = 0;
+    static int s_hidden = 0;
+    Uint32 now = SDL_GetTicks();
+    if (!s_last_activity) s_last_activity = now;
+    if (ev) {
+        if (ev->type == SDL_MOUSEMOTION || ev->type == SDL_MOUSEBUTTONDOWN ||
+            ev->type == SDL_MOUSEBUTTONUP || ev->type == SDL_MOUSEWHEEL) {
+            s_last_activity = now;
+            if (s_hidden) { SDL_ShowCursor(SDL_ENABLE); s_hidden = 0; }
+        }
+        return;
+    }
+    int fullscreen = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!fullscreen) {
+        if (s_hidden) { SDL_ShowCursor(SDL_ENABLE); s_hidden = 0; }
+        s_last_activity = now;   /* entering fullscreen starts a fresh timeout */
+    } else if (!s_hidden && (Uint32)(now - s_last_activity) >= CURSOR_AUTOHIDE_MS) {
+        SDL_ShowCursor(SDL_DISABLE);
+        s_hidden = 1;
+    }
 }
 
 static void update_render_logical_size(SDL_Renderer *renderer)
@@ -1423,7 +1528,100 @@ static const char OWN_SAVE_MAGIC[8] = "GROWNS4\0";
 #include "host_state.h"
 #include "genesis_stage.h"
 
-int runner_save_state_file(const char *path)
+/* Local change: same-session exact states for games without a resume point.
+ * The GROWNS2 container restores CPU, RAM and chips but not where the
+ * recompiled code is in its native call chain; a game that maps no resume PC
+ * (every generic drag-and-drop port) then continues the CURRENT native chain
+ * with the saved guest state, and returns land in the wrong places. For those
+ * games a state is the full rewind image instead (genesis_rb_save: machine
+ * plus the game fiber's stack). That image holds host addresses, so it is
+ * valid only in the process that wrote it: a random per-run token is stored
+ * with it, and a state from another run is refused instead of misloaded. */
+static const char OWN_SAVE_MAGIC_EXEC[8] = "GROWNS3\0";
+
+static int state_needs_exec_image(void)
+{
+    if (g_game_spec.resume_main_loop_pc) return 0;
+    if (g_game_spec.save_resume_pc && g_game_layout.game_mode_addr) return 0;
+    return 1;
+}
+
+static uint64_t state_session_token(void)
+{
+    static uint64_t token;
+    if (!token) {
+        uint64_t t = SDL_GetPerformanceCounter();
+        t ^= (uint64_t)time(NULL) << 32;
+        t ^= (uint64_t)(uintptr_t)&token;
+        t ^= (uint64_t)SDL_GetTicks64() * 0x9E3779B97F4A7C15ull;
+        token = t ? t : 1;
+    }
+    return token;
+}
+
+static int save_exec_image(const char *resolved)
+{
+    size_t cap = genesis_rb_bound();
+    uint8_t *img = (uint8_t *)malloc(cap);
+    size_t len = img ? genesis_rb_save(img, cap) : 0;
+    if (!len) {
+        free(img);
+        fprintf(stderr, "[SAVE] could not capture the game state for %s\n", resolved);
+        return 0;
+    }
+    FILE *sf = fopen(resolved, "wb");
+    if (!sf) {
+        free(img);
+        fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
+        return 0;
+    }
+    uint64_t token = state_session_token(), n = (uint64_t)len;
+    int ok = fwrite(OWN_SAVE_MAGIC_EXEC, 1, sizeof(OWN_SAVE_MAGIC_EXEC), sf) == sizeof(OWN_SAVE_MAGIC_EXEC);
+    ok = ok && fwrite(&token, 1, sizeof token, sf) == sizeof token;
+    ok = ok && fwrite(&n, 1, sizeof n, sf) == sizeof n;
+    ok = ok && fwrite(img, 1, len, sf) == len;
+    ok = ok && !ferror(sf);
+    fclose(sf);
+    free(img);
+    if (ok)
+        fprintf(stderr, "[SAVE] saved %s\n", resolved);
+    else
+        fprintf(stderr, "[SAVE] failed while writing %s\n", resolved);
+    return ok;
+}
+
+/* Returns 1 loaded, 0 refused or failed (current state untouched). */
+static int load_exec_image(FILE *sf, const char *resolved)
+{
+    uint64_t token = 0, n = 0;
+    if (fread(&token, 1, sizeof token, sf) != sizeof token ||
+        fread(&n, 1, sizeof n, sf) != sizeof n || n == 0 || n > (64u << 20)) {
+        /* (The image's size depends on the game fiber's stack depth when it was
+         * saved, so it is not checked against today's genesis_rb_bound().) */
+        fprintf(stderr, "[LOAD] %s is damaged or truncated\n", resolved);
+        return 0;
+    }
+    if (token != state_session_token()) {
+        fprintf(stderr, "[LOAD] %s was saved by a different build of this port, or in an "
+                "earlier session of a build that can only load states saved since it was "
+                "started (they restore where the recompiled code was). The game's own saves "
+                "are not affected.\n", resolved);
+        return 0;
+    }
+    uint8_t *img = (uint8_t *)malloc((size_t)n);
+    if (!img || fread(img, 1, (size_t)n, sf) != (size_t)n || fgetc(sf) != EOF) {
+        free(img);
+        fprintf(stderr, "[LOAD] %s is damaged or truncated\n", resolved);
+        return 0;
+    }
+    int ok = genesis_rb_load(img, (size_t)n);
+    free(img);
+    if (!ok)
+        fprintf(stderr, "[LOAD] could not restore %s\n", resolved);
+    return ok;
+}
+
+static int save_state_file(const char *path)
 {
     const char *reason=g_game_spec.state_unavailable_reason?g_game_spec.state_unavailable_reason():NULL;
     if (reason) { fprintf(stderr,"[SAVE] unavailable: %s\n",reason); return 0; }
@@ -1437,6 +1635,8 @@ int runner_save_state_file(const char *path)
         }
         return ok;
     }
+    if (state_needs_exec_image())
+        return save_exec_image(resolved);
     FILE *sf = fopen(resolved, "wb");
     if (!sf) {
         fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
@@ -1460,7 +1660,15 @@ int runner_save_state_file(const char *path)
     return ok;
 }
 
-int runner_load_state_file(const char *path)
+int runner_save_state_file(const char *path)
+{
+    /* Local change: the message. host_state.h reports its own (host_state_notice). */
+    int ok = save_state_file(path);
+    if (!g_game_spec.state_size) runner_state_notice(ok ? "Saved" : "Could not save", path);
+    return ok;
+}
+
+static int load_state_file(const char *path)
 {
     /* A scripted/debug load abandons any unfinished physical shortcut. */
     if (!s_load_hold.fired) cancel_load_hold();
@@ -1486,6 +1694,26 @@ int runner_load_state_file(const char *path)
     }
 
     char magic[8];
+    if (state_needs_exec_image()) {
+        /* Local change: see OWN_SAVE_MAGIC_EXEC. */
+        int ok = 0;
+        if (fread(magic, 1, sizeof(magic), sf) == sizeof(magic) &&
+            memcmp(magic, OWN_SAVE_MAGIC_EXEC, sizeof(magic)) == 0)
+            ok = load_exec_image(sf, resolved);
+        else
+            fprintf(stderr, "[LOAD] %s is an older save state without the recompiled "
+                    "code's position; this port cannot load it safely\n", resolved);
+        fclose(sf);
+        if (ok) {
+            fprintf(stderr, "[LOAD] loaded %s\n", resolved);
+            audio_event_queue_reset();
+            genesis_local_states_clear();
+            if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
+            audio_discard_playback();
+            genesis_replay_file_loaded(resolved);
+        }
+        return ok;
+    }
     if (fread(magic, 1, sizeof(magic), sf) != sizeof(magic) ||
         memcmp(magic, OWN_SAVE_MAGIC, sizeof(magic)) != 0) {
         fprintf(stderr, "[LOAD] %s is not an own-backend save (old format?)\n", resolved);
@@ -1554,6 +1782,19 @@ int runner_load_state_file(const char *path)
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
         audio_discard_playback();
         genesis_replay_file_loaded(resolved);
+    }
+    return ok;
+}
+
+int runner_load_state_file(const char *path)
+{
+    /* Local change: the message, as for saving. */
+    int ok = load_state_file(path);
+    if (!g_game_spec.state_size) {
+        char full_path[512];
+        FILE *f = ok ? NULL : fopen(resolve_runner_path(path, full_path, sizeof full_path), "rb");
+        runner_state_notice(ok ? "Loaded" : f ? "Could not load" : "Nothing saved in", path);
+        if (f) fclose(f);
     }
     return ok;
 }
@@ -1847,11 +2088,65 @@ int runner_write_screenshot_file(const char *path)
     int ok = png_write_argb(resolved, s_framebuf,
                             s_screen_width, s_screen_height,
                             MAX_SCREEN_WIDTH) == 0;
+    /* Local change: GENESIS_VDP_DEBUG=1 adds the VDP registers, how much of
+     * CRAM/VRAM is non-zero to each script screenshot. */
+    if (getenv("GENESIS_VDP_DEBUG")) {
+        int cram_nz = 0, vram_nz = 0;
+        for (int i = 0; i < GVDP_CRAM_ENTRIES; i++) cram_nz += g_machine.vdp.cram[i] != 0;
+        for (int i = 0; i < 0x10000; i++) vram_nz += g_machine.vdp.vram[i] != 0;
+        fprintf(stderr, "[VDPDBG] regs");
+        for (int i = 0; i < 24; i++) fprintf(stderr, " %02X", g_machine.vdp.reg[i]);
+        extern unsigned g_vdpdbg_cram_writes, g_vdpdbg_cram_nzw, g_vdpdbg_cmd[64];
+        fprintf(stderr, " | cram_nz=%d vram_nz=%d cram_writes=%u nz=%u cmds", cram_nz, vram_nz,
+                g_vdpdbg_cram_writes, g_vdpdbg_cram_nzw);
+        for (int i = 0; i < 64; i++)
+            if (g_vdpdbg_cmd[i]) fprintf(stderr, " %02X:%u", i, g_vdpdbg_cmd[i]);
+        { extern void genesis_dbg_cpu(uint32_t*,uint32_t*,uint16_t*); uint32_t dpc, dsp; uint16_t dsr;
+          genesis_dbg_cpu(&dpc,&dsp,&dsr); fprintf(stderr, " | PC=%06X SP=%06X SR=%04X", dpc, dsp, dsr); }
+        { extern void genesis_dbg_snd(void); genesis_dbg_snd(); }
+        fprintf(stderr, "\n");
+    }
     if (ok)
         fprintf(stderr, "[SCREENSHOT] wrote %s\n", resolved);
     else
         fprintf(stderr, "[SCREENSHOT] failed to write %s\n", resolved);
     return ok;
+}
+
+/* F12: the picture as the port's title screen: .titlescreen inside the port's own folder, named after
+ * that folder. The port's folder is the exe's folder, out of Release\ and then b\ as PortBox unwraps
+ * them. One file per game: each press replaces the last. */
+static void save_title_screen(void)
+{
+#ifdef _WIN32
+#define title_mkdir(p) _mkdir(p)
+#else
+#define title_mkdir(p) mkdir((p), 0755)
+#endif
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s", s_exe_dir);
+    size_t len = strlen(dir);
+    while (len > 1 && (dir[len - 1] == '\\' || dir[len - 1] == '/')) dir[--len] = 0;
+    char *sep = strrchr(dir, '\\'), *bsep = strrchr(dir, '/');   /* the exe's own folder */
+    if (bsep > sep) sep = bsep;
+    if (sep && (!strcmp(sep + 1, "Release") || !strcmp(sep + 1, "b"))) {
+        *sep = 0;                                                  /* out of Release\ and then b\ */
+        sep = strrchr(dir, '\\'); bsep = strrchr(dir, '/');
+        if (bsep > sep) sep = bsep;
+        if (sep && !strcmp(sep + 1, "b")) *sep = 0;
+    }
+    sep = strrchr(dir, '\\'); bsep = strrchr(dir, '/');
+    if (bsep > sep) sep = bsep;
+    if (!sep) { runner_notice("Title screen: cannot find the port's folder"); return; }
+    char folder[640], path[1280];
+    snprintf(folder, sizeof folder, "%s/.titlescreen", dir);
+    snprintf(path, sizeof path, "%s/.titlescreen/%s.png", dir, sep + 1);
+    title_mkdir(folder);
+    if (png_write_argb(path, s_framebuf, s_screen_width, s_screen_height, MAX_SCREEN_WIDTH) == 0)
+        runner_notice("Title screen saved");
+    else
+        runner_notice("Title screen: cannot save");
+#undef title_mkdir
 }
 
 /* =========================================================================
@@ -2508,6 +2803,68 @@ static int run_recomp_launcher(const char *ltitle, const char *initial_rom, char
 
 /* The guest is frozen while browsing a save or picking a rewind snapshot.
  * Present the last game texture behind the software-drawn panel. */
+/* Local change: where a 640x448 panel (pw x ph) goes in lw x lh: the largest of its shape the area holds, centred, as
+ * the family's runners place theirs (C:\agent\RUNNER_MENUS.md: scale = min(w/640, h/448)). */
+static SDL_Rect panel_fit(int lw, int lh, int pw, int ph)
+{
+    int dw = lw, dh = (int)((int64_t)lw * ph / pw);
+    if (dh > lh) { dh = lh; dw = (int)((int64_t)lh * pw / ph); }
+    SDL_Rect dst = {(lw - dw) / 2, (lh - dh) / 2, dw, dh};
+    return dst;
+}
+
+/* Local change: where the state panel (pw x ph) goes, in the renderer's logical units (its output pixels when no logical
+ * size is set). */
+static SDL_Rect states_panel_rect(SDL_Renderer *renderer, int pw, int ph)
+{
+    int logical_w=0,logical_h=0;
+    SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+    if(logical_w<=0 || logical_h<=0) {
+        logical_w=display_logical_width();logical_h=display_logical_height();
+    }
+    return panel_fit(logical_w, logical_h, pw, ph);
+}
+
+/* Local change: a mouse event over the state panel, in the panel's pixels. With a logical size SDL gives motion and
+ * clicks in logical units already; without one, window points are turned into output pixels. A wheel turn is
+ * placed where the pointer last moved. Returns genesis_local_states_mouse's answer (1: loaded or restored). */
+static int states_mouse(SDL_Renderer *renderer, const SDL_Event *ev, int pw, int ph)
+{
+    static int last_x = -1, last_y = -1;
+    int x, y, what;
+    switch (ev->type) {
+    case SDL_MOUSEMOTION: x = ev->motion.x; y = ev->motion.y; what = LS_MOUSE_MOVE; break;
+    case SDL_MOUSEBUTTONDOWN:
+        x = ev->button.x; y = ev->button.y;
+        if (ev->button.button == SDL_BUTTON_LEFT) what = LS_MOUSE_CLICK;
+        else if (ev->button.button == SDL_BUTTON_RIGHT) what = LS_MOUSE_BACK;
+        else return 0;
+        break;
+    case SDL_MOUSEWHEEL:
+        if (ev->wheel.y == 0) return 0;
+        x = last_x; y = last_y;
+        what = ev->wheel.y > 0 ? LS_MOUSE_WHEEL_UP : LS_MOUSE_WHEEL_DOWN;
+        break;
+    default: return 0;
+    }
+    if (ev->type != SDL_MOUSEWHEEL) {
+        int logical_w=0,logical_h=0;
+        SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+        if (logical_w<=0 || logical_h<=0) {   /* (window points to output pixels: high DPI) */
+            int ww=0,wh=0,ow=0,oh=0;
+            SDL_GetWindowSize(SDL_RenderGetWindow(renderer),&ww,&wh);
+            SDL_GetRendererOutputSize(renderer,&ow,&oh);
+            if (ww>0 && wh>0) { x = (int)((int64_t)x * ow / ww); y = (int)((int64_t)y * oh / wh); }
+        }
+        last_x = x; last_y = y;
+    }
+    const SDL_Rect dst = states_panel_rect(renderer, pw, ph);
+    if (dst.w < 1 || dst.h < 1) return 0;
+    const int px = x < dst.x ? -1 : (int)((int64_t)(x - dst.x) * pw / dst.w);
+    const int py = y < dst.y ? -1 : (int)((int64_t)(y - dst.y) * ph / dst.h);
+    return genesis_local_states_mouse(what, px, py);
+}
+
 static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
                                int *running, int turbo)
 {
@@ -2525,6 +2882,11 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
             do {
                 load_hold_event(&ev, SDL_RenderGetWindow(renderer));
                 if (ev.type == SDL_QUIT) { *running = 0; break; }
+                if (ev.type == SDL_MOUSEMOTION || ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEWHEEL) {   /* Local change */
+                    const int mode_before = genesis_local_states_is_open();
+                    if (states_mouse(renderer, &ev, 640, 448) && mode_before == 1) audio_discard_playback();
+                    continue;
+                }
                 if (ev.type != SDL_KEYDOWN) continue;
                 int mode = genesis_local_states_is_open();
                 SDL_Keycode key = ev.key.keysym.sym;
@@ -2577,14 +2939,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
         if (!genesis_local_states_overlay(&pixels, &pw, &ph)) break;
         SDL_UpdateTexture(panel, NULL, pixels, pw * (int)sizeof(uint32_t));
         SDL_Rect src = {0, 0, s_screen_width, s_screen_height};
-        int logical_w=0,logical_h=0;
-        SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
-        if(logical_w<=0 || logical_h<=0) {
-            logical_w=display_logical_width();logical_h=display_logical_height();
-        }
-        int dw = logical_h * pw / ph;
-        if (dw > logical_w) dw = logical_w;
-        SDL_Rect dst = {(logical_w - dw) / 2, 0, dw, logical_h};
+        SDL_Rect dst = states_panel_rect(renderer, pw, ph);   /* Local change: shared with the mouse */
         SDL_RenderClear(renderer);
         SDL_RenderCopy(renderer, game, &src, NULL);
         SDL_RenderCopy(renderer, panel, NULL, &dst);
@@ -2611,6 +2966,624 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
         }
     }
     audio_set_playback_enabled(!turbo && !cmd_server_is_paused());
+}
+
+/* ---- Local change: in-game ESC menu (runner/pause_menu.c) ----------------
+ * The host side of the menu: settings get/set, actions and the modal loop.
+ * Built in every configuration; RECOMP_LAUNCHER builds keep recomp-ui's own
+ * runtime menu on ESC and do not reach this. */
+static SDL_Window   *s_pm_window;
+static SDL_Renderer *s_pm_renderer;
+static SDL_Texture  *s_pm_texture;
+static const char   *s_pm_rom_path;
+static int s_pm_color_correction;   /* stub: value only */
+static const int s_pm_res_scales[] = {1, 2, 4, 8, 16, 32, 64};
+static int s_pm_player;   /* Controls section: player being edited (0/1) */
+
+/* Short, font-safe names for controller inputs (A-Z, digits, few symbols). */
+static const char *pm_pad_button_name(int b)
+{
+    /* Local change: the names every port's menu and PortBox use (ui/schema.js PAD_BUTTONS), by position. */
+    static const char *const n[] = {"A", "B", "X", "Y", "BACK", "GUIDE", "START",
+        "L3", "R3", "LB", "RB", "D-PAD UP", "D-PAD DOWN", "D-PAD LEFT", "D-PAD RIGHT",
+        "MISC", "PADDLE 1", "PADDLE 2", "PADDLE 3", "PADDLE 4", "TOUCHPAD"};
+    return (b >= 0 && b < (int)(sizeof n / sizeof n[0])) ? n[b] : "PAD?";
+}
+
+static void pm_pad_bind_name(const GamepadBind *g, char *out, size_t cap)
+{
+    static const char *const sticks[4][2] = {{"LS LEFT", "LS RIGHT"}, {"LS UP", "LS DOWN"},
+        {"RS LEFT", "RS RIGHT"}, {"RS UP", "RS DOWN"}};   /* as PortBox names them */
+    if (g->kind == GP_BIND_BUTTON) snprintf(out, cap, "%s", pm_pad_button_name(g->code));
+    else if (g->kind == GP_BIND_AXIS && g->code >= 0 && g->code < 4)
+        snprintf(out, cap, "%s", sticks[g->code][g->axis_dir > 0]);
+    else if (g->kind == GP_BIND_AXIS && (g->code == 4 || g->code == 5)) snprintf(out, cap, "%s", g->code == 4 ? "LT" : "RT");
+    else snprintf(out, cap, "-");
+}
+
+/* Local change: the SAVE STATE / LOAD STATE rows (Controls). Their keyboard
+ * key is global; the controller side is upstream's player 1 controller state
+ * shortcut (g_input_map.shortcuts), "original" being LB / RB. */
+/* The hotkey rows (Controls): a keyboard key for every player and a player 1
+ * controller button each. `shortcut`: the button belongs to upstream's
+ * controller state shortcuts and needs that switch on. `orig`: what an
+ * "original" button is (3-button pads; a 6-button pad uses Back as Mode). */
+typedef struct { int *key, *button; int shortcut; const char *orig; } PmHotkey;
+static const PauseMenuId s_pm_hotkeys[] = {
+    PM_HOTKEY_MENU, PM_HOTKEY_SAVE, PM_HOTKEY_LOAD, PM_HOTKEY_STATES,
+    PM_HOTKEY_REWIND, PM_HOTKEY_FULLSCREEN, PM_HOTKEY_FF };
+#define PM_HOTKEY_COUNT ((int)(sizeof s_pm_hotkeys / sizeof s_pm_hotkeys[0]))
+
+static int pm_hotkey(int id, PmHotkey *h)
+{
+    InputShortcuts *s = &g_input_map.shortcuts;
+    switch (id) {
+    case PM_HOTKEY_MENU:   *h = (PmHotkey){ &s->menu_key, &s->menu_button, 0, "-" }; return 1;
+    case PM_HOTKEY_SAVE:   *h = (PmHotkey){ &s->save_key, &s->save_button, 1, "LB" }; return 1;
+    case PM_HOTKEY_LOAD:   *h = (PmHotkey){ &s->load_key, &s->load_button, 1, "RB" }; return 1;
+    case PM_HOTKEY_STATES: *h = (PmHotkey){ &s->states_key, &s->states_button, 1, "BACK+RB" }; return 1;
+    case PM_HOTKEY_REWIND: *h = (PmHotkey){ &s->rewind_key, &s->rewind_button, 1, "BACK+R3" }; return 1;
+    case PM_HOTKEY_FULLSCREEN: *h = (PmHotkey){ &s->fs_key, &s->fs_button, 0, "-" }; return 1;
+    case PM_HOTKEY_FF:     *h = (PmHotkey){ &s->ff_key, &s->ff_button, 0, "BACK" }; return 1;
+    default: return 0;
+    }
+}
+
+static int pm_is_hotkey(int id) { PmHotkey h; return pm_hotkey(id, &h); }
+static int *pm_hotkey_key(PauseMenuId id) { PmHotkey h; pm_hotkey(id, &h); return h.key; }
+static int *pm_hotkey_button(PauseMenuId id) { PmHotkey h; pm_hotkey(id, &h); return h.button; }
+
+/* The menu must stay reachable from the keyboard: a cleared OPEN MENU key
+ * goes back to Esc (which no other row can take: it cancels binding). */
+static void pm_hotkey_keep_menu_key(void)
+{
+    if (g_input_map.shortcuts.menu_key <= 0) g_input_map.shortcuts.menu_key = SDL_SCANCODE_ESCAPE;
+}
+
+/* Take a key off every hotkey row (except `keep`). */
+static void pm_hotkeys_drop_key(int scancode, PauseMenuId keep)
+{
+    for (int i = 0; i < PM_HOTKEY_COUNT; ++i)
+        if (s_pm_hotkeys[i] != keep && *pm_hotkey_key(s_pm_hotkeys[i]) == scancode)
+            *pm_hotkey_key(s_pm_hotkeys[i]) = 0;
+    pm_hotkey_keep_menu_key();
+}
+
+/* Take a controller button off every hotkey row (except `keep`). */
+static void pm_hotkeys_drop_button(int button, PauseMenuId keep)
+{
+    for (int i = 0; i < PM_HOTKEY_COUNT; ++i)
+        if (s_pm_hotkeys[i] != keep && *pm_hotkey_button(s_pm_hotkeys[i]) == button)
+            *pm_hotkey_button(s_pm_hotkeys[i]) = INPUT_SHORTCUT_NONE;
+}
+
+static void pm_hotkey_label(PauseMenuId id, char *out, int cap)
+{
+    PmHotkey h; pm_hotkey(id, &h);
+    int sc = *h.key, code = *h.button;
+    const char *kn = sc ? SDL_GetScancodeName((SDL_Scancode)sc) : "";
+    const char *pad = "-";
+    if (g_input_map.shortcuts.enabled || !h.shortcut) {
+        if (code == INPUT_SHORTCUT_ORIGINAL)
+            pad = g_input_map.p[0].pad_type == PAD_6BUTTON ? "-" : h.orig;
+        else if (code >= 0)
+            pad = pm_pad_button_name(code);
+    }
+    snprintf(out, (size_t)cap, "%s / %s", (kn && kn[0]) ? kn : "-", pad);
+}
+
+/* A key on a hotkey row leaves every player's buttons and the other hotkey
+ * rows, so one press never both saves and moves the game. */
+static void pm_bind_hotkey_key(PauseMenuId id, int scancode)
+{
+    for (int p = 0; p < INPUT_MAX_PLAYERS; ++p)
+        for (int i = 0; i < GB_COUNT; ++i)
+            if (g_input_map.p[p].key[i] == scancode) g_input_map.p[p].key[i] = 0;
+    *pm_hotkey_key(id) = scancode;
+    pm_hotkeys_drop_key(scancode, id);
+}
+
+/* A controller button on a hotkey row becomes player 1's, taken off player
+ * 1's buttons and the other hotkey rows. */
+static void pm_bind_hotkey_pad(PauseMenuId id, int button)
+{
+    PlayerInput *p1 = &g_input_map.p[0];
+    for (int i = 0; i < GB_COUNT; ++i)
+        if (p1->pad[i].kind == GP_BIND_BUTTON && p1->pad[i].code == button)
+            memset(&p1->pad[i], 0, sizeof p1->pad[i]);
+    pm_hotkeys_drop_button(button, id);
+    *pm_hotkey_button(id) = button;
+    PmHotkey h; pm_hotkey(id, &h);
+    if (h.shortcut) g_input_map.shortcuts.enabled = 1;
+}
+
+void pause_menu_host_bind_label(PauseMenuId id, char *out, int cap)
+{
+    if (pm_is_hotkey(id)) { pm_hotkey_label(id, out, cap); return; }
+    int b = (int)id - PM_BIND_FIRST;
+    if (b < 0 || b >= GB_COUNT) { snprintf(out, (size_t)cap, "?"); return; }
+    const PlayerInput *pi = &g_input_map.p[s_pm_player];
+    char key[32], pad[24];
+    const char *kn = pi->key[b] ? SDL_GetScancodeName((SDL_Scancode)pi->key[b]) : "";
+    snprintf(key, sizeof key, "%s", (kn && kn[0]) ? kn : "-");
+    pm_pad_bind_name(&pi->pad[b], pad, sizeof pad);
+    snprintf(out, (size_t)cap, "%s / %s", key, pad);
+}
+
+/* Bind a key (scancode) or a pad input to button b of the edited player. The
+ * same input is taken off that player's other buttons so one press never
+ * drives two Genesis buttons. */
+static void pm_bind_key(int b, int scancode)
+{
+    PlayerInput *pi = &g_input_map.p[s_pm_player];
+    for (int i = 0; i < GB_COUNT; ++i) if (pi->key[i] == scancode) pi->key[i] = 0;
+    pi->key[b] = scancode;
+    /* Local change: and off the hotkey rows (Controls). */
+    pm_hotkeys_drop_key(scancode, PM_ID_COUNT);
+}
+
+static void pm_bind_pad(int b, GamepadBind g)
+{
+    PlayerInput *pi = &g_input_map.p[s_pm_player];
+    for (int i = 0; i < GB_COUNT; ++i)
+        if (pi->pad[i].kind == g.kind && pi->pad[i].code == g.code &&
+            pi->pad[i].axis_dir == g.axis_dir)
+            memset(&pi->pad[i], 0, sizeof pi->pad[i]);
+    pi->pad[b] = g;
+    /* Local change: a player 1 button stops being a state shortcut. */
+    if (s_pm_player == 0 && g.kind == GP_BIND_BUTTON) {
+        InputShortcuts *s = &g_input_map.shortcuts;
+        if (s->save_button == g.code) s->save_button = INPUT_SHORTCUT_NONE;
+        if (s->load_button == g.code) s->load_button = INPUT_SHORTCUT_NONE;
+        (void)s;
+        pm_hotkeys_drop_button(g.code, PM_ID_COUNT);
+    }
+}
+
+static int pm_netplay(void)
+{
+#if GENESIS_HAS_RECOMP_NET
+    return genesis_netplay_active();
+#else
+    return 0;
+#endif
+}
+
+static int pm_states_ok(void)
+{
+    /* Local change: as the save/load keys, buttons and the browser decide. A build without a fixed-size state
+     * (state_size 0) still saves an execution image (save_state_file), so its STATE SLOT, SAVE STATE and LOAD
+     * STATE rows were greyed out while the keys worked, leaving the slot stuck at 1. */
+    if (pm_netplay()) return 0;
+    return !g_game_spec.state_unavailable_reason || !g_game_spec.state_unavailable_reason();
+}
+
+static void pm_apply_audio(void)
+{
+    audio_set_master_volume(g_app_config.audio_enabled ? g_app_config.volume : 0);
+}
+
+static void pm_apply_window_size(void)
+{
+    if (!s_pm_window || (SDL_GetWindowFlags(s_pm_window) & SDL_WINDOW_FULLSCREEN)) return;
+    int sc = g_app_config.window_scale < 1 ? 1 : g_app_config.window_scale > 8 ? 8 : g_app_config.window_scale;
+    int w = 320 * sc, h = 224 * sc;
+    if (game_video_viewport_enabled(g_game_spec.video)) w = (h * 16 + 4) / 9;
+    else if (ws_armed()) { w = ws_canvas_w() * sc; h = w * WS_ASPECT_H / WS_ASPECT_W; }
+    SDL_SetWindowSize(s_pm_window, w, h);
+}
+
+/* Local change: rapid-fire rows (PM_RAPID_FIRST + 0..5 = A, B, C, X, Y, Z). */
+static int pm_rapid_button(PauseMenuId id)
+{
+    static const GenesisButton b[6] = {GB_A, GB_B, GB_C, GB_X, GB_Y, GB_Z};
+    return (id >= PM_RAPID_FIRST && id <= PM_RAPID_LAST) ? (int)b[id - PM_RAPID_FIRST] : -1;
+}
+
+/* Cheat rows: one id per entry of the cheat files (runner/cheats.c). */
+static int pm_cheat_index(PauseMenuId id)
+{
+    int i = (int)id - PM_CHEAT_FIRST;
+    return (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST && i < genesis_cheats_count()) ? i : -1;
+}
+
+int pause_menu_host_available(PauseMenuId id)
+{
+    if (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST) {
+        int i = pm_cheat_index(id);
+        return i >= 0 && genesis_cheats_valid(i) && !pm_netplay();
+    }
+    switch (id) {
+    case PM_VIEW_MODE: case PM_RESOLUTION_SCALE: return !pm_netplay();
+    case PM_SAVE_STATE: case PM_LOAD_STATE: case PM_STATES_MENU: case PM_STATE_SLOT:
+        return pm_states_ok();
+    case PM_REWIND: return !pm_netplay() && g_app_config.rewind_enabled;
+    case PM_RESET:  return !pm_netplay() && s_cold_len != 0;
+    case PM_CHEATS_ENABLED: case PM_CHEAT_RELOAD: return !pm_netplay();
+    case PM_CTRL_DEVICE: case PM_CTRL_PAD_TYPE: case PM_CTRL_RESET:
+        return !pm_netplay();   /* pad type is session config online */
+    case PM_HOTKEY_SAVE: case PM_HOTKEY_LOAD: case PM_HOTKEY_STATES: case PM_HOTKEY_REWIND:
+        return !pm_netplay();   /* Local change: disabled online anyway */
+    default: return 1;
+    }
+}
+
+int pause_menu_host_get(PauseMenuId id)
+{
+    if (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST) {
+        int i = pm_cheat_index(id);
+        return i >= 0 && genesis_cheats_enabled(i);
+    }
+    if (pm_rapid_button(id) >= 0) return g_input_map.p[s_pm_player].rapid[pm_rapid_button(id)];
+    switch (id) {
+    case PM_FULLSCREEN: {
+        Uint32 f = s_pm_window ? SDL_GetWindowFlags(s_pm_window) : 0;
+        if ((f & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP) return 1;
+        return (f & SDL_WINDOW_FULLSCREEN) ? 2 : 0;
+    }
+    case PM_WINDOW_SCALE:   return g_app_config.window_scale;
+    case PM_VIEW_MODE:
+        if (game_video_has_viewport(g_game_spec.video)) {
+            if (!game_video_viewport_enabled(g_game_spec.video)) return 0;
+            return g_app_config.custom_aspect == 0 ? 2 : 1;
+        }
+        return s_ws_user_on ? 1 : 0;
+    case PM_EDGE_HUD:       return g_app_config.edge_hud;
+    case PM_MENU_DIM:       return g_app_config.menu_dim;
+    case PM_MENU_OPACITY:   return g_app_config.menu_opacity;
+    case PM_MOUSE_HIDE:     return g_app_config.mouse_hide;   /* Local change */
+    case PM_INTEGER_SCALE:  return g_app_config.integer_scale;
+    case PM_LINEAR_FILTER:  return g_app_config.linear_filter;
+    case PM_FRAME_PACING:   return g_app_config.pacing;   /* Local change */
+    case PM_PERF_OVERLAY:   return g_app_config.perf_overlay;
+    case PM_PERF_POSITION:  return g_app_config.perf_overlay_position;
+    case PM_RESOLUTION_SCALE:
+        for (int n = 0; n < 7; ++n) if (s_pm_res_scales[n] == g_app_config.internal_scale) return n;
+        return 0;
+    case PM_COLOR_CORRECTION: return s_pm_color_correction;
+    case PM_AUDIO_ENABLED:  return g_app_config.audio_enabled;
+    case PM_VOLUME:         return g_app_config.volume;
+    case PM_STATE_SLOT:     return g_app_config.state_slot;
+    case PM_PAUSE_IN_MENU:  return g_app_config.pause_in_menu;
+    case PM_CHEATS_ENABLED: return g_app_config.cheats_enabled;
+    case PM_CTRL_PLAYER:    return s_pm_player;
+    case PM_CTRL_DEVICE:    return g_input_map.p[s_pm_player].device;
+    case PM_CTRL_PAD_TYPE:  return g_input_map.p[s_pm_player].pad_type == PAD_6BUTTON;
+    case PM_CTRL_DEADZONE:  return g_input_map.p[s_pm_player].deadzone_pct;
+    default:                return 0;
+    }
+}
+
+int pause_menu_host_set(PauseMenuId id, int v)
+{
+    if (id >= PM_CHEAT_FIRST && id <= PM_CHEAT_LAST) {
+        int i = pm_cheat_index(id);
+        if (i < 0 || !genesis_cheats_valid(i) || pm_netplay()) return 0;
+        genesis_cheats_set_enabled(i, v != 0);   /* applied from the next frame */
+        return 1;
+    }
+    if (pm_rapid_button(id) >= 0) {
+        g_input_map.p[s_pm_player].rapid[pm_rapid_button(id)] = v != 0;
+        return 1;
+    }
+    switch (id) {
+    case PM_FULLSCREEN:
+        if (v < 0 || v > 2 || !s_pm_window) return 0;
+        if (v) g_app_config.fullscreen = v;   /* F11 toggles back to this mode */
+        SDL_SetWindowFullscreen(s_pm_window, v == 2 ? SDL_WINDOW_FULLSCREEN
+                                           : v == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        if (!v) { g_app_config.fullscreen = 0; pm_apply_window_size(); }
+        update_render_logical_size(s_pm_renderer);
+        return 1;
+    case PM_WINDOW_SCALE:
+        if (v < 1 || v > 8) return 0;
+        g_app_config.window_scale = v; pm_apply_window_size(); return 1;
+    case PM_VIEW_MODE:
+        if (pm_netplay() || v < 0 || v > 2) return 0;
+        if (game_video_has_viewport(g_game_spec.video)) {
+            g_app_config.custom_widescreen = v != 0;
+            if (v) g_app_config.custom_aspect = v == 2 ? 0 : 1;   /* adaptive : 16:9 */
+            app_config_apply_video(g_game_spec.video);
+            s_ws_user_on = 0;
+        } else {
+            if (v == 2) return 0;   /* legacy VDP widescreen has no adaptive mode */
+            s_ws_user_on = v;
+            g_app_config.widescreen = v;
+        }
+        update_render_logical_size(s_pm_renderer);
+        pm_apply_window_size();
+        return 1;
+    case PM_EDGE_HUD:      g_app_config.edge_hud = v != 0; return 1;          /* stub */
+    case PM_MENU_DIM:      g_app_config.menu_dim = v; return 1;
+    case PM_MENU_OPACITY:  g_app_config.menu_opacity = v; return 1;
+    case PM_MOUSE_HIDE:    g_app_config.mouse_hide = v < 1 ? 1 : v > 10 ? 10 : v; return 1;
+    case PM_INTEGER_SCALE:
+        g_app_config.integer_scale = v != 0;
+        if (s_pm_renderer) SDL_RenderSetIntegerScale(s_pm_renderer, v ? SDL_TRUE : SDL_FALSE);
+        return 1;
+    case PM_LINEAR_FILTER: {
+        SDL_ScaleMode mode = v ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
+        g_app_config.linear_filter = v != 0;
+        if (s_pm_texture && SDL_SetTextureScaleMode(s_pm_texture, mode) == 0)
+            s_frame_texture_filtered = mode != SDL_ScaleModeNearest;
+        return 1;
+    }
+    case PM_RESOLUTION_SCALE:
+        if (pm_netplay() || v < 0 || v > 6) return 0;
+        g_app_config.internal_scale = s_pm_res_scales[v]; return 1;   /* next launch */
+    case PM_COLOR_CORRECTION: s_pm_color_correction = v != 0; return 1;   /* stub */
+    /* Local change: the frame loop reads these every frame (pacing_update). */
+    case PM_FRAME_PACING:  if (v < 0 || v > 2) return 0; g_app_config.pacing = v; return 1;
+    case PM_PERF_OVERLAY:  g_app_config.perf_overlay = v != 0; return 1;
+    case PM_PERF_POSITION: g_app_config.perf_overlay_position = v & 3; return 1;
+    case PM_AUDIO_ENABLED: g_app_config.audio_enabled = v != 0; pm_apply_audio(); return 1;
+    case PM_VOLUME:        g_app_config.volume = v; pm_apply_audio(); return 1;
+    case PM_STATE_SLOT:    if (v < 1 || v > 9) return 0; g_app_config.state_slot = v; return 1;
+    case PM_PAUSE_IN_MENU: g_app_config.pause_in_menu = v != 0; return 1;    /* stub */
+    case PM_CHEATS_ENABLED: g_app_config.cheats_enabled = v != 0; return 1;
+    case PM_CTRL_PLAYER:   if (v < 0 || v > 1) return 0; s_pm_player = v; return 1;
+    case PM_CTRL_DEVICE:
+        if (pm_netplay() || v < INPUT_DEV_NONE || v > INPUT_DEV_BOTH) return 0;
+        g_input_map.p[s_pm_player].device = v; return 1;
+    case PM_CTRL_PAD_TYPE:
+        if (pm_netplay()) return 0;
+        g_input_map.p[s_pm_player].pad_type = v ? PAD_6BUTTON : PAD_3BUTTON; return 1;
+    case PM_CTRL_DEADZONE:
+        if (v < 0 || v > 90) return 0;
+        g_input_map.p[s_pm_player].deadzone_pct = v; return 1;
+    default: return 0;
+    }
+}
+
+int pause_menu_host_action(PauseMenuId id)
+{
+    char path[48];
+    switch (id) {
+    case PM_SAVE_STATE:
+        if (!pm_states_ok()) return 0;
+        snprintf(path, sizeof path, "native_save_%d.bin", g_app_config.state_slot);
+        if (!runner_save_state_file(path)) return 0;
+        genesis_local_states_slot_saved(g_app_config.state_slot);
+        return 2;
+    case PM_LOAD_STATE:
+        if (!pm_states_ok()) return 0;
+        snprintf(path, sizeof path, "native_save_%d.bin", g_app_config.state_slot);
+        return runner_load_state_file(path) ? 2 : 0;
+    case PM_RESET:
+        if (pm_netplay() || !genesis_session_reset(s_pm_rom_path)) return 0;
+        genesis_local_states_clear();   /* pre-reset rewind history is stale */
+        return 2;
+    case PM_CHEAT_RELOAD:
+        if (pm_netplay()) return 0;
+        genesis_cheats_reload();
+        return genesis_cheats_path()[0] != 0;
+    case PM_CTRL_RESET: {   /* this player's defaults, others untouched */
+        if (pm_netplay()) return 0;
+        InputMap saved = g_input_map;
+        input_map_init_defaults();
+        PlayerInput def = g_input_map.p[s_pm_player];
+        g_input_map = saved;
+        g_input_map.p[s_pm_player] = def;
+        return 1;
+    }
+    case PM_RETURN_TO_LAUNCHER:   /* stub: no in-process launcher in this build */
+    default:
+        return 0;
+    }
+}
+
+void pause_menu_host_save(void)
+{
+    if (!app_config_save(exe_relative("settings.ini")))
+        fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
+    if (!genesis_cheats_save())
+        fprintf(stderr, "[cheats] could not write the on/off switches to %s\n", genesis_cheats_path());
+}
+
+/* Local change: where the ESC menu's panel (pw x ph) goes, in the renderer's logical units: as the state panel
+ * (panel_fit). The drawing and the mouse both use it. */
+static SDL_Rect menu_panel_rect(SDL_Renderer *renderer, int pw, int ph)
+{
+    int lw = 0, lh = 0;
+    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    if (lw <= 0 || lh <= 0) { lw = s_screen_width; lh = s_screen_height; }
+    return panel_fit(lw, lh, pw, ph);
+}
+
+/* Local change: a mouse event over the ESC menu, handed to pause_menu_mouse in the panel's pixels (as states_mouse
+ * does for the state browser). A wheel turn is placed where the pointer last moved. */
+static void menu_mouse(SDL_Renderer *renderer, const SDL_Event *ev)
+{
+    static int last_x = -1, last_y = -1;
+    int x, y;
+    PauseMenuMouse what;
+    switch (ev->type) {
+    case SDL_MOUSEMOTION: x = ev->motion.x; y = ev->motion.y; what = PM_MOUSE_MOVE; break;
+    case SDL_MOUSEBUTTONDOWN:
+        x = ev->button.x; y = ev->button.y;
+        if (ev->button.button == SDL_BUTTON_LEFT) what = PM_MOUSE_CLICK;
+        else if (ev->button.button == SDL_BUTTON_RIGHT) what = PM_MOUSE_BACK;
+        else return;
+        break;
+    case SDL_MOUSEWHEEL:
+        if (ev->wheel.y == 0) return;
+        x = last_x; y = last_y;
+        what = ev->wheel.y > 0 ? PM_MOUSE_WHEEL_UP : PM_MOUSE_WHEEL_DOWN;
+        break;
+    default: return;
+    }
+    if (ev->type != SDL_MOUSEWHEEL) {
+        int logical_w = 0, logical_h = 0;
+        SDL_RenderGetLogicalSize(renderer, &logical_w, &logical_h);
+        if (logical_w <= 0 || logical_h <= 0) {   /* (window points to output pixels: high DPI) */
+            int ww = 0, wh = 0, ow = 0, oh = 0;
+            SDL_GetWindowSize(SDL_RenderGetWindow(renderer), &ww, &wh);
+            SDL_GetRendererOutputSize(renderer, &ow, &oh);
+            if (ww > 0 && wh > 0) { x = (int)((int64_t)x * ow / ww); y = (int)((int64_t)y * oh / wh); }
+        }
+        last_x = x; last_y = y;
+    }
+    const SDL_Rect dst = menu_panel_rect(renderer, 640, 448);
+    if (dst.w < 1 || dst.h < 1) return;
+    const int px = x < dst.x ? -1 : (int)((int64_t)(x - dst.x) * 640 / dst.w);
+    const int py = y < dst.y ? -1 : (int)((int64_t)(y - dst.y) * 448 / dst.h);
+    pause_menu_mouse(what, px, py);
+}
+
+/* Runs the ESC menu over the frozen game. Returns what to do next. */
+static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *game,
+                                        int *running, int turbo)
+{
+    SDL_Texture *panel = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STREAMING, 640, 448);
+    if (!panel) return PM_RESULT_RESUME;
+    s_pm_texture = game;
+    SDL_SetTextureBlendMode(panel, SDL_BLENDMODE_BLEND);
+    pause_menu_open(g_game_spec.display_name);
+    audio_set_playback_enabled(0);
+    uint32_t prev_pad = gamepad_overlay_mask();
+    uint32_t repeat_dir = 0, repeat_at = 0, capture_ended = 0;
+    while (*running && pause_menu_is_open()) {
+        SDL_Event ev;
+        if (SDL_WaitEventTimeout(&ev, 16)) {
+            do {
+                gamepad_handle_event(&ev);
+                cursor_autohide_update(s_pm_window, &ev);
+                if (ev.type == SDL_QUIT) { *running = 0; break; }
+                if (pm_is_hotkey(pause_menu_capture_id())) {   /* Local change: hotkeys */
+                    PauseMenuId hk = (PauseMenuId)pause_menu_capture_id();
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
+                        else if (sc == SDL_SCANCODE_DELETE) {
+                            *pm_hotkey_key(hk) = 0;
+                            pm_hotkey_keep_menu_key();
+                            *pm_hotkey_button(hk) = INPUT_SHORTCUT_NONE;
+                            pause_menu_capture_end(PM_CAPTURE_CLEARED);
+                        } else { pm_bind_hotkey_key(hk, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
+                    } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                        pm_bind_hotkey_pad(hk, ev.cbutton.button);
+                        pause_menu_capture_end(PM_CAPTURE_BOUND);
+                    }   /* sticks and triggers can't be hotkeys */
+                    if (pause_menu_capture_id() < 0) {
+                        prev_pad = gamepad_overlay_mask() | GP_OVERLAY_A | GP_OVERLAY_B;
+                        capture_ended = SDL_GetTicks();
+                    }
+                    continue;
+                }
+                if (pause_menu_capture_id() >= 0) {   /* binding capture */
+                    int b = pause_menu_capture_id() - PM_BIND_FIRST;
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
+                        else if (sc == SDL_SCANCODE_DELETE) {
+                            g_input_map.p[s_pm_player].key[b] = 0;
+                            memset(&g_input_map.p[s_pm_player].pad[b], 0, sizeof(GamepadBind));
+                            pause_menu_capture_end(PM_CAPTURE_CLEARED);
+                        } else { pm_bind_key(b, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
+                    } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                        GamepadBind g = {GP_BIND_BUTTON, ev.cbutton.button, 0};
+                        pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
+                    } else if (ev.type == SDL_CONTROLLERAXISMOTION &&
+                               (ev.caxis.value > 20000 || ev.caxis.value < -20000)) {
+                        int trigger = ev.caxis.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT;
+                        GamepadBind g = {GP_BIND_AXIS, ev.caxis.axis,
+                                         (trigger || ev.caxis.value > 0) ? +1 : -1};
+                        pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
+                    }
+                    if (pause_menu_capture_id() < 0) {   /* done: don't act on the held input */
+                        prev_pad = gamepad_overlay_mask() | GP_OVERLAY_A | GP_OVERLAY_B;
+                        capture_ended = SDL_GetTicks();
+                    }
+                    continue;
+                }
+                if (ev.type == SDL_MOUSEMOTION || ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEWHEEL) {
+                    menu_mouse(renderer, &ev);   /* Local change: the mouse */
+                    continue;
+                }
+                if (ev.type != SDL_KEYDOWN) continue;
+                switch (ev.key.keysym.sym) {
+                case SDLK_PAGEUP:   pause_menu_input(PM_IN_PREV_SECTION); break;
+                case SDLK_PAGEDOWN: pause_menu_input(PM_IN_NEXT_SECTION); break;
+                case SDLK_UP:     pause_menu_input(PM_IN_UP); break;
+                case SDLK_DOWN:   pause_menu_input(PM_IN_DOWN); break;
+                case SDLK_LEFT:   pause_menu_input(PM_IN_LEFT); break;
+                case SDLK_RIGHT:  pause_menu_input(PM_IN_RIGHT); break;
+                case SDLK_RETURN: case SDLK_SPACE: case SDLK_KP_ENTER:
+                    if (!ev.key.repeat) pause_menu_input(PM_IN_ACCEPT);
+                    break;
+                case SDLK_ESCAPE: case SDLK_BACKSPACE:
+                    if (!ev.key.repeat) pause_menu_input(PM_IN_BACK);
+                    break;
+                default: break;
+                }
+            } while (*running && pause_menu_is_open() && SDL_PollEvent(&ev));
+        }
+        if (!*running || !pause_menu_is_open()) break;
+        uint32_t pad = gamepad_overlay_mask();
+        uint32_t press = pad & ~prev_pad;
+        prev_pad = pad;
+        /* While capturing, pad presses belong to the binding; just after it,
+         * swallow the press that made the binding. */
+        if (pause_menu_capture_id() >= 0 || SDL_GetTicks() - capture_ended < 250u) {
+            press = 0; repeat_dir = pad;
+        }
+        if (press & GP_OVERLAY_B) pause_menu_input(PM_IN_BACK);
+        else if (press & GP_OVERLAY_A) pause_menu_input(PM_IN_ACCEPT);
+        else if (press & GP_OVERLAY_UP) pause_menu_input(PM_IN_UP);
+        else if (press & GP_OVERLAY_DOWN) pause_menu_input(PM_IN_DOWN);
+        else if (press & GP_OVERLAY_LEFT) pause_menu_input(PM_IN_LEFT);
+        else if (press & GP_OVERLAY_RIGHT) pause_menu_input(PM_IN_RIGHT);
+        {
+            uint32_t dir = pad & (GP_OVERLAY_LEFT | GP_OVERLAY_RIGHT | GP_OVERLAY_UP | GP_OVERLAY_DOWN);
+            uint32_t now = SDL_GetTicks();
+            if (dir != repeat_dir) { repeat_dir = dir; repeat_at = now + 350; }
+            else if (dir && (int32_t)(now - repeat_at) >= 0) {
+                pause_menu_input(dir & GP_OVERLAY_UP ? PM_IN_UP : dir & GP_OVERLAY_DOWN ? PM_IN_DOWN
+                                 : dir & GP_OVERLAY_LEFT ? PM_IN_LEFT : PM_IN_RIGHT);
+                repeat_at = now + 90;
+            }
+        }
+        if (!pause_menu_is_open()) break;
+        cursor_autohide_update(s_pm_window, NULL);
+        int pw, ph;
+        const uint32_t *pixels = pause_menu_render(&pw, &ph);
+        SDL_UpdateTexture(panel, NULL, pixels, pw * (int)sizeof(uint32_t));
+        SDL_Rect src = {0, 0, s_screen_width, s_screen_height};
+        SDL_Rect dst = menu_panel_rect(renderer, pw, ph);   /* Local change: shared with the mouse */
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_RenderCopy(renderer, game, &src, NULL);
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)(g_app_config.menu_dim * 255 / 100));
+        SDL_RenderFillRect(renderer, NULL);
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+        SDL_RenderCopy(renderer, panel, NULL, &dst);
+        SDL_RenderPresent(renderer);
+    }
+    SDL_DestroyTexture(panel);
+    PauseMenuResult result = pause_menu_take_result();
+    if (pause_menu_is_open()) { pause_menu_input(PM_IN_BACK); (void)pause_menu_take_result(); }
+    if (!*running) result = PM_RESULT_QUIT;
+    (void)gamepad_consume_quicksave();
+    (void)gamepad_consume_quickload();
+    /* Do not forward a held accept/cancel key into the resumed guest. */
+    while (*running && result != PM_RESULT_QUIT) {
+        SDL_PumpEvents();
+        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        int key_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] ||
+                       keys[SDL_SCANCODE_ESCAPE] || keys[SDL_SCANCODE_BACKSPACE] ||
+                       keys[SDL_SCANCODE_KP_ENTER];
+        int pad_held = gamepad_overlay_mask() & (GP_OVERLAY_A | GP_OVERLAY_B);
+        if (!key_held && !pad_held) break;
+        SDL_Event ev;
+        if (SDL_WaitEventTimeout(&ev, 16)) {
+            gamepad_handle_event(&ev);
+            if (ev.type == SDL_QUIT) { *running = 0; result = PM_RESULT_QUIT; }
+        }
+    }
+    audio_set_playback_enabled(!turbo);
+    return result;
 }
 
 static void replay_view(GenesisReplayView *v,int apply)
@@ -2703,6 +3676,129 @@ static int standard_review_begin(uint32_t *frame) {
     return 1;
 }
 #endif
+/* ---- Local change: frame pacing modes (GRAPHICS > FRAME PACING) ----------
+ * Host presentation only; no clock or decision here reaches the simulation.
+ * VRR (default) is the runner's original behaviour: the frame pacer's timer
+ * at the guest rate with vsync on. TIMER turns vsync off. VSYNC shows each
+ * guest frame for a whole number of refreshes when the display is within 2%
+ * of a multiple of the guest rate, so the game runs on the display's clock
+ * (the audio DRC absorbs up to 0.5%); a refresh farther off paces as VRR.
+ * If vsync turns out not to block (driver override, a minimized window) the
+ * lock is dropped until the mode or display changes. */
+static int    s_host_lock;          /* refreshes per guest frame while locked; 0 = timer */
+static int    s_host_hz;            /* the display's refresh, Hz (0 unknown) */
+static int    s_host_mode = -1;     /* mode the lock was chosen for */
+static int    s_host_vsync_bad;     /* vsync measured not blocking: no lock */
+static Uint64 s_host_check_start;   /* lock health window */
+static int    s_host_check_frames;
+
+static void pacing_update(SDL_Window *window, double target_fps, int vsync_allowed, uint32_t frame)
+{
+    int mode = g_app_config.pacing;
+    if (mode == s_host_mode && (frame % 120u) != 0) return;
+    int hz = 0;
+    SDL_DisplayMode dm;
+    int display = SDL_GetWindowDisplayIndex(window);
+    if (display >= 0 && SDL_GetCurrentDisplayMode(display, &dm) == 0) hz = dm.refresh_rate;
+    if (mode == s_host_mode && hz == s_host_hz) return;
+    if (mode != s_host_mode || hz != s_host_hz) s_host_vsync_bad = 0;
+    int lock = 0;
+    if (mode == APP_PACING_VSYNC && vsync_allowed && !s_host_vsync_bad && hz > 0 && target_fps > 0) {
+        int n = (int)(hz / target_fps + 0.5);
+        if (n >= 1 && n <= 4 && fabs(hz / (double)n - target_fps) <= target_fps * 0.02) lock = n;
+    }
+    char text[32];
+    if (!vsync_allowed) snprintf(text, sizeof text, "UNCAPPED");
+    else if (lock) snprintf(text, sizeof text, "VSYNC %d HZ", hz);
+    else if (mode == APP_PACING_TIMER) snprintf(text, sizeof text, "TIMER");
+    else if (mode == APP_PACING_VSYNC) snprintf(text, sizeof text, "TIMER+VSYNC");
+    else snprintf(text, sizeof text, "VRR");
+    perf_overlay_set_pacing(text);
+    if (mode != s_host_mode || hz != s_host_hz || lock != s_host_lock) {
+        if (lock)
+            fprintf(stderr, "[frame pacing] display %d Hz: vsync lock, %d refresh%s per frame (game at %.3f fps)\n",
+                    hz, lock, lock > 1 ? "es" : "", hz / (double)lock);
+        else
+            fprintf(stderr, "[frame pacing] display %d Hz: %s, timer at %.3f fps%s\n", hz,
+                    mode == APP_PACING_TIMER ? "timer, vsync off" : mode == APP_PACING_VSYNC ?
+                    "vsync requested but the refresh is not a multiple of the game's rate" : "VRR, vsync on",
+                    target_fps, s_host_vsync_bad ? " (vsync did not block)" : "");
+    }
+    s_host_mode = mode;
+    s_host_hz = hz;
+    s_host_lock = lock;
+    s_host_check_start = 0;
+    s_host_check_frames = 0;
+}
+
+/* After each locked guest frame: if 120 of them came in under 80% of the
+ * time the refreshes take, vsync is not blocking and the timer takes over. */
+static void pacing_check(Uint64 now, Uint64 frequency)
+{
+    if (!s_host_lock || !s_host_hz) return;
+    if (!s_host_check_start) { s_host_check_start = now; s_host_check_frames = 0; return; }
+    if (++s_host_check_frames < 120) return;
+    double took = (double)(now - s_host_check_start) / (double)frequency;
+    double expect = 120.0 * s_host_lock / (double)s_host_hz;
+    if (took < expect * 0.8) {
+        fprintf(stderr, "[frame pacing] vsync is not blocking (120 frames in %.0f ms, expected %.0f): timer pacing\n",
+                took * 1000.0, expect * 1000.0);
+        s_host_vsync_bad = 1;
+        s_host_lock = 0;
+        perf_overlay_set_pacing("TIMER+VSYNC");
+    }
+    s_host_check_start = now;
+    s_host_check_frames = 0;
+}
+
+/* ---- Local change: the performance overlay's card -------------------------
+ * Drawn in the output's own pixels (not the game's logical canvas), in the
+ * corner GRAPHICS > OVERLAY POSITION chose. `redraw` is 0 for the extra
+ * presents of a vsync lock, which show the same card again. */
+static SDL_Texture *s_perf_tex;
+static SDL_Renderer *s_perf_renderer;
+static int s_perf_w, s_perf_h, s_perf_cw, s_perf_ch;
+
+static void perf_overlay_render(SDL_Renderer *renderer, int redraw)
+{
+    if (!g_app_config.perf_overlay) return;
+    int lw = 0, lh = 0, ow = 0, oh = 0;
+    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    if (s_perf_renderer != renderer) { s_perf_tex = NULL; s_perf_w = s_perf_h = 0; s_perf_renderer = renderer; redraw = 1; }
+    if (redraw || !s_perf_tex) {
+        int w = 0, h = 0;
+        const uint32_t *pixels = perf_overlay_draw(oh, &w, &h);
+        if (pixels && w > 0 && h > 0) {
+            if (!s_perf_tex || w > s_perf_w || h > s_perf_h) {
+                if (s_perf_tex) SDL_DestroyTexture(s_perf_tex);
+                s_perf_w = w > s_perf_w ? w : s_perf_w;
+                s_perf_h = h > s_perf_h ? h : s_perf_h;
+                s_perf_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                               SDL_TEXTUREACCESS_STREAMING, s_perf_w, s_perf_h);
+                if (s_perf_tex) SDL_SetTextureBlendMode(s_perf_tex, SDL_BLENDMODE_BLEND);
+            }
+            if (s_perf_tex) {
+                SDL_Rect r = {0, 0, w, h};
+                SDL_UpdateTexture(s_perf_tex, &r, pixels, w * 4);
+                s_perf_cw = w;
+                s_perf_ch = h;
+            }
+        }
+    }
+    if (s_perf_tex && s_perf_cw > 0) {
+        float k = oh / 1080.0f;
+        if (k < 0.5f) k = 0.5f;
+        if (k > 3.0f) k = 3.0f;
+        int m = (int)(16 * k + 0.5f), pos = g_app_config.perf_overlay_position & 3;
+        SDL_Rect src = {0, 0, s_perf_cw, s_perf_ch};
+        SDL_Rect dst = {pos & 1 ? ow - m - s_perf_cw : m, pos & 2 ? oh - m - s_perf_ch : m, s_perf_cw, s_perf_ch};
+        SDL_RenderCopy(renderer, s_perf_tex, &src, &dst);
+    }
+    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, lw, lh);
+}
+
 #if defined(__ANDROID__)
 DECLSPEC int SDLCALL SDL_main(int argc, char *argv[])
 #else
@@ -3381,6 +4477,10 @@ int main(int argc, char *argv[])
     /* --- SDL init ---
      * GAMECONTROLLER enables XInput (Xbox pads) and HID gamepads via SDL's
      * controller database. Init is non-fatal if no controller is attached. */
+    /* Local change: face buttons by position, as on an Xbox pad (SDL3's rule): a Nintendo controller's right-hand button is
+     * button 1 like an Xbox pad's B, not button 0 for its printed A (SDL2's default). The controls and PortBox, which
+     * binds by position, then agree, and a Switch Pro Controller plays the SNES layout it shares. */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
                  | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -3500,6 +4600,8 @@ int main(int argc, char *argv[])
                 (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0);
     }
     update_render_logical_size(renderer);
+    if (g_app_config.integer_scale) SDL_RenderSetIntegerScale(renderer, SDL_TRUE);   /* Local change */
+    s_pm_window = window; s_pm_renderer = renderer;   /* Local change: ESC menu */
 
     SDL_Texture *texture = SDL_CreateTexture(
         renderer,
@@ -3538,7 +4640,7 @@ int main(int argc, char *argv[])
             free(rom_buf);
             return 2;
         }
-        audio_set_master_volume(g_app_config.volume); /* settings.ini / launcher */
+        pm_apply_audio(); /* settings.ini / launcher; Local change: honours audio_enabled */
     }
 #if RECOMP_LAUNCHER
     {
@@ -3603,6 +4705,7 @@ int main(int argc, char *argv[])
     /* Include ordinary window closes and script exits, even when the detailed
      * frame timing report is not requested. Telemetry outlives SDL teardown. */
     atexit(report_native_instruction_share);
+    machine_apply_header_region();   /* local change: Japan-only carts see a Japanese console */
     gvdp_hd_enable(s_hd_requested);
 
     /* Audio arch overhaul: initialise our cycle-stamped YM2612 + PSG
@@ -3829,6 +4932,9 @@ int main(int argc, char *argv[])
         free(s_sram_boot_image);s_sram_boot_image=NULL;
     }
     genesis_session_capture_cold();
+    s_pm_rom_path = rom_path;   /* Local change: ESC menu Reset game */
+    if (!benchmark_frames && !runtime_measure_frames)   /* Local change: cheats */
+        genesis_cheats_load(exe_relative(""), rom_path, g_game_spec.display_name);
     int session_round = 1;
 session_begin:;
 #if GENESIS_HAS_RECOMP_NET
@@ -3957,6 +5063,8 @@ session_begin:;
         Uint64 phase_start=SDL_GetPerformanceCounter();
         Uint64 frame_start=phase_start;
         uint32_t phase_us[9]={0};
+        Uint64 pacer_wait_ticks=0;   /* Local change: timer waits, for the performance overlay */
+        int vsync_lock=0;            /* Local change: refreshes per guest frame this frame */
 #define FRAME_PHASE(n) do { Uint64 now=SDL_GetPerformanceCounter(); phase_us[n]=(uint32_t)((now-phase_start)*1000000ull/host_perf_freq); phase_start=now; } while (0)
 
         runner_sram_complete(1); /* before guest progress or session/input changes */
@@ -3993,6 +5101,7 @@ session_begin:;
             audio_set_playback_enabled(0);
             frame_pacer_reset(&frame_pacer);
             presentation_clock_reset(&presentation_clock);
+            perf_overlay_reset();   /* Local change: a pause is not a frame */
             cancel_load_hold();
             SDL_Event pev;
             while (window_poll_event(&pev)) {
@@ -4006,6 +5115,7 @@ session_begin:;
         }
 
         int overlay_request = 0;
+        int pause_request = 0;   /* Local change: ESC menu */
         SDL_Event ev;
         while (window_poll_event(&ev)) {
             if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
@@ -4013,6 +5123,7 @@ session_begin:;
                 SDL_DestroyTexture(s_load_hold_texture);s_load_hold_texture=NULL;
             }
             load_hold_event(&ev, window);
+            cursor_autohide_update(window, &ev);   /* Local change */
 #if RECOMP_LAUNCHER && defined(RECOMP_RUNTIME_UI_HAS_POINTER)
             if (runtime_ui_pointer_event(renderer,&ev,s_screen_width==256?320:s_screen_width,s_screen_height)) continue;
 #endif
@@ -4030,16 +5141,26 @@ session_begin:;
 #endif
             if (ev.type == SDL_QUIT) { running = 0; window_close_requested = 1; break; }
             if (ev.type == SDL_KEYDOWN) {
+                /* Local change: STATE BROWSER / REWIND keys (Controls; F7 / F8). */
                 if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
-                    ev.key.keysym.sym == SDLK_F7) {
+                    g_input_map.shortcuts.states_key > 0 &&
+                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.states_key) {
                     overlay_request = 2; continue;
                 }
                 if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
-                    ev.key.keysym.sym == SDLK_F8) {
+                    g_input_map.shortcuts.rewind_key > 0 &&
+                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.rewind_key) {
                     overlay_request = 1; continue;
                 }
 #if !RECOMP_LAUNCHER
-                if (ev.key.keysym.sym == SDLK_ESCAPE) { running = 0; window_close_requested = 1; break; }
+                /* Local change: ESC opens the in-game menu (pause_menu.c)
+                 * instead of quitting; Quit game is in the menu. Online the
+                 * menu would stall the peers, so ESC still quits there. */
+                if ((int)ev.key.keysym.scancode == g_input_map.shortcuts.menu_key) {   /* OPEN MENU key */
+                    if (!ev.key.repeat && !pm_netplay()) { pause_request = 1; continue; }
+                    if (pm_netplay()) { running = 0; window_close_requested = 1; break; }
+                    continue;
+                }
 #endif
 
                 /* Fullscreen toggle: F11, Alt+Enter, or Cmd/Ctrl+F.
@@ -4051,7 +5172,9 @@ session_begin:;
                                     (mod & KMOD_ALT);
                     int cmd_f = (ev.key.keysym.sym == SDLK_f) &&
                                 (mod & (KMOD_GUI | KMOD_CTRL));
-                    if (ev.key.keysym.sym == SDLK_F11 || alt_enter || cmd_f) {
+                    int fs_key = g_input_map.shortcuts.fs_key > 0 &&   /* Local change: FULLSCREEN key */
+                                 (int)ev.key.keysym.scancode == g_input_map.shortcuts.fs_key;
+                    if (!ev.key.repeat && (fs_key || alt_enter || cmd_f)) {
                         /* Toggle between windowed and the CONFIGURED fullscreen
                          * mode (2 = exclusive, otherwise borderless-desktop) so
                          * the hotkey respects the launcher's tri-state choice.
@@ -4066,6 +5189,29 @@ session_begin:;
                         update_render_logical_size(renderer);
                         continue;   /* don't also treat Enter/F-key as a save slot */
                     }
+                }
+
+                /* Local change: the SAVE STATE / LOAD STATE keys bound in the
+                 * pause menu use its STATE SLOT. Saving is immediate; loading
+                 * is a 1.5 second hold, like F1-F9 and the controller. */
+                if (!ev.key.repeat && ev.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&
+                    ((int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key ||
+                     (int)ev.key.keysym.scancode == g_input_map.shortcuts.load_key)) {
+                    int is_save = (int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key;
+                    char slot_name[48];
+                    snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", g_app_config.state_slot);
+                    if (pm_netplay() || input_gameplay_blocked()) {
+                    } else if (is_save) {
+                        cancel_load_hold();
+                        if (runner_save_state_file(slot_name) && !g_game_spec.state_size)
+                            genesis_local_states_slot_saved(g_app_config.state_slot);
+                    } else if (!s_load_hold.source && s_load_hold_focused &&
+                               (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+                        genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
+                                                g_app_config.state_slot, SDL_GetTicks64());
+                        s_load_key = ev.key.keysym.sym;
+                    }
+                    continue;
                 }
 
                 /* Shift+F1-F9 saves; hold F1-F9 for 1.5 seconds to load.
@@ -4098,18 +5244,31 @@ session_begin:;
                         }
                     }
                 }
-                /* [SND-TRACE] F12 = dump the sound-command lifecycle ring AND
+                /* [SND-TRACE] Ctrl+F12 = dump the sound-command lifecycle ring AND
                  * the [CHIP-TRACE] FM/PSG register-write stream, coincidentally
                  * so the two snapshots line up for native-vs-oracle A/B. */
-                if (ev.key.keysym.sym == SDLK_F12) {
-                    /* chip_ring = shared stream (both builds); snd_ring = own only. */
-                    { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
-                    { extern void snd_trace_dump(const char *path); snd_trace_dump("snd_ring.txt"); }
+                /* Local change: F10 switches the performance overlay. */
+                if (ev.key.keysym.sym == SDLK_F10 && !ev.key.repeat) {
+                    g_app_config.perf_overlay = !g_app_config.perf_overlay;
+                    fprintf(stderr, "[perf] overlay %s\n", g_app_config.perf_overlay ? "on" : "off");
+                    if (!app_config_save(exe_relative("settings.ini")))
+                        fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
+                }
+                if (ev.key.keysym.sym == SDLK_F12 && !ev.key.repeat) {
+                    if (ev.key.keysym.mod & KMOD_CTRL) {
+                        /* chip_ring = shared stream (both builds); snd_ring = own only. */
+                        { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
+                        { extern void snd_trace_dump(const char *path); snd_trace_dump("snd_ring.txt"); }
+                    } else {
+                        save_title_screen();   /* Local change: title screen beside the port's folder */
+                    }
                 }
             }
         }
 
         if (!running) break; /* Close must not execute another game/render tick. */
+        gamepad_retry_open();   /* Local change: pads refused at startup */
+        cursor_autohide_update(window, NULL);   /* Local change */
         {
             uint32_t pad = gamepad_overlay_mask();
             uint32_t menu = GP_OVERLAY_BACK | GP_OVERLAY_RB;
@@ -4118,10 +5277,33 @@ session_begin:;
             if (shortcuts && g_input_map.shortcuts.rewind_button==INPUT_SHORTCUT_ORIGINAL &&
                 (pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)
                 overlay_request = 1;
-            else if (shortcuts && g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL &&
+            else if (shortcuts && g_input_map.shortcuts.states_button==INPUT_SHORTCUT_ORIGINAL &&
                      (pad & menu) == menu && (prev_overlay_pad & menu) != menu)
                 overlay_request = 2;
             prev_overlay_pad = pad;
+            /* Local change: player 1 controller buttons bound to OPEN MENU,
+             * STATE BROWSER and FULLSCREEN (Controls), on press. */
+            {
+                static uint32_t s_prev_hk = 0;
+                const InputShortcuts *hs = &g_input_map.shortcuts;
+                uint32_t hk = 0;
+                if (gamepad_p1_button_held(hs->menu_button)) hk |= 1u;
+                if (shortcuts && hs->states_button >= 0 && gamepad_p1_button_held(hs->states_button)) hk |= 2u;
+                if (gamepad_p1_button_held(hs->fs_button)) hk |= 4u;
+                uint32_t press = hk & ~s_prev_hk;
+                s_prev_hk = hk;
+                if (press && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+                    if ((press & 1u) && !pm_netplay()) pause_request = 1;
+                    if ((press & 2u) && !overlay_request && !input_gameplay_blocked()) overlay_request = 2;
+                    if (press & 4u) {
+                        Uint32 is_fs = SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        Uint32 want = (g_app_config.fullscreen == 2) ? SDL_WINDOW_FULLSCREEN
+                                                                     : SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        SDL_SetWindowFullscreen(window, genesis_android_fullscreen_flags(is_fs ? 0 : want));
+                        update_render_logical_size(renderer);
+                    }
+                }
+            }
             int rewind_press=gamepad_consume_rewind(),state_press=0;
             if(g_input_map.shortcuts.selector) {
                 int save=gamepad_consume_quicksave(),load=gamepad_consume_quickload();
@@ -4133,6 +5315,15 @@ session_begin:;
                 else if(state_press)overlay_request=2;
             }
         }
+        if (pause_request) {   /* Local change: in-game ESC menu */
+            PauseMenuResult pr = pause_menu_modal(renderer, texture, &running, turbo);
+            prev_overlay_pad = gamepad_overlay_mask();
+            perf_overlay_reset();   /* Local change: the time in the menu is not a frame */
+            if (pr == PM_RESULT_QUIT) { running = 0; window_close_requested = 1; break; }
+            if (pr == PM_RESULT_OPEN_REWIND) overlay_request = 1;
+            else if (pr == PM_RESULT_OPEN_STATES) overlay_request = 2;
+            else continue;
+        }
         if (overlay_request) {
 #if GENESIS_HAS_RECOMP_NET
             if (!genesis_netplay_active())
@@ -4140,8 +5331,18 @@ session_begin:;
             {
                 int opened = overlay_request == 1 ? genesis_local_states_open_rewind()
                                                   : genesis_local_states_open_menu();
+                if (opened && overlay_request != 1)   /* Local change: opens on the STATE SLOT */
+                    genesis_local_states_select(g_app_config.state_slot);
                 if (opened) {
                     local_states_modal(renderer, texture, &running, turbo);
+                    /* Local change: the slot chosen in the browser is the STATE SLOT from now on */
+                    if (overlay_request != 1 && genesis_local_states_menu_slot() &&
+                        genesis_local_states_menu_slot() != g_app_config.state_slot) {
+                        g_app_config.state_slot = genesis_local_states_menu_slot();
+                        if (!app_config_save(exe_relative("settings.ini")))
+                            fprintf(stderr, "[NOTE] Could not save settings.ini\n");
+                    }
+                    perf_overlay_reset();   /* Local change */
                     if (!running) { window_close_requested = 1; break; }
                     prev_overlay_pad = gamepad_overlay_mask();
                     continue;
@@ -4161,6 +5362,7 @@ session_begin:;
             int load_slot = gamepad_consume_quickload();
             if ((save_slot || load_slot) && !input_gameplay_blocked()) {
                 int slot = save_slot ? save_slot : load_slot;
+                if (!g_input_map.shortcuts.selector) slot = g_app_config.state_slot;   /* Local change: menu STATE SLOT */
                 char slot_name[48];
                 snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", slot);
 #if GENESIS_HAS_RECOMP_NET
@@ -4180,6 +5382,8 @@ session_begin:;
             }
         }
 
+        /* Local change: settings.ini [controller.states] load_hold. */
+        genesis_load_hold_set_duration_ms((unsigned)(g_app_config.load_hold * 1000.0f + 0.5f));
         if (s_load_hold.source) {
             int allowed = s_load_hold_focused && !input_gameplay_blocked() &&
                           (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
@@ -4197,16 +5401,20 @@ session_begin:;
             }
         }
 
-        /* Tab OR controller Back = hold for turbo */
+        /* Hold for turbo: the FAST FORWARD key (default Tab) or controller
+         * button (default Back on a 3-button pad). Local change: bindable in
+         * the pause menu, Controls. */
         { const Uint8 *ks = SDL_GetKeyboardState(NULL);
+          int ffk = g_input_map.shortcuts.ff_key;
           int held = !input_gameplay_blocked() &&
-                     (ks[SDL_SCANCODE_TAB] || gamepad_turbo_held());
+                     ((ffk > 0 && ffk < SDL_NUM_SCANCODES && ks[ffk]) || gamepad_turbo_held());
           turbo = held ? 1 : (start_turbo ? 1 : 0);
           if (runtime_measure_frames) turbo = 0;
 #if GENESIS_HAS_RECOMP_NET
           if (genesis_netplay_active()) turbo = 0;
 #endif
-          audio_set_playback_enabled(!turbo && !cmd_server_is_paused()); }
+          audio_set_playback_enabled(!turbo && !cmd_server_is_paused());
+          genesis_host_frame_priority(!turbo && !runtime_uncapped); }
 
 #if GENESIS_HAS_RECOMP_NET
         if (genesis_netplay_active()) {
@@ -4284,6 +5492,8 @@ session_begin:;
          * DoCycles switches to game fiber for each scanline's worth of
          * cycles. Game code and VDP rendering interleave naturally. */
         s_current_frame_for_input = frame_num;
+        input_rapid_fire_tick();   /* Local change */
+        genesis_cheats_frame(g_app_config.cheats_enabled && !pm_netplay());   /* Local change */
         {
           GenesisSimInput sim_in;
 #if GENESIS_HAS_RECOMP_NET
@@ -4448,6 +5658,7 @@ session_begin:;
             for (int ef = 0; ef < cmd_cr.run_extra_frames; ef++) {
                 frame_num++;
                 s_current_frame_for_input = frame_num;
+                input_rapid_fire_tick();   /* Local change */
                 memset(s_fm_accum,  0, sizeof(s_fm_accum));
                 memset(s_psg_accum, 0, sizeof(s_psg_accum));
                 s_fm_count = 0; s_psg_count = 0;
@@ -4541,6 +5752,7 @@ session_begin:;
                 if(host_state_writer)audio_set_playback_enabled(0);
                 host_state_shutdown();
                 if(presentation_trace)fclose(presentation_trace);
+                perf_overlay_summary();   /* Local change */
     if(g_app_config.presentation_rate)fprintf(stderr,"[presentation] guest_ticks=%u presents=%llu interpolated=%llu counter_frequency=%llu\n",
         frame_num,(unsigned long long)presentation_count,(unsigned long long)interpolation_count,(unsigned long long)perf_frequency);
     free(interpolation_image);
@@ -4704,6 +5916,10 @@ session_begin:;
 #if GENESIS_HAS_RECOMP_NET
         if(netplay_peer_view_active())high_refresh=0;
 #endif
+        /* Local change: VSYNC lock presents whole refreshes itself. */
+        pacing_update(window,target_fps,original_vsync,frame_num);
+        vsync_lock=(!turbo && !runtime_uncapped)?s_host_lock:0;
+        if(vsync_lock)high_refresh=0;
         if(high_refresh && display_rate<0) {
             SDL_DisplayMode dm;int display=SDL_GetWindowDisplayIndex(window);
             display_rate=display>=0 && SDL_GetCurrentDisplayMode(display,&dm)==0 && dm.refresh_rate>0?dm.refresh_rate:target_fps;
@@ -4772,12 +5988,12 @@ session_begin:;
         if (genesis_netplay_active() && !genesis_netplay_rollback_active())
             (void)genesis_netplay_poll_admit();
 #endif
-        int want_vsync=high_refresh?0:original_vsync;
+        int want_vsync=(high_refresh || g_app_config.pacing==APP_PACING_TIMER)?0:original_vsync;   /* Local change */
         if(want_vsync!=presentation_vsync) {
             if(SDL_RenderSetVSync(renderer,want_vsync)==0)presentation_vsync=want_vsync;
         }
         Uint64 guest_deadline=SDL_GetPerformanceCounter();
-        if(turbo || runtime_uncapped)frame_pacer_reset(&frame_pacer);
+        if(turbo || runtime_uncapped || vsync_lock)frame_pacer_reset(&frame_pacer);   /* Local change: lock waits in present */
         else guest_deadline=frame_pacer_deadline(&frame_pacer,guest_deadline);
         int submitted=0;
         if(high_refresh) {
@@ -4804,11 +6020,14 @@ session_begin:;
                 SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
                 SDL_RenderClear(renderer);SDL_RenderCopy(renderer,texture,&src,NULL);
                 now=SDL_GetPerformanceCounter();
-                if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);}
+                if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);
+                    pacer_wait_ticks+=SDL_GetPerformanceCounter()-now;}
                 draw_load_hold(renderer);
 #if GENESIS_STANDARD_REVIEW
                 standard_review_presented(renderer,texture,&src);
 #endif
+                perf_overlay_render(renderer,!submitted);   /* Local change */
+                draw_notice(renderer);                      /* Local change */
                 SDL_RenderPresent(renderer);
                 gunit_add(GUNIT_PRESENTS, 1);
                 submitted=1;
@@ -4839,6 +6058,7 @@ session_begin:;
                 const GenesisStage s = gstage_enter(GSTAGE_PACER);
                 genesis_host_wait_until(guest_deadline,perf_frequency);
                 gstage_leave(s);
+                pacer_wait_ticks+=SDL_GetPerformanceCounter()-now;   /* Local change */
             }
             draw_load_hold(renderer);
         if (capture_out) {
@@ -4871,8 +6091,22 @@ session_begin:;
 #if GENESIS_STANDARD_REVIEW
         standard_review_presented(renderer,frame_texture,&src);
 #endif
+        perf_overlay_render(renderer,1);   /* Local change */
+        draw_notice(renderer);             /* Local change */
         SDL_RenderPresent(renderer);++presentation_count;
         gunit_add(GUNIT_PRESENTS, 1);
+        /* Local change: VSYNC lock: the same picture for the remaining
+         * refreshes of this guest frame (a flip leaves the back buffer
+         * undefined, so it is drawn again). */
+        for(int extra=1;extra<vsync_lock;++extra) {
+            SDL_RenderClear(renderer);
+            SDL_RenderCopy(renderer,frame_texture,&src,NULL);
+            draw_load_hold(renderer);
+            perf_overlay_render(renderer,0);
+            draw_notice(renderer);
+            SDL_RenderPresent(renderer);++presentation_count;
+            gunit_add(GUNIT_PRESENTS, 1);
+        }
         }
         FRAME_PHASE(8);
 #if GENESIS_HAS_RECOMP_NET
@@ -4889,6 +6123,25 @@ session_begin:;
         gstage_leave(present_stage);
         }
         FRAME_PHASE(6);
+        {   /* Local change: the frame's stages for the performance overlay
+             * and its hitch log, then the frame itself. */
+            double wait_ms=(double)pacer_wait_ticks*1000.0/(double)host_perf_freq;
+            double present_ms=phase_us[8]/1000.0-wait_ms;
+            double stages[PERF_STAGE_COUNT];
+            stages[PERF_STAGE_EVENTS]=phase_us[0]/1000.0;
+            stages[PERF_STAGE_EMULATE]=(phase_us[1]+phase_us[2]+phase_us[3])/1000.0;
+            stages[PERF_STAGE_AUDIO]=phase_us[4]/1000.0;
+            stages[PERF_STAGE_HOST]=(phase_us[5]+phase_us[6]+phase_us[7])/1000.0;
+            stages[PERF_STAGE_WAIT]=wait_ms;
+            stages[PERF_STAGE_PRESENT]=present_ms>0?present_ms:0;
+            AudioHostTiming at;audio_get_host_timing(&at);
+            AudioStats ast;audio_get_stats(&ast);
+            perf_overlay_stages(stages,at.fill_us/1000.0,(unsigned)(at.conceal_events+ast.underrun_flushes));
+            Uint64 now=SDL_GetPerformanceCounter();
+            if(!benchmark_frames && !capture_mode)
+                perf_overlay_presented((uint64_t)((double)now*1e9/(double)host_perf_freq),1,target_fps);
+            if(vsync_lock)pacing_check(now,host_perf_freq);
+        }
 #if GEN_ENABLE_TRACE
         if (s_debug_enabled) cmd_server_record_timing(frame_num-1,phase_us);
 #endif
@@ -4915,6 +6168,7 @@ session_begin:;
         audio_close(); /* stop playback before persistence/optional diagnostics */
     }
     if(presentation_trace)fclose(presentation_trace);
+    perf_overlay_summary();   /* Local change */
     if(g_app_config.presentation_rate)fprintf(stderr,"[presentation] guest_ticks=%u presents=%llu interpolated=%llu counter_frequency=%llu\n",
         frame_num,(unsigned long long)presentation_count,(unsigned long long)interpolation_count,(unsigned long long)perf_frequency);
     free(interpolation_image);
@@ -5099,6 +6353,7 @@ session_begin:;
     /* --- Cleanup --- */
     if(host_state_writer)audio_set_playback_enabled(0);
     host_state_shutdown();
+    genesis_host_frame_priority(0);
     genesis_host_wait_shutdown();
 #if GENESIS_HAS_RECOMP_NET
     genesis_netplay_print_summary();

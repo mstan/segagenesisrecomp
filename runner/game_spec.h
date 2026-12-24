@@ -309,6 +309,13 @@ typedef struct GameSpec {
      * launch is then refused. NULL = nothing to adopt. */
     int       (*netplay_config_adopt)(const char *line);
 
+    /* Local change: the console region this cartridge was sold for, when the
+     * header gets it wrong. 'J' = Japanese NTSC console ($A10001 version $00),
+     * 'U' = overseas NTSC console ($80), 0 = decide from the header region
+     * (machine_apply_header_region). Atomic Robo-Kid (Japan) says "U" in its
+     * header but draws its story text only on a Japanese console. */
+    char        console_region;
+
     /* Verified-clean native overrides. Native builds typically run
      * with size=0 (everything stays as recompiled C); oracle builds
      * use this to swap interpreter execution for native execution

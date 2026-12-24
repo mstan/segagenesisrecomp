@@ -62,6 +62,7 @@ void m68k_trap_vector(uint8_t v) { fprintf(stderr,"unexpected trap vector %u\n",
 uint32_t recomp_resolve_ram_trampoline(uint32_t a) { return a; }
 int recomp_dispatch_ram_stub(uint32_t a) { (void)a; return 0; }
 void genesis_log_dispatch_miss(uint32_t a) { fprintf(stderr,"miss %x\n",a); abort(); }
+#include "../tests/tools/guest_runtime_stubs.h"
 void hybrid_jmp_interpret(uint32_t a) { call_by_address(a); }
 void hybrid_call_interpret(uint32_t a) { call_by_address(a); }
 void genesis_log_interior_label_miss(uint32_t a) { genesis_log_dispatch_miss(a); }
@@ -73,6 +74,7 @@ int main(void) {
     int bad = 0;
     g_cpu.A[7] = 0xFFFE00; g_cpu.A[1] = 0xFF8000;
     g_cpu.SR = 0xA700;                    /* T and S set, CCR clear */
+    m68k_write32(0x80, 0x300); m68k_write32(0x88, 0x340);   /* TRAP #0, #2 */
     recomp_call_addr(0x200);
     /* Trap #0 handler log, one 8-byte record per call: SR inside the
      * handler, stacked SR, stacked return PC. Call 1 from main, call 2
@@ -146,17 +148,20 @@ def main():
         for handler in ("000300", "000340"):
             if not re.search(rf"^void func_{handler}\(void\)", text, re.M):
                 raise AssertionError(f"trap handler ${handler} was not discovered")
-        if text.count("recomp_call_func(func_000300)") != 2:
-            raise AssertionError("expected two direct calls to the trap #0 handler")
-        if "m68k_trap_vector(0x23u)" not in text:
-            raise AssertionError("TRAP #3 into RAM must keep the runtime abort")
-        # TRAP costs 34 cycles; it must be charged once per site, after the call.
+        for vector, sites in (("0x20u", 2), ("0x22u", 1), ("0x23u", 1)):
+            if text.count(f"m68k_trap_exception({vector}, ") != sites:
+                raise AssertionError(f"expected {sites} runtime exceptions through vector {vector}")
+        # TRAP costs 34 cycles; it must be charged once on each path out of the site.
         main_fn = re.search(r"^void func_000200\(void\) \{\n(.*?)^\}", text, re.S | re.M)
         site = main_fn and re.search(r"/\* \$000202 \*/(.*?)/\* \$000204 \*/",
                                      main_fn.group(1), re.S)
-        if not site or site.group(1).count("g_cycle_accumulator += 34;") != 1:
-            raise AssertionError("TRAP cycle charge must appear exactly once per site")
-        print("PASS discovery, direct calls, RAM-vector abort, single cycle charge")
+        # Two charges: one on the path that returns elsewhere, one that continues.
+        body = site.group(1) if site else ""
+        leave = re.search(r"if \(m68k_trap_exception\(.*?return; \}", body, re.S)
+        if not leave or leave.group(0).count("g_cycle_accumulator += 34;") != 1 or \
+                body.replace(leave.group(0), "").count("g_cycle_accumulator += 34;") != 1:
+            raise AssertionError("TRAP cycles must be charged exactly once on each path")
+        print("PASS discovery, runtime exceptions, single cycle charge")
 
         exe = td / "test.exe"
         sources = parts + [td / "generated/trap_dispatch.c", td / "harness.c"]

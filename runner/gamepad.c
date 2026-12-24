@@ -19,16 +19,45 @@
 
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <string.h>
 
 static SDL_GameController *s_pad[INPUT_MAX_PLAYERS];
 static SDL_JoystickID s_pad_jid[INPUT_MAX_PLAYERS] = { -1, -1, -1, -1, -1, -1 };
 static unsigned s_player_limit = 2;
 static int s_use_assignments;
 
+/* Local change: a pad that SDL_GameControllerOpen rejects at startup used to
+ * be dropped for the whole session.  The Nintendo Switch Pro Controller hits
+ * this with "Couldn't setup USB mode": SDL's HIDAPI driver has to send the
+ * HID feature report that switches the pad from Bluetooth to USB protocol,
+ * and that write fails when the pad has just woken up.  The pad is openable
+ * a moment later, so keep the device index and retry from the main loop.
+ * Without this, a generic port's controls look completely dead. */
+static int s_retry_index[INPUT_MAX_PLAYERS];
+static int s_retry_count = 0;
+static Uint32 s_retry_tick = 0;
+static int s_retry_attempts = 0;
+static int s_retry_gave_up = 0;
+
+#define GP_RETRY_INTERVAL_MS 500u
+#define GP_RETRY_MAX_ATTEMPTS 12
+
 /* Edge-triggered shoulder latches (consumed by main loop once per press). */
 static int s_pending_save = 0;
 static int s_pending_load = 0;
 static int s_pending_rewind;
+
+static int note_retry_index(int joystick_index)
+{
+    for (int i = 0; i < s_retry_count; i++)
+        if (s_retry_index[i] == joystick_index) return 0;
+    if (s_retry_count < INPUT_MAX_PLAYERS) {
+        s_retry_index[s_retry_count++] = joystick_index;
+        return 1;
+    }
+    return 0;
+}
+
 static int shortcut_button(int configured,int original)
 {
     if(!g_input_map.shortcuts.enabled || !(g_input_map.p[0].device&INPUT_DEV_GAMEPAD))return -1;
@@ -48,6 +77,10 @@ static int open_pad_at(int joystick_index, unsigned slot)
     if (!c) {
         fprintf(stderr, "[gamepad] SDL_GameControllerOpen(%d): %s\n",
                 joystick_index, SDL_GetError());
+        if (note_retry_index(joystick_index))
+            fprintf(stderr, "[gamepad] Joystick %d is not usable yet; keyboard input "
+                            "(arrows, Z/X/C, Return) still works. Retrying shortly.\n",
+                    joystick_index);
         return 0;
     }
     if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) != jid) {
@@ -167,6 +200,10 @@ void gamepad_init_players(unsigned logical_players)
     s_use_assignments = 0;
     s_player_limit = logical_players ? logical_players : 2;
     if (s_player_limit > INPUT_MAX_PLAYERS) s_player_limit = INPUT_MAX_PLAYERS;
+    s_retry_count = 0;
+    s_retry_tick = 0;
+    s_retry_attempts = 0;
+    s_retry_gave_up = 0;
     /* Walk the already-attached joysticks so pads plugged in before the window
      * opened still work without waiting for a re-plug. */
     int n = SDL_NumJoysticks();
@@ -178,7 +215,54 @@ void gamepad_init_assigned_players(unsigned logical_players)
     s_use_assignments = 1;
     s_player_limit = logical_players ? logical_players : 2;
     if (s_player_limit > INPUT_MAX_PLAYERS) s_player_limit = INPUT_MAX_PLAYERS;
+    s_retry_count = 0;
+    s_retry_tick = 0;
+    s_retry_attempts = 0;
+    s_retry_gave_up = 0;
     open_assigned_pads();
+}
+
+/* Local change: re-try the joysticks that SDL_GameControllerOpen refused at
+ * startup.  Call once per main-loop iteration; it rate-limits itself to one
+ * pass every 500 ms and gives up after 12 passes so a genuinely broken pad
+ * stops being polled.  A pad is matched by its joystick instance id, so a
+ * shifted device list or a pad opened meanwhile is handled. */
+static int pad_open_for_jid(SDL_JoystickID jid)
+{
+    for (int p = 0; p < INPUT_MAX_PLAYERS; p++)
+        if (s_pad[p] && s_pad_jid[p] == jid) return 1;
+    return 0;
+}
+
+void gamepad_retry_open(void)
+{
+    if (s_retry_count == 0 || s_retry_gave_up) return;
+
+    Uint32 now = SDL_GetTicks();
+    if (s_retry_tick != 0 && now - s_retry_tick < GP_RETRY_INTERVAL_MS) return;
+    s_retry_tick = now;
+
+    if (++s_retry_attempts > GP_RETRY_MAX_ATTEMPTS) {
+        s_retry_gave_up = 1;
+        fprintf(stderr, "[gamepad] Giving up on %d joystick(s); keyboard input "
+                        "is still available.\n", s_retry_count);
+        return;
+    }
+
+    int kept = 0;
+    for (int i = 0; i < s_retry_count; i++) {
+        int idx = s_retry_index[i];
+        if (idx >= SDL_NumJoysticks()) continue;            /* unplugged */
+        SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(idx);
+        if (jid < 0 || pad_open_for_jid(jid)) continue;     /* gone / assigned meanwhile */
+        if (SDL_IsGameController(idx)) {
+            if (s_use_assignments) open_assigned_pads();
+            else open_pad_index(idx);
+            if (pad_open_for_jid(jid)) continue;            /* opened: drop it */
+        }
+        s_retry_index[kept++] = idx;
+    }
+    s_retry_count = kept;
 }
 
 void gamepad_shutdown(void)
@@ -188,6 +272,9 @@ void gamepad_shutdown(void)
         s_pad[i]     = NULL;
         s_pad_jid[i] = -1;
     }
+    s_retry_count = 0;
+    s_retry_attempts = 0;
+    s_retry_gave_up = 0;
     s_pending_save = 0;
     s_pending_load = 0;
     s_pending_rewind=0;
@@ -268,6 +355,11 @@ uint16_t gamepad_player_mask(int player)
            (pi->pad[b].code==g_input_map.shortcuts.save_button ||
             pi->pad[b].code==g_input_map.shortcuts.load_button ||
             pi->pad[b].code==g_input_map.shortcuts.rewind_button))continue;
+        if(!player && pi->pad[b].kind==GP_BIND_BUTTON &&   /* Local change */
+           (pi->pad[b].code==g_input_map.shortcuts.ff_button ||
+            pi->pad[b].code==g_input_map.shortcuts.menu_button ||
+            pi->pad[b].code==g_input_map.shortcuts.states_button ||
+            pi->pad[b].code==g_input_map.shortcuts.fs_button))continue;
         if (bind_held(c, &pi->pad[b], dz))
             m |= input_button_bit((GenesisButton)b);
     }
@@ -289,11 +381,26 @@ int gamepad_player_connected(int player)
         SDL_GameControllerGetAttached(s_pad[player]);
 }
 
+/* Local change: 1 while player 1's controller holds `button` (an SDL
+ * controller button; negative = none). */
+int gamepad_p1_button_held(int button)
+{
+    if (!s_pad[0] || button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX ||
+        !(g_input_map.p[0].device & INPUT_DEV_GAMEPAD)) return 0;
+    return SDL_GameControllerGetButton(s_pad[0], (SDL_GameControllerButton)button);
+}
+
 int gamepad_turbo_held(void)
 {
-    /* Player 1's Back/View button, 3-button mode only (6-button uses it for Mode). */
-    if (!s_pad[0] || g_input_map.p[0].pad_type == PAD_6BUTTON) return 0;
-    return SDL_GameControllerGetButton(s_pad[0], SDL_CONTROLLER_BUTTON_BACK);
+    /* Local change: player 1's FAST FORWARD button (pause menu, Controls).
+     * "original" is Back/View, 3-button mode only (6-button uses it for Mode). */
+    int b = g_input_map.shortcuts.ff_button;
+    if (!s_pad[0] || b == INPUT_SHORTCUT_NONE) return 0;
+    if (b == INPUT_SHORTCUT_ORIGINAL) {
+        if (g_input_map.p[0].pad_type == PAD_6BUTTON) return 0;
+        b = SDL_CONTROLLER_BUTTON_BACK;
+    }
+    return b >= 0 && SDL_GameControllerGetButton(s_pad[0], (SDL_GameControllerButton)b);
 }
 
 uint32_t gamepad_overlay_mask(void)

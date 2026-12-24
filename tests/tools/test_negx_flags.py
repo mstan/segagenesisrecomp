@@ -69,6 +69,7 @@ void m68k_trap_vector(uint8_t v) { fprintf(stderr,"unexpected trap vector %u\n",
 uint32_t recomp_resolve_ram_trampoline(uint32_t a) { return a; }
 int recomp_dispatch_ram_stub(uint32_t a) { (void)a; return 0; }
 void genesis_log_dispatch_miss(uint32_t a) { fprintf(stderr,"miss %x\n",a); abort(); }
+#include "../tests/tools/guest_runtime_stubs.h"
 void hybrid_jmp_interpret(uint32_t a) { call_by_address(a); }
 void hybrid_call_interpret(uint32_t a) { call_by_address(a); }
 void genesis_log_interior_label_miss(uint32_t a) { genesis_log_dispatch_miss(a); }

@@ -43,7 +43,13 @@ void m68k_write8(uint32_t a, uint8_t v)   { a &= 0xFFFFFFu; if (a >= 0xFF0000u) 
 void m68k_write16(uint32_t a, uint16_t v) { m68k_write8(a, v >> 8); m68k_write8(a + 1, (uint8_t)v); }
 void m68k_write32(uint32_t a, uint32_t v) { m68k_write16(a, v >> 16); m68k_write16(a + 2, (uint16_t)v); }
 uint32_t glue_peek32(uint32_t a) { return m68k_read32(a); }
+uint16_t glue_peek16(uint32_t a) { return m68k_read16(a); }
 void glue_check_vblank(void) {}
+uint64_t g_frame_count;
+void genesis_rte_raised(void) {}
+void genesis_sp_reload_from(uint32_t next_pc, uint32_t prev_sp) { (void)next_pc; (void)prev_sp; }
+void recomp_call_addr(uint32_t a) { (void)a; }
+void genesis_stop_until_interrupt(uint16_t sr) { (void)sr; }
 void glue_sr_written(void) {}
 int game_instruction_hook_site(uint32_t pc) { (void)pc; return 0; }
 int genesis_game_instruction_hook(uint32_t pc) { (void)pc; return 0; }
