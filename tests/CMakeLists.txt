@@ -325,6 +325,8 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_cli_strict.py"
             --recompiler "$<TARGET_FILE:GenesisRecomp>")
     endif()
+    add_test(NAME mem_trace_sites COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_LIST_DIR}/tools/test_mem_trace_sites.py")
     add_test(NAME generated_input_paths COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_generated_paths.py"
         --cmake "${CMAKE_COMMAND}" --generator "${CMAKE_GENERATOR}")
@@ -512,6 +514,13 @@ else()
     target_compile_options(native_interrupt_frame_test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME native_interrupt_frame COMMAND native_interrupt_frame_test)
+add_executable(mem_trace_test runtime/mem_trace_test.c)
+if(MSVC)
+    target_compile_options(mem_trace_test PRIVATE /UNDEBUG)
+else()
+    target_compile_options(mem_trace_test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME mem_trace COMMAND mem_trace_test)
 
 function(genesisrecomp_configure_test TARGET)
     target_include_directories(${TARGET} PRIVATE "${RECOMP_SRC}")
