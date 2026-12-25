@@ -17,4 +17,5 @@ for ret, name, size in (('uint8_t', 'm68k_read8', 1), ('uint16_t', 'm68k_read16'
     assert head, f'{name} definition not found'
     assert head.group(1).replace(' ', '') == f'MEM_READ_TRACE(byte_addr,{size}u)', f'{name} does not report its read first: {head.group(1)!r}'
 assert 'g_mem_read_trace_fn((a), (n), g_audio_cycle_counter)' in glue, 'MEM_READ_TRACE does not forward to g_mem_read_trace_fn'
+assert re.search(r'#if defined\(GEN_ENABLE_TRACE\) && GEN_ENABLE_TRACE\s*#define MEM_READ_TRACE.*?#else[^\n]*\n#define MEM_READ_TRACE\(a, n\) \(\(void\)0\)\s*#endif', glue, re.S), 'player builds must compile the read trace out'
 print('m68k_read8/16/32 report to g_mem_read_trace_fn', flush=True)

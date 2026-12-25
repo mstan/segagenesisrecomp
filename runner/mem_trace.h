@@ -12,6 +12,7 @@
  * g_mem_read_trace_fn: one call per 68000 data read (m68k_read8/16/32), at
  *   entry, with the access size in bytes (1, 2 or 4). No in-tree user; for
  *   tools that need read coverage (RAM ownership, watchpoints).
+ *   Development builds only (GEN_ENABLE_TRACE); player builds never call it.
  *
  * target_cycle is g_audio_cycle_counter at the call. Writes are stamped after
  * the access's cycle bump and reads at entry, so with a main-CPU divisor above

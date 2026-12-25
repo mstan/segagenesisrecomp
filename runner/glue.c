@@ -260,8 +260,12 @@ static uint32_t g_rdb_current_func = 0;
 void (*g_fm_write_trace_fn )(uint32_t address,      uint8_t value, uint32_t target_cycle) = NULL;
 void (*g_mem_write_trace_fn)(uint32_t byte_address, uint8_t value, uint32_t target_cycle) = NULL;
 void (*g_mem_read_trace_fn )(uint32_t byte_address, uint32_t size,  uint32_t target_cycle) = NULL;
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
 #define MEM_READ_TRACE(a, n) \
     do { if (g_mem_read_trace_fn) g_mem_read_trace_fn((a), (n), g_audio_cycle_counter); } while (0)
+#else  /* player builds: reads carry no debug check */
+#define MEM_READ_TRACE(a, n) ((void)0)
+#endif
 
 #define INSN_WATCHDOG_LIMIT GENESIS_NATIVE_WATCHDOG_LIMIT
 GenesisNativeRegisterBudget g_native_register_budget={0,0,0,1,0,0};
