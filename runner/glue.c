@@ -251,13 +251,21 @@ static uint32_t g_rdb_current_func = 0;
 #include "crash_report.h"
 
 #include "genesis_machine.h"
-/* Debug write-trace hooks (--mem-write-log, FM trace) are normally defined in
- * the clownmdemu fork's bus / FM code. The own backend links no clownmdemu, so
- * define them here to satisfy cmd_server's assignments. They default NULL and
- * stay inert until gbus/ym2612 are wired to call them (own-backend trace is a
- * follow-up; this keeps the AGPL-free link resolved). */
+/* Debug trace hooks (--mem-write-log, reverse_debug, FM trace), defined here
+ * for the own backend; they default NULL. g_mem_write_trace_fn is called by
+ * m68k_write8/16/32 and for the exception frame of a native interrupt
+ * delivery, g_mem_read_trace_fn by m68k_read8/16/32 (mem_trace.h).
+ * g_fm_write_trace_fn stays inert until ym2612 is wired to call it. */
+#include "mem_trace.h"
 void (*g_fm_write_trace_fn )(uint32_t address,      uint8_t value, uint32_t target_cycle) = NULL;
 void (*g_mem_write_trace_fn)(uint32_t byte_address, uint8_t value, uint32_t target_cycle) = NULL;
+void (*g_mem_read_trace_fn )(uint32_t byte_address, uint32_t size,  uint32_t target_cycle) = NULL;
+#if defined(GEN_ENABLE_TRACE) && GEN_ENABLE_TRACE
+#define MEM_READ_TRACE(a, n) \
+    do { if (g_mem_read_trace_fn) g_mem_read_trace_fn((a), (n), g_audio_cycle_counter); } while (0)
+#else  /* player builds: reads carry no debug check */
+#define MEM_READ_TRACE(a, n) ((void)0)
+#endif
 
 #define INSN_WATCHDOG_LIMIT GENESIS_NATIVE_WATCHDOG_LIMIT
 GenesisNativeRegisterBudget g_native_register_budget={0,0,0,1,0,0};
@@ -1278,11 +1286,11 @@ static void own_deliver_vint(GVDP *vdp)
      * below STK (inside the saved area), see irq_redirected. */
     const uint32_t frame_sp = precise ? exception_sp : ((STK - 6u) & 0xFFFFFFu);
     g_cpu.A[7] = frame_sp;
-    if (!precise) native_interrupt_frame_write(g_ram, frame_sp, saved.SR, saved.PC);
+    if (!precise) native_interrupt_frame_write_traced(g_ram, frame_sp, saved.SR, saved.PC, g_audio_cycle_counter);
     s_in_vblank_service = 1;
     z80_no_progress_reset();
     if(precise) {
-        native_interrupt_frame_write(g_ram,exception_sp,saved.SR,saved.PC);
+        native_interrupt_frame_write_traced(g_ram,exception_sp,saved.SR,saved.PC,g_audio_cycle_counter);
         g_cpu.SR=(uint16_t)((saved.SR&~0x0700u)|0x0600u);
     }
     uint32_t saved_rebase = g_68k_stamp_rebase;
@@ -1689,7 +1697,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         for (int i = 0; i < 256; i++) save[i] = g_ram[(byteoff + i) & 0xFFFFu];
         const uint32_t frame_sp = (STK - 6u) & 0xFFFFFFu;   /* Local change: see irq_redirected */
         g_cpu.A[7] = frame_sp;
-        native_interrupt_frame_write(g_ram, frame_sp, saved.SR, saved.PC);
+        native_interrupt_frame_write_traced(g_ram, frame_sp, saved.SR, saved.PC, g_audio_cycle_counter);
         s_in_vblank_service = 1;
         z80_no_progress_reset();
         /* Same audio-stamp re-base as own_deliver_vint: H-int handler chip
@@ -2587,6 +2595,7 @@ static int service_hv_read(uint32_t byte_addr, uint16_t *out)
 uint16_t m68k_read16(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
+    MEM_READ_TRACE(byte_addr, 2u);
     watchdog_check(byte_addr, 0, 0);
     bus_access_record(byte_addr, 1);
     z80_sync_for_68k_access(byte_addr, 2);
@@ -2618,6 +2627,7 @@ static int      s_z80poll_streak    = 0;
 uint8_t m68k_read8(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
+    MEM_READ_TRACE(byte_addr, 1u);
     watchdog_check(byte_addr, 0, 0);
     bus_access_record(byte_addr, 0);
     z80_sync_for_68k_access(byte_addr, 1);
@@ -2706,6 +2716,7 @@ uint8_t m68k_read8(uint32_t byte_addr)
 uint32_t m68k_read32(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
+    MEM_READ_TRACE(byte_addr, 4u);
     watchdog_check(byte_addr, 0, 0);
     bus_access_record(byte_addr, 2);
     z80_sync_for_68k_access(byte_addr, 4);
