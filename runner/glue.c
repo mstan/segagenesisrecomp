@@ -251,11 +251,12 @@ static uint32_t g_rdb_current_func = 0;
 #include "crash_report.h"
 
 #include "genesis_machine.h"
-/* Debug write-trace hooks (--mem-write-log, FM trace) are normally defined in
- * the clownmdemu fork's bus / FM code. The own backend links no clownmdemu, so
- * define them here to satisfy cmd_server's assignments. They default NULL and
- * stay inert until gbus/ym2612 are wired to call them (own-backend trace is a
- * follow-up; this keeps the AGPL-free link resolved). */
+/* Debug write-trace hooks (--mem-write-log, reverse_debug, FM trace), defined
+ * here for the own backend; they default NULL. g_mem_write_trace_fn is called
+ * by m68k_write8/16/32 and for the exception frame of a native interrupt
+ * delivery (mem_trace.h). g_fm_write_trace_fn stays inert until ym2612 is
+ * wired to call it. */
+#include "mem_trace.h"
 void (*g_fm_write_trace_fn )(uint32_t address,      uint8_t value, uint32_t target_cycle) = NULL;
 void (*g_mem_write_trace_fn)(uint32_t byte_address, uint8_t value, uint32_t target_cycle) = NULL;
 
@@ -1278,11 +1279,11 @@ static void own_deliver_vint(GVDP *vdp)
      * below STK (inside the saved area), see irq_redirected. */
     const uint32_t frame_sp = precise ? exception_sp : ((STK - 6u) & 0xFFFFFFu);
     g_cpu.A[7] = frame_sp;
-    if (!precise) native_interrupt_frame_write(g_ram, frame_sp, saved.SR, saved.PC);
+    if (!precise) native_interrupt_frame_write_traced(g_ram, frame_sp, saved.SR, saved.PC, g_audio_cycle_counter);
     s_in_vblank_service = 1;
     z80_no_progress_reset();
     if(precise) {
-        native_interrupt_frame_write(g_ram,exception_sp,saved.SR,saved.PC);
+        native_interrupt_frame_write_traced(g_ram,exception_sp,saved.SR,saved.PC,g_audio_cycle_counter);
         g_cpu.SR=(uint16_t)((saved.SR&~0x0700u)|0x0600u);
     }
     uint32_t saved_rebase = g_68k_stamp_rebase;
@@ -1689,7 +1690,7 @@ void glue_own_interrupt(int level, GVDP *vdp)
         for (int i = 0; i < 256; i++) save[i] = g_ram[(byteoff + i) & 0xFFFFu];
         const uint32_t frame_sp = (STK - 6u) & 0xFFFFFFu;   /* Local change: see irq_redirected */
         g_cpu.A[7] = frame_sp;
-        native_interrupt_frame_write(g_ram, frame_sp, saved.SR, saved.PC);
+        native_interrupt_frame_write_traced(g_ram, frame_sp, saved.SR, saved.PC, g_audio_cycle_counter);
         s_in_vblank_service = 1;
         z80_no_progress_reset();
         /* Same audio-stamp re-base as own_deliver_vint: H-int handler chip
