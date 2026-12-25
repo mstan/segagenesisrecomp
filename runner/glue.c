@@ -251,14 +251,17 @@ static uint32_t g_rdb_current_func = 0;
 #include "crash_report.h"
 
 #include "genesis_machine.h"
-/* Debug write-trace hooks (--mem-write-log, reverse_debug, FM trace), defined
- * here for the own backend; they default NULL. g_mem_write_trace_fn is called
- * by m68k_write8/16/32 and for the exception frame of a native interrupt
- * delivery (mem_trace.h). g_fm_write_trace_fn stays inert until ym2612 is
- * wired to call it. */
+/* Debug trace hooks (--mem-write-log, reverse_debug, FM trace), defined here
+ * for the own backend; they default NULL. g_mem_write_trace_fn is called by
+ * m68k_write8/16/32 and for the exception frame of a native interrupt
+ * delivery, g_mem_read_trace_fn by m68k_read8/16/32 (mem_trace.h).
+ * g_fm_write_trace_fn stays inert until ym2612 is wired to call it. */
 #include "mem_trace.h"
 void (*g_fm_write_trace_fn )(uint32_t address,      uint8_t value, uint32_t target_cycle) = NULL;
 void (*g_mem_write_trace_fn)(uint32_t byte_address, uint8_t value, uint32_t target_cycle) = NULL;
+void (*g_mem_read_trace_fn )(uint32_t byte_address, uint32_t size,  uint32_t target_cycle) = NULL;
+#define MEM_READ_TRACE(a, n) \
+    do { if (g_mem_read_trace_fn) g_mem_read_trace_fn((a), (n), g_audio_cycle_counter); } while (0)
 
 #define INSN_WATCHDOG_LIMIT GENESIS_NATIVE_WATCHDOG_LIMIT
 GenesisNativeRegisterBudget g_native_register_budget={0,0,0,1,0,0};
@@ -2588,6 +2591,7 @@ static int service_hv_read(uint32_t byte_addr, uint16_t *out)
 uint16_t m68k_read16(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
+    MEM_READ_TRACE(byte_addr, 2u);
     watchdog_check(byte_addr, 0, 0);
     bus_access_record(byte_addr, 1);
     z80_sync_for_68k_access(byte_addr, 2);
@@ -2619,6 +2623,7 @@ static int      s_z80poll_streak    = 0;
 uint8_t m68k_read8(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
+    MEM_READ_TRACE(byte_addr, 1u);
     watchdog_check(byte_addr, 0, 0);
     bus_access_record(byte_addr, 0);
     z80_sync_for_68k_access(byte_addr, 1);
@@ -2707,6 +2712,7 @@ uint8_t m68k_read8(uint32_t byte_addr)
 uint32_t m68k_read32(uint32_t byte_addr)
 {
     byte_addr &= 0xFFFFFFu;
+    MEM_READ_TRACE(byte_addr, 4u);
     watchdog_check(byte_addr, 0, 0);
     bus_access_record(byte_addr, 2);
     z80_sync_for_68k_access(byte_addr, 4);
