@@ -18,6 +18,7 @@
 #include <math.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>      /* ENOENT is the only "no save file yet" */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -1912,6 +1913,72 @@ static void runner_sram_flush(void)
     fprintf(stderr,"[SRAM] flushed %zu bytes to %s\n",n,s_sram_path);
 }
 
+/* Move src to dst only when dst does not exist, so a file that
+ * appears at dst after the name was chosen is never replaced. 0 moved; 1 dst
+ * exists (try another name); -1 failed, errno set, src untouched. */
+static int runner_sram_move_noreplace(const char *src, const char *dst)
+{
+#ifdef _WIN32
+    /* MoveFileExA without MOVEFILE_REPLACE_EXISTING fails when dst exists
+     * (ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS): learn.microsoft.com,
+     * winbase.h MoveFileExA, dwFlags. Same narrow path as fopen. */
+    if (MoveFileExA(src, dst, 0)) return 0;
+    DWORD e = GetLastError();
+    if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) return 1;
+    errno = (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+#else
+    /* link(2) never replaces dst (EEXIST); POSIX rename(2) would. A filesystem
+     * without hard links (EPERM, ENOTSUP, EXDEV ...) fails here: the caller then
+     * writes nothing this session, never a replacing rename. */
+    if (link(src, dst) != 0) return errno == EEXIST ? 1 : -1;
+    if (unlink(src) != 0) {
+        /* Both names now hold the same bytes; leave them (removing dst could hit
+         * another file) and let the caller write nothing this session. */
+        int e = errno;
+        fprintf(stderr, "[SRAM] %s is also linked as %s; the old name could not be removed\n", src, dst);
+        errno = e;
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+/* A save file is there but this session did not load it (wrong size,
+ * short read, or an open error other than "no such file"). The autosave would
+ * replace it 30 frames after the game initialises its blank SRAM, so keep it:
+ * move it to <path>.rejected-<UTC stamp>[-N] (never over an existing name)
+ * and start a fresh save; if it cannot be moved, write nothing this session
+ * so the file stays as it is. Host files only: the SRAM buffer, `loaded` and
+ * every guest-visible value are unchanged. */
+static void runner_sram_keep_refused(const char *why)
+{
+    char stamp[32] = "unknown";
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    if (tm) strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", tm);
+    char aside[sizeof s_sram_path + 48];
+    int move_errno = EEXIST;
+    for (int i = 0; i < 100; i++) {
+        if (i) snprintf(aside, sizeof aside, "%s.rejected-%s-%d", s_sram_path, stamp, i);
+        else   snprintf(aside, sizeof aside, "%s.rejected-%s", s_sram_path, stamp);
+        int r = runner_sram_move_noreplace(s_sram_path, aside);
+        if (r == 1) continue;
+        if (r == 0) {
+            fprintf(stderr, "[SRAM] save file %s was not loaded (%s); it is kept unchanged as %s and this "
+                    "session starts a fresh save. To use it again, quit and rename it back.\n",
+                    s_sram_path, why, aside);
+            return;
+        }
+        move_errno = errno;
+        break;
+    }
+    s_sram_active = 0;
+    fprintf(stderr, "[SRAM] save file %s was not loaded (%s) and could not be moved aside (%s); this session "
+            "will NOT write saves, so the file stays as it is. Quit, close any program using the file or fix "
+            "its permissions, and start again.\n", s_sram_path, why, strerror(move_errno));
+}
+
 /* Resolve <rom-basename>.srm next to the exe, then load it (if present) into
  * the cartridge SRAM buffer. Called once, right after hard reset
  * (which runs SetUpExternalRAM and so has populated size / non_volatile). */
@@ -1944,7 +2011,10 @@ static void runner_sram_init_and_load(const char *rom_path)
     snprintf(s_sram_path, sizeof(s_sram_path), "%s", exe_relative(name));
 
     int loaded=0;
+    const char *refused=NULL;   /* a file is there that this session does not load */
+    errno = 0;
     FILE *f = fopen(s_sram_path, "rb");
+    int open_errno = errno;
     if (f) {
         size_t n = sram_size();
         /* Validate the file SIZE before loading. A .srm whose length doesn't
@@ -1965,6 +2035,7 @@ static void runner_sram_init_and_load(const char *rom_path)
             fprintf(stderr, "[SRAM] IGNORING %s - file %ld B != cart SRAM %zu B "
                     "(truncated/oversized/foreign); starting fresh\n",
                     s_sram_path, fsz, n);
+            refused = "wrong size";
         } else {
             size_t bytes=legacy_ok?legacy:n;
             uint8_t *image=calloc(n,1);
@@ -1975,11 +2046,16 @@ static void runner_sram_init_and_load(const char *rom_path)
             fprintf(stderr, "[SRAM] %s %zu/%zu bytes from %s%s\n",
                     loaded?"loaded":"could not load",got,n,s_sram_path,
                     legacy_ok?" (legacy image)":"");
+            if(!loaded)refused = "short or unreadable";
         }
         fclose(f);
-    } else {
+    } else if (open_errno == ENOENT) {
         fprintf(stderr, "[SRAM] no save file yet (%s) - starting fresh\n", s_sram_path);
+    } else {
+        fprintf(stderr, "[SRAM] cannot open %s: %s\n", s_sram_path, strerror(open_errno));
+        refused = "cannot open";
     }
+    if(refused)runner_sram_keep_refused(refused);
     if(s_replay_boot_path && !genesis_replay_boot_sram(s_replay_boot_path,sram_buf(),sram_size(),&loaded)) {
         fprintf(stderr,"[feedback-replay] invalid startup SRAM attachment\n");exit(2);
     }
