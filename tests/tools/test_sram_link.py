@@ -29,10 +29,17 @@ exit flush). When nothing is loaded it writes a blank image, as a game does.
                        unchanged;
   swap_working, swap_dangling
                        a plain test.srm is replaced by a link (to another save,
-                       or to nothing) after the autosave store's first check
-                       and before its rename (injected through a test-only
-                       lstat wrapper): the link survives; through a working
-                       link, real.srm ends with the session's image.
+                       or to nothing) while the store is in progress, after the
+                       store's first link check was answered "no link" and
+                       before its second check (injected on the first lstat,
+                       through a test-only lstat wrapper, so the link is
+                       there for the second check): the link survives; through
+                       a working link, real.srm ends with the session's image.
+                       Not covered, by design: a link made between the second
+                       check and rename (two system calls, no I/O between
+                       them). POSIX rename cannot refuse a link destination, so
+                       that window is open until the persistence core does the
+                       replace itself; no case here claims it closed.
 
 No case leaves a temporary file behind. POSIX only (symbolic links); on
 Windows the test exits 77, which CTest reports as skipped.
