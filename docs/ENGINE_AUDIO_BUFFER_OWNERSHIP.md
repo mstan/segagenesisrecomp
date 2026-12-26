@@ -1,6 +1,6 @@
 # E24: Audio buffer ownership
 
-Original E24 (`beads-3z5k.22`) is qualified as a bounded delivered contract in [PR52](https://github.com/mstan/segagenesisrecomp/pull/52). Overall game timing is **neutral/inconclusive**; no general game speedup is claimed. Independent qualification accepted the source and per-game evidence. E25 starts only after the final source/records/cleanup durability review is recorded in the owning issue.
+Original E24 (`beads-3z5k.22`) is qualified as a bounded delivered contract in [PR52](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/52). Overall game timing is **neutral/inconclusive**; no general game speedup is claimed. Independent qualification accepted the source and per-game evidence. E25 starts only after the final source/records/cleanup durability review is recorded in the owning issue.
 
 CD FM/PSG current/pending frames now exchange two private slots after successful flush. The same render-before-flush and one-frame source lookahead remain. Host audio prepares one immutable normalized F32 block after the original extra-source, pre-volume WAV tap and integer gain; it publishes at most two contiguous ring spans under the existing SDL lock when exact-count/no-overflow checks prove equivalence. The unchanged scalar push handles overflow and large counters. Shared callback controller/history/read cursor state still requires exclusion. Taking bridge telemetry under that same lock fixes an existing data race; event logging stays outside it.
 

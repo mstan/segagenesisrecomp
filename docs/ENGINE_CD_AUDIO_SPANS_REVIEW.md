@@ -2,7 +2,7 @@
 
 **PASS: the bounded owned PCM/CDDA publication contract is qualified for PR 51. Performance is neutral/inconclusive, with lower CPU observations. No general speedup, merge, release or owner-playtest approval is given.**
 
-Reviewer: `validate_e22`, validation only. Owning issue `beads-3z5k.20`, campaign `beads-2wy8.1`. Reviewed source/records head `1c2d58f506a314cfd1e1fcf828f11b384303006b`; runtime and tests are unchanged from measured `a8f45ad36bf1c38d4890dc0d0c27ed727595b73b`. PR: https://github.com/mstan/segagenesisrecomp/pull/51, open and unmerged.
+Reviewer: `validate_e22`, validation only. Owning issue `beads-3z5k.20`, campaign `beads-2wy8.1`. Reviewed source/records head `1c2d58f506a314cfd1e1fcf828f11b384303006b`; runtime and tests are unchanged from measured `a8f45ad36bf1c38d4890dc0d0c27ed727595b73b`. PR: https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/51, open and unmerged.
 
 Source review found no unresolved objective blocker. Explicit pure ownership permits synchronous direct queue publication; replacing the legacy function or user declines before the old context is used. Opaque/reentrant callbacks, refused reservations and unsupported state retain the original path. PCM loop/address/sample behavior, CDDA rational phase/FIFO/fader/underflow behavior, successful queue prefixes and native first-failure suppression are preserved. Scheduler boundaries and deterministic state layouts are unchanged. The portable implementation has no new ISA or capability requirement.
 

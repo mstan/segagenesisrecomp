@@ -1,6 +1,6 @@
 # E25: Exact constant/silent PCM and CDDA spans
 
-Original E25 (`beads-3z5k.23`) is qualified in [PR53](https://github.com/mstan/segagenesisrecomp/pull/53), stacked on PR52. This is a source?logical-queue?constant-window implementation. It is a modest observed Sonic CD improvement, with no universal speed/FPS or memory-saving claim. Independent source/ABI and qualification review pass; final source/records/cleanup/durability review precedes E26.
+Original E25 (`beads-3z5k.23`) is qualified in [PR53](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/53), stacked on PR52. This is a source?logical-queue?constant-window implementation. It is a modest observed Sonic CD improvement, with no universal speed/FPS or memory-saving claim. Independent source/ABI and qualification review pass; final source/records/cleanup/durability review precedes E26.
 
 PCM/CDDA producers reserve a compact exact rational constant run, advance all authoritative device state, then commit. Logical samples/timestamps,4096-frame capacity, head/count/accepted/rejected/discarded values and interpolation anchors remain exact. Ordinary frame storage and all unproved/opaque/reentrant/stale/declined paths retain fallback. The source observer expands logical frames; constant windows avoid repeated interpolation and preserve combined-source clipping and exact next/last positions.
 

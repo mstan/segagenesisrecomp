@@ -180,8 +180,8 @@ bus exits preserve those effects. Local LEA folding alone is not credited as
 memory-EA consolidation there. Future cross-instruction memory/control-flow
 designs are not claimed exhausted. E02 remains open independently.
 
-Stacked review: [Genesis PR #38](https://github.com/mstan/segagenesisrecomp/pull/38),
-[shared-core PR #9](https://github.com/mstan/m68k-recomp-core/pull/9). The independent validator accepted
+Stacked review: [Genesis PR #38](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/38),
+[shared-core PR #9](https://github.com/RetroPortingToolKit/m68k-recomp-core/pull/9). The independent validator accepted
 the final runtime and PR/record gates as neutral/inconclusive, and explicitly
 instructed E05 next. Its saved record is `VALIDATOR_E04.md` at the task root.
 Owner visual clearance is still required before merge/release.

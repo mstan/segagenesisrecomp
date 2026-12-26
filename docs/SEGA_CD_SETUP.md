@@ -1,7 +1,7 @@
 # Set up a Sega CD recomp
 
 Sega CD / Mega-CD support lives on
-[`feature/segacd-backend`](https://github.com/mstan/segagenesisrecomp/tree/feature/segacd-backend).
+[`feature/segacd-backend`](https://github.com/RetroPortingToolKit/segagenesisrecomp/tree/feature/segacd-backend).
 The reusable NTSC machine and native CPU integration have a released reference
 consumer: [SonicCDRecomp 0.0.1](https://github.com/mstan/SonicCDRecomp/releases/tag/v0.0.1).
 The backend has not been merged into engine master. This guide covers the
@@ -138,7 +138,7 @@ the shipping Main/Sub/Z80 runner remains strict native. Generated programs,
 captures and source catalogs stay in private ignored build directories.
 
 For lower-level frontend, recipe and CMake commands, see the engine's
-[owned-input build guide](https://github.com/mstan/segagenesisrecomp/blob/feature/segacd-backend/docs/SONIC_CD_NATIVE_BUILD.md)
+[owned-input build guide](https://github.com/RetroPortingToolKit/segagenesisrecomp/blob/feature/segacd-backend/docs/SONIC_CD_NATIVE_BUILD.md)
 and the game's [build guide](https://github.com/mstan/SonicCDRecomp/blob/main/docs/BUILDING.md).
 
 ### Reuse completed work
@@ -216,7 +216,7 @@ ctest --test-dir build/segacd-tests --output-on-failure
 Use the same process-local scratch/cache redirection as above. These checks
 need no owned disc or BIOS. They validate reusable contracts; game coverage
 and owned-input builds are recorded separately in the
-[native acceptance ledger](https://github.com/mstan/segagenesisrecomp/blob/feature/segacd-backend/docs/SONIC_CD_NATIVE_ACCEPTANCE.md).
+[native acceptance ledger](https://github.com/RetroPortingToolKit/segagenesisrecomp/blob/feature/segacd-backend/docs/SONIC_CD_NATIVE_ACCEPTANCE.md).
 Mute unattended launches while retaining emulated audio for capture/analysis.
 Owner playtests use a normal window with normal audio.
 
@@ -236,10 +236,10 @@ core and executable identities, publish checksums, and verify downloads.
 
 ## Backend references
 
-- [Current backend architecture](https://github.com/mstan/segagenesisrecomp/blob/feature/segacd-backend/docs/SEGA_CD_BACKEND.md)
-- [Media format and conversion](https://github.com/mstan/segagenesisrecomp/blob/feature/segacd-backend/docs/SEGA_CD_MEDIA.md)
-- [Permissive device implementation reuse and attribution](https://github.com/mstan/segagenesisrecomp/blob/feature/segacd-backend/docs/SEGA_CD_REUSE.md)
-- [Original-program module frontend](https://github.com/mstan/segagenesisrecomp/blob/feature/segacd-backend/docs/M68K_STEP_MODULES.md)
+- [Current backend architecture](https://github.com/RetroPortingToolKit/segagenesisrecomp/blob/feature/segacd-backend/docs/SEGA_CD_BACKEND.md)
+- [Media format and conversion](https://github.com/RetroPortingToolKit/segagenesisrecomp/blob/feature/segacd-backend/docs/SEGA_CD_MEDIA.md)
+- [Permissive device implementation reuse and attribution](https://github.com/RetroPortingToolKit/segagenesisrecomp/blob/feature/segacd-backend/docs/SEGA_CD_REUSE.md)
+- [Original-program module frontend](https://github.com/RetroPortingToolKit/segagenesisrecomp/blob/feature/segacd-backend/docs/M68K_STEP_MODULES.md)
 
 ## Project metadata
 

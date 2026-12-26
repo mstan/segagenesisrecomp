@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force D:\GenesisDev\Temp | Out-Null
 $env:TEMP = 'D:\GenesisDev\Temp'
 $env:TMP = $env:TEMP
 Set-Location D:\GenesisDev
-git clone --recurse-submodules https://github.com/mstan/segagenesisrecomp.git
+git clone --recurse-submodules https://github.com/RetroPortingToolKit/segagenesisrecomp.git
 Set-Location segagenesisrecomp
 cmake -S recompiler -B build/recompiler -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/recompiler --parallel 3

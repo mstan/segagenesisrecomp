@@ -1,6 +1,6 @@
 # E18 independent final verdict
 
-**ACCEPTED — selected bounded contract delivered.** Reviewed `02af399729f6595a3e4d4ceea80eba4824fdc0ce`, production `fa696e2f3f2d72f99695543d5f68f1c594c0bfd1`, reference `cc4546693fc58f7fe5268e775927dc3278136a44`. Ready [PR #50](https://github.com/mstan/segagenesisrecomp/pull/50) is open on the E16/PR48 stack. No unresolved objective finding remains.
+**ACCEPTED — selected bounded contract delivered.** Reviewed `02af399729f6595a3e4d4ceea80eba4824fdc0ce`, production `fa696e2f3f2d72f99695543d5f68f1c594c0bfd1`, reference `cc4546693fc58f7fe5268e775927dc3278136a44`. Ready [PR #50](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/50) is open on the E16/PR48 stack. No unresolved objective finding remains.
 
 The retained change schedules the already opted-in FM shadow as an independent same-drain job. Common ordering/pairguard/defer ownership remains on the caller; canonical FM/PSG stays on the owner, and the shadow joins before verification/substitution, diagnostics, return or snapshot boundaries. Shadow remains disabled by default. Diagnostic off/0, compile-disabled workers, fewer than two logical CPUs reported by SDL, creation failure and aliased output spans preserve serial execution. The rejected render/chips paths and simulation hooks are removed. This delivers a real independent heavy-job contract rather than retaining unused infrastructure or declaring a design deferral complete.
 

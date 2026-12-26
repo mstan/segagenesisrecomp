@@ -2,7 +2,7 @@
 
 Owner `beads-3z5k.8`, parent `beads-3z5k`, campaign `beads-2wy8.1`.
 Engine production `96be781` (initial implementation `39596bf`), base `014fa72` (accepted E08); shared core
-`f7dd616`. Engine [PR43](https://github.com/mstan/segagenesisrecomp/pull/43)
+`f7dd616`. Engine [PR43](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/43)
 stacks on PR42. Mechanical Sonic1 adoption `81d3bc6`, final source pin `6ecb59e`,
 [PR7](https://github.com/mstan/SonicTheHedgehogRecomp/pull/7), pins that source.
 Independent final whole-scope gate ACCEPTED production96be781 / reviewed a75cd9f

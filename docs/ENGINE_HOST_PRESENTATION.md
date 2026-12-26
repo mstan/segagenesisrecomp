@@ -39,4 +39,4 @@ CPU is neutral/inconclusive despite the observed4.08% reduction; the single pair
 
 The initial build setup accidentally replaced the existing qualified native-archive include hook and began regenerating unchanged catalog objects. Only the task-owned mistaken build tree was stopped; the correct existing hook was restored before the successful matched build. The qualified10957-source native program archive was reused with exact hashes in both arms. No rejected/partial build is treated as runtime evidence. Failed-build disposable objects are cleaned separately; native archive and final raw evidence are retained for the combined handoff.
 
-Ready [engine PR58](https://github.com/mstan/segagenesisrecomp/pull/58), stacked on PR57. Failed-build object cleanup removed 1565 files / 138936213B; the qualified archive, successful binaries and raw evidence remain.
+Ready [engine PR58](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/58), stacked on PR57. Failed-build object cleanup removed 1565 files / 138936213B; the qualified archive, successful binaries and raw evidence remain.

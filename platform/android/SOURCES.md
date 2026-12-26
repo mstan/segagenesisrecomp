@@ -6,9 +6,9 @@ Game-specific source, configuration and pinned components: ${gameRepository}
 
 Clone with submodules to obtain the pinned source revisions.
 
-Shared framework: https://github.com/mstan/segagenesisrecomp
+Shared framework: https://github.com/RetroPortingToolKit/segagenesisrecomp
 
-Launcher: https://github.com/mstan/recomp-ui
+Launcher: https://github.com/RetroPortingToolKit/recomp-ui
 
 SDL 2: https://github.com/libsdl-org/SDL/tree/release-2.32.10
 

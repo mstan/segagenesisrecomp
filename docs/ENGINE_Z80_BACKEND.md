@@ -107,7 +107,7 @@ adds about1.64MiB RKA/1.57MiB Sonic1 relative to the default builds. Those are
 separate package costs, not the slice increment. Built RSS/startup-memory
 deltas were not measured and are not claimed zero.
 
-PRs: [engine40](https://github.com/mstan/segagenesisrecomp/pull/40),
+PRs: [engine40](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/40),
 [producer3](https://github.com/mstan/smsggrecomp/pull/3). Independent validation accepted production engine424a990 / PR40 head17d558d
 and producerdc775df / PR3. The reviewer verified live PR metadata and rehashed
 cartridge/CD binaries, WAV and lifecycle artifacts, then explicitly instructed

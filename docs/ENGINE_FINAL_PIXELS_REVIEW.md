@@ -30,7 +30,7 @@ The earlier host headroom samples show42–59% ambient CPU usage versus9–20% i
 
 ## PR, records and cleanup
 
-[PR48](https://github.com/mstan/segagenesisrecomp/pull/48) is open, ready and stacked onPR47 at the reviewed head. The claim/hierarchy/external reference and tested/corrective milestones are durably recorded on `beads-3z5k.13`, parent `beads-3z5k` and campaign `beads-2wy8.1`. Counts intentionally remain19 until this verdict is recorded. The failed repository assignment attempt is documented and is not an unresolved source/protocol finding.
+[PR48](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/48) is open, ready and stacked onPR47 at the reviewed head. The claim/hierarchy/external reference and tested/corrective milestones are durably recorded on `beads-3z5k.13`, parent `beads-3z5k` and campaign `beads-2wy8.1`. Counts intentionally remain19 until this verdict is recorded. The failed repository assignment attempt is documented and is not an unresolved source/protocol finding.
 
 Audited cleanup removed3,995,547bytes of WSL unit intermediates and2,875,004bytes of SERVER unit intermediates after actual ELF/PE/config/log retention. Those retained artifacts were independently checked. Bounded supported build/common objects, qualified private media/archive/tools, failed/final QA and raw evidence remain for combined review/campaign reuse, with cleanup needs recorded. The task bulk inventory is868files/2,259,440,616bytes, with no symlinks/junctions/nested repositories. Preserve borrowed source/dependency worktrees, owner saves/settings and requested evidence during eventual cleanup.
 

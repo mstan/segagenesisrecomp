@@ -1,6 +1,6 @@
 # E15/N19 independent final validation
 
-**Verdict: ACCEPTED as complete evaluation and bounded rejection of the original E15 opportunity.** Neither render cache is accepted for production. The useful generated-C portability fix and its real-output regression fixture are ready in [PR47](https://github.com/mstan/segagenesisrecomp/pull/47), stacked on PR46. This is no merge, release, delivery or owner-playtest authorization.
+**Verdict: ACCEPTED as complete evaluation and bounded rejection of the original E15 opportunity.** Neither render cache is accepted for production. The useful generated-C portability fix and its real-output regression fixture are ready in [PR47](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/47), stacked on PR46. This is no merge, release, delivery or owner-playtest authorization.
 
 Reviewed head: `199a313b363b6c6a61ac397b100c22f061e3f52b`. Production source: `a20ecc5fab83ac0cef53737a0ec1d8f72cd16894`. Frozen baseline: `426253e1b76056a45c48347ddcd75eb64e31c1d8`. Reviewer: `validate_e15_resumed`; validation only, with no implementation, builds, profiling or game launches delegated to this reviewer.
 

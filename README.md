@@ -4,10 +4,12 @@
 
 # Genesis Recomp
 
+> ℹ️ **Note from mstan:** This repo and I are now part of [RetroPortingToolkit](https://retroportingtoolkit.com/). I remain a primary maintainer of segagenesisrecomp alongside the team. [More info](https://1379.tech/forming-a-collective-retro-porting-toolkit/).
+
 Game runners include default-on [replayable player feedback](docs/PLAYER_FEEDBACK.md)
 for bug reports, including settings, active mods, inputs, and state checks.
 
-**[Windows x64 recompiler tool v0.1.2](https://github.com/mstan/segagenesisrecomp/releases/tag/v0.1.2)**
+**[Windows x64 recompiler tool v0.1.2](https://github.com/RetroPortingToolKit/segagenesisrecomp/releases/tag/v0.1.2)**
 includes `GenesisRecomp.exe`, its license/notices and usage instructions. Game
 runners and their launcher assets are distributed by the title projects below.
 
@@ -164,7 +166,7 @@ Defaults are 60 slots every 6 frames, about six seconds at 60 Hz.
 |-----------|---------|
 | `recompiler/` | Genesis-specific CLI, ROM parser, and TOML configuration loader |
 | `external/m68k-recomp-core/` | Shared 68000 decoder, validator, discovery, and code-emission profiles |
-| `external/z80-recomp-core/` | [Shared Z80 generated-code ABI and verified instruction semantics](https://github.com/mstan/z80-recomp-core) — pinned submodule shared with SMS/GG Recomp |
+| `external/z80-recomp-core/` | [Shared Z80 generated-code ABI and verified instruction semantics](https://github.com/RetroPortingToolKit/z80-recomp-core) — pinned submodule shared with SMS/GG Recomp |
 | `runner/` | Clean-room runtime, debugger, audio, video, input, and netplay integration |
 | `tests/` | Synthetic framework fixtures and optional decoder tools with explicit inputs |
 | `components/sonic/` | Opt-in Sonic-family diagnostic frame format shared by title adapters |
@@ -210,7 +212,7 @@ presentation and packaging. See [CD setup](docs/SEGA_CD_SETUP.md).
 ## Cloning
 
 ```bash
-git clone --recursive https://github.com/mstan/segagenesisrecomp.git
+git clone --recursive https://github.com/RetroPortingToolKit/segagenesisrecomp.git
 ```
 
 The recursive clone checks out the shared 68000, Z80, netplay, and Sonic

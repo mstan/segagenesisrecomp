@@ -129,7 +129,7 @@ def main():
         f'[ram_layout]\ninitial_ssp = 0x{stack:08X}\nvbla_stack = 0x{stack:08X}\nintr_stack = 0x{stack:08X}\n\n'
         f'[functions]\nextra = [{seeds}]\n', encoding='utf-8')
     (args.directory / '.gitmodules').write_text(
-        '[submodule "segagenesisrecomp"]\n\tpath = segagenesisrecomp\n\turl = https://github.com/mstan/segagenesisrecomp.git\n'
+        '[submodule "segagenesisrecomp"]\n\tpath = segagenesisrecomp\n\turl = https://github.com/RetroPortingToolKit/segagenesisrecomp.git\n'
         '[submodule "recomp-ui"]\n\tpath = recomp-ui\n\turl = https://github.com/RetroPortingToolKit/recomp-ui.git\n', encoding='utf-8')
     (args.directory / '.gitignore').write_text('/build*/\n/game/*.bin\n/game/generated/\n', encoding='utf-8')
     print('Created title data. Initialize Git, pin the engine/UI default commits, then build through tools/build_title.py.')
