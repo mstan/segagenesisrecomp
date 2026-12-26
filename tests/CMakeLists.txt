@@ -330,6 +330,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME generated_input_paths COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_generated_paths.py"
         --cmake "${CMAKE_COMMAND}" --generator "${CMAKE_GENERATOR}")
+    if(NOT MSVC)
+        add_test(NAME sram_autosave COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_sram_autosave.py"
+            --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
+        set_tests_properties(sram_autosave PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 add_executable(input_script_party_test runtime/input_script_party_test.c

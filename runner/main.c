@@ -1894,6 +1894,9 @@ static void runner_sram_flush(void)
 {
     if(genesis_replay_playing())return;
     runner_sram_complete(1);
+    /* Join any job still writing, polled or not, before the synchronous
+     * store, so an older image is never renamed over this one afterwards. */
+    if(s_sram_writer)(void)genesis_persist_wait(s_sram_writer);
     if (!s_sram_active) return;
 #if GENESIS_HAS_RECOMP_NET
     /* A guest never publishes the host's SRAM to its local progress file. */
@@ -2003,13 +2006,19 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
 {
     if(genesis_replay_playing())return;
     if (!s_sram_active) return;
+    /* Settle an accepted write here; nothing else polls the writer each
+     * frame. A forced resubmit while it was unpolled stored the image twice:
+     * the submit's own poll ran the completion (dirty 0, io_pending 0) and then
+     * started a second job that nothing polled. Submit only when none is in
+     * flight. */
+    runner_sram_complete(0);
     uint64_t h = sram_content_hash();
     if (h != s_sram_hash) {
         s_sram_hash     = h;
         s_sram_dirty    = 1;
         s_sram_dirty_at = frame_num;
     }
-    if (s_sram_dirty && (frame_num - s_sram_dirty_at) >= 30) {
+    if (s_sram_dirty && !s_sram_io_pending && (frame_num - s_sram_dirty_at) >= 30) {
 #if GENESIS_HAS_RECOMP_NET
         if(!genesis_netplay_sram_writes_allowed()){s_sram_dirty=0;return;}
 #endif
