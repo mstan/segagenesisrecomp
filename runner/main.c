@@ -1890,8 +1890,7 @@ static void runner_sram_complete(int wait)
  * not resolve links by design (atomic_file.c). Every store (the autosave worker, the flush and the exit flush)
  * resolves the last path component here first: the temp then sits beside the real
  * target, the rename stays atomic and the link survives. A link whose target cannot be resolved fails the store (the
- * "previous save retained" path), so nothing replaces it. On Windows a linked save file turns saves off at init
- * (runner_sram_link_refused), and each store re-checks the reparse tag first.
+ * "previous save retained" path), so nothing replaces it. The same holds on Windows, for symbolic links.
  * A link that appears during a store: POSIX rename has no portable "fail if the destination is now a link"
  * flag, so the store is not atomic with the check. runner_sram_store_at narrows the window instead: it stores the
  * image with genesis_atomic_file_store at a name it reserved beside the destination (written, synced and complete),
@@ -1914,6 +1913,28 @@ static int runner_sram_win_linked(const char *path)
                   (ti.ReparseTag == IO_REPARSE_TAG_SYMLINK || ti.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT));
     CloseHandle(h);
     return linked;
+}
+/* The real file a link leads to, in UTF-8 as the atomic store takes it; NULL when it cannot be reached. */
+static char *runner_sram_win_target(const char *path)
+{
+    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    char *real = NULL;
+    DWORD cap = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
+    wchar_t *wide = cap ? malloc(cap * sizeof *wide) : NULL;
+    DWORD n = wide ? GetFinalPathNameByHandleW(h, wide, cap, FILE_NAME_NORMALIZED) : 0;
+    if (n && n < cap) {
+        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
+        real = bytes ? malloc((size_t)bytes) : NULL;
+        if (real && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, real, bytes, NULL, NULL)) {
+            free(real);
+            real = NULL;
+        }
+    }
+    free(wide);
+    CloseHandle(h);
+    return real;
 }
 #else
 /* 1 stored, 0 failed (the destination is unchanged), -1 the destination became a link before the rename (nothing
@@ -1962,11 +1983,15 @@ static int runner_sram_store(const char *path, const void *data, size_t n)
     }
     return 0;
 #else
-    if (runner_sram_win_linked(path)) {
-        fprintf(stderr, "[SRAM] %s is now a symbolic link or junction; not stored, so the link stays as it is\n", path);
+    if (!runner_sram_win_linked(path)) return genesis_atomic_file_store(path, data, n);
+    char *real = runner_sram_win_target(path);
+    if (!real) {
+        fprintf(stderr, "[SRAM] %s is a link whose target cannot be reached; not stored\n", path);
         return 0;
     }
-    return genesis_atomic_file_store(path, data, n);
+    int ok = genesis_atomic_file_store(real, data, n);
+    free(real);
+    return ok;
 #endif
 }
 static void runner_sram_writer_init(void)
@@ -2040,18 +2065,21 @@ static int runner_sram_move_noreplace(const char *src, const char *dst)
  * every guest-visible value are unchanged. */
 static void runner_sram_keep_refused(const char *why)
 {
-#ifndef _WIN32
     /* A link's target is never moved aside (link() on a link differs between Linux and macOS and
      * can fail with EXDEV); saves are off, so the link and its target stay as they are. */
+#ifdef _WIN32
+    const int linked = runner_sram_win_linked(s_sram_path);
+#else
     struct stat lst;
-    if (lstat(s_sram_path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+    const int linked = lstat(s_sram_path, &lst) == 0 && S_ISLNK(lst.st_mode);
+#endif
+    if (linked) {
         s_sram_active = 0;
         fprintf(stderr, "[SRAM] save file %s is a link and its target was not loaded (%s); this session will NOT "
                 "write saves, so the link and its target stay as they are. Fix or replace the target, and start "
                 "again.\n", s_sram_path, why);
         return;
     }
-#endif
     char stamp[32] = "unknown";
     time_t now = time(NULL);
     struct tm *tm = gmtime(&now);
@@ -2079,18 +2107,19 @@ static void runner_sram_keep_refused(const char *why)
 }
 
 /* 1 when s_sram_path is a link this session must not use, after one [SRAM] line; saves are then off
- * (s_sram_active = 0), and the link and its target are left as they are. POSIX: a link whose target cannot be
- * resolved (dangling, looping or unreadable); a working link is read through fopen and written through
- * runner_sram_store. Windows: a symbolic link or junction (a tag that cannot be read
- * is refused too); cloud-files placeholders (OneDrive) and other reparse points are ordinary files. */
+ * (s_sram_active = 0), and the link and its target are left as they are: a link whose target cannot be resolved
+ * (dangling, looping or unreadable). A working link is read through fopen and written through runner_sram_store.
+ * Windows: cloud-files placeholders (OneDrive) and other reparse points are ordinary files. */
 static int runner_sram_link_refused(void)
 {
 #ifdef _WIN32
     if (!runner_sram_win_linked(s_sram_path)) return 0;   /* absent or not openable: fopen decides, as before */
+    char *real = runner_sram_win_target(s_sram_path);
+    if (real) { free(real); return 0; }
     s_sram_active = 0;
-    fprintf(stderr, "[SRAM] save file %s is a symbolic link or junction; this session will NOT write saves, so the "
-            "link and its target stay as they are (links are not written through on Windows yet). Put the save "
-            "file itself there, or set GENESIS_USER_DIR to the folder you want, and start again.\n", s_sram_path);
+    fprintf(stderr, "[SRAM] save file %s is a link whose target cannot be reached; this session will NOT write "
+            "saves, so the link and its target stay as they are. Reconnect the drive or folder, or remove the link "
+            "(or set GENESIS_USER_DIR to the folder you want), and start again.\n", s_sram_path);
     return 1;
 #else
     struct stat lst;

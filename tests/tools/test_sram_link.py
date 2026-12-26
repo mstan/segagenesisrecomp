@@ -41,8 +41,10 @@ exit flush). When nothing is loaded it writes a blank image, as a game does.
                        that window is open until the persistence core does the
                        replace itself; no case here claims it closed.
 
-No case leaves a temporary file behind. POSIX only (symbolic links); on
-Windows the test exits 77, which CTest reports as skipped.
+No case leaves a temporary file behind. Windows runs every case but the two
+swap ones, which need the lstat wrapper. An account that may not create
+symbolic links there runs the baselines and then exits 77, which CTest reports
+as skipped.
 """
 import argparse
 import os
@@ -65,7 +67,12 @@ HARNESS = r'''
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 #include "host_atomic_file.h"
 #include "persist_writer.h"
 
@@ -100,6 +107,7 @@ static void genesis_replay_sram_flushed(void) {}
 static int genesis_replay_boot_sram(const char *p, void *d, size_t n, int *l)
 { (void)p; (void)d; (void)n; (void)l; return 1; }
 
+#ifndef _WIN32
 /* swap mode: the first lstat of test.srm, once armed, that finds no link
  * replaces test.srm with a link before returning the "no link" answer. */
 static const char *g_swap_target;
@@ -119,6 +127,12 @@ static int harness_lstat(const char *path, struct stat *st)
 #define lstat(p, s) harness_lstat((p), (s))
 #include "sram_cut.inc"
 #undef lstat
+#else
+static const char *g_swap_target;
+static int g_swap_armed;
+static char g_srm_path[1200];
+#include "sram_cut.inc"
+#endif
 
 int main(int argc, char **argv)
 {
@@ -201,8 +215,8 @@ def build(root, td, cc, cxx):
         if p.returncode:
             raise RuntimeError(f"compile {src.name} failed\n{p.stderr}")
         objs.append(obj)
-    exe = td / "harness"
-    p = subprocess.run([str(x) for x in (cxx, *objs, "-pthread", "-o", exe)], capture_output=True, text=True)
+    exe = td / ("harness.exe" if os.name == "nt" else "harness")
+    p = subprocess.run([str(x) for x in (cxx, *objs, *(["-static"] if os.name == "nt" else []), "-pthread", "-o", exe)], capture_output=True, text=True)
     if p.returncode:
         raise RuntimeError(f"link failed\n{p.stderr}")
     return exe
@@ -221,7 +235,8 @@ def after_writes(orig):
 
 def listing(d):
     """name -> ("link", link text) or ("file", bytes)."""
-    return {f.name: ("link", os.readlink(f)) if f.is_symlink() else ("file", f.read_bytes())
+    # Windows returns an absolute target with a prefix that was not written.
+    return {f.name: ("link", os.readlink(f).removeprefix("\\\\?\\")) if f.is_symlink() else ("file", f.read_bytes())
             for f in sorted(d.iterdir())}
 
 
@@ -302,17 +317,23 @@ def main():
     ap.add_argument("--cc", required=True, help="C compiler: a bare name is looked up on PATH")
     ap.add_argument("--cxx", required=True, help="C++ compiler: a bare name is looked up on PATH")
     args = ap.parse_args()
-    if os.name == "nt":
-        print("SKIP test_sram_link: POSIX only")
-        return 77
     tools = []
     for t in (args.cc, args.cxx):
-        found = shutil.which(t) if "/" not in t else str(Path(t).resolve())
+        found = shutil.which(t) if "/" not in t and "\\" not in t else str(Path(t).resolve())
         if not found:
             raise SystemExit(f"compiler not found: {t}")
         tools.append(found)
     cases = ["missing", "valid", "dangling", "working", "wrong_size_target", "vanish", "loop",
              "swap_working", "swap_dangling"]
+    no_links = None
+    if os.name == "nt":
+        cases = [c for c in cases if not c.startswith("swap_")]
+        with tempfile.TemporaryDirectory(prefix="genesis-sram-link-") as probe:
+            try:
+                os.symlink("nothing", Path(probe) / "link")
+            except OSError as e:
+                no_links = e.strerror
+                cases = ["missing", "valid"]
     root = Path(__file__).resolve().parents[2]
     bad = 0
     with tempfile.TemporaryDirectory(prefix="genesis-sram-link-") as temp:
@@ -326,6 +347,9 @@ def main():
         print(f"sram_link: {bad} of {len(cases)} cases failed")
         return 1
     print(f"sram_link: all {len(cases)} cases passed")
+    if no_links:
+        print(f"SKIP the link cases: this account cannot create symbolic links ({no_links})")
+        return 77
     return 0
 
 
