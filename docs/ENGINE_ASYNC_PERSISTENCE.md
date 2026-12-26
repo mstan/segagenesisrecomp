@@ -69,4 +69,4 @@ Final existing targeted CMake/CTest gates pass16/16 under MSVC and16/16 under Ub
 
 The helper, persistence and evidence paths are portable C with the existing conditional worker implementation. Linux fixture qualification does not claim Linux native-game performance. Source/binary identities, raw paths, host telemetry and input settings are retained for the combined campaign handoff.
 
-Ready [PR59](https://github.com/mstan/segagenesisrecomp/pull/59), stacked on PR58. Cleanup removed189 verified agent-owned per-run executable/DLL/ROM copies (956112896B). Native saves, settings, raw evidence and frozen stage binaries remain; isolated build caches are retained for the ongoing combined handoff.
+Ready [PR59](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/59), stacked on PR58. Cleanup removed189 verified agent-owned per-run executable/DLL/ROM copies (956112896B). Native saves, settings, raw evidence and frozen stage binaries remain; isolated build caches are retained for the ongoing combined handoff.

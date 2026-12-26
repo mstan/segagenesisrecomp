@@ -1,6 +1,6 @@
 # E36 native whole-program optimization
 
-Status: implemented, qualified and independently accepted; [PR61](https://github.com/mstan/segagenesisrecomp/pull/61). E36 is resolved. The original37-family burndown is complete; authorized pins/releases are tracked separately. Owner `beads-3z5k.31`, campaign `beads-2wy8.1`.
+Status: implemented, qualified and independently accepted; [PR61](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/61). E36 is resolved. The original37-family burndown is complete; authorized pins/releases are tracked separately. Owner `beads-3z5k.31`, campaign `beads-2wy8.1`.
 
 ## Implemented contract
 

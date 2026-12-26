@@ -2,7 +2,7 @@
 
 Runtime `f13bf7c`, based on accepted E27 `d4a88d5`, implements a guarded native
 protection-table operation used by the standard Sega CD BRMINIT service.
-The original whole-family decision is independently accepted; [PR56](https://github.com/mstan/segagenesisrecomp/pull/56) carries it.
+The original whole-family decision is independently accepted; [PR56](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/56) carries it.
 Owns `beads-3z5k.26`; campaign `beads-2wy8.1`. Combined owner play/merge/release
 handoff remains pending. Exact builds, inputs, raw paths and samples are in
 [the results](engine-firmware-services-results.json).

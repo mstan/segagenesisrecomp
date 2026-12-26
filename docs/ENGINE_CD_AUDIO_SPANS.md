@@ -3,7 +3,7 @@
 The selected engine contract is qualified for a PR, with a neutral/inconclusive
 performance classification and lower CPU observations. It is not a proven
 general speedup. Independent source/records/cleanup review passes; final central durability is
-checked before E23. The combined owner playtest and merge handoff remain pending. PR: https://github.com/mstan/segagenesisrecomp/pull/51.
+checked before E23. The combined owner playtest and merge handoff remain pending. PR: https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/51.
 Owning issue: beads-3z5k.20; campaign:
 beads-2wy8.1. Exact measured source: a8f45ad36bf1c38d4890dc0d0c27ed727595b73b.
 

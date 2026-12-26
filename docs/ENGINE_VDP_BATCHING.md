@@ -223,7 +223,7 @@ positional ROM, without measurement/turbo/input-script flags. Scalar alternative
 `BATCHED` by default, preserving `-DGENESIS_VDP_PLANE_IMPL=SCALAR` as its fixed
 LLE opt-out. Other titles and platforms retain their existing defaults.
 The mixed/failed RKA and Sonic3K attempts remain documented in draft
-[experiment PR #19](https://github.com/mstan/segagenesisrecomp/pull/19); this
+[experiment PR #19](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/19); this
 qualified integration does not claim a gain for either workload.
 
 Windows is the first supported target. Use three actual games, one production

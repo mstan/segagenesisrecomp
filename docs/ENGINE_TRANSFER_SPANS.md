@@ -2,7 +2,7 @@
 
 Owner `beads-3z5k.7`; campaign `beads-2wy8.1`. Production source `11a55fd`,
 parent `e378efa` (E07 production `2079c51`), shared 68000 core `f7dd616`,
-Z80 core `4dfc5fc`. Independent gate accepted; PR [42](https://github.com/mstan/segagenesisrecomp/pull/42), stacked on PR41. No merge/release approval.
+Z80 core `4dfc5fc`. Independent gate accepted; PR [42](https://github.com/RetroPortingToolKit/segagenesisrecomp/pull/42), stacked on PR41. No merge/release approval.
 
 The useful repeated transfer work on the current CD route is maintaining an
 inactive controller's six-clock phase: 72,259,107 calls, with zero active DMA
