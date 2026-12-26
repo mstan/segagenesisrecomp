@@ -18,6 +18,7 @@
 #include <math.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>      /* ENOENT is the only "no save file yet" */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -1884,10 +1885,94 @@ static void runner_sram_complete(int wait)
         fprintf(stderr,"[SRAM] atomic flush failed; previous save retained, retry pending: %s\n",s_sram_path);
     }
 }
+/* The save file may be a symbolic link (a cloud-sync, Syncthing or SD-card copy). The atomic store
+ * renames a temp file over its path, which would replace a link with a plain file, and recomp-persistence-core does
+ * not resolve links by design (atomic_file.c). Every store (the autosave worker, the flush and the exit flush)
+ * resolves the last path component here first: the temp then sits beside the real
+ * target, the rename stays atomic and the link survives. A link whose target cannot be resolved fails the store (the
+ * "previous save retained" path), so nothing replaces it. On Windows a linked save file turns saves off at init
+ * (runner_sram_link_refused), and each store re-checks the reparse tag first.
+ * A link that appears during a store: POSIX rename has no portable "fail if the destination is now a link"
+ * flag, so the store is not atomic with the check. runner_sram_store_at narrows the window instead: it stores the
+ * image with genesis_atomic_file_store at a name it reserved beside the destination (written, synced and complete),
+ * then lstat-checks the destination again just before its own rename; a destination that became a link is not
+ * renamed over (the staged file is removed, the image is still in the SRAM buffer) and the store runs once more
+ * through the link, as above. The residual window is the time between that lstat and the rename (two system calls,
+ * no I/O between them): a link made inside it is still
+ * replaced. Windows: the tag check runs before genesis_atomic_file_store, so its window is the whole store. */
+#ifdef _WIN32
+/* 1 when path is a symbolic link or junction, or its reparse tag cannot be read; 0 when absent or not openable
+ * (fopen or the store decides, as before) or another kind of file (cloud-files placeholders included). */
+static int runner_sram_win_linked(const char *path)
+{
+    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FILE_ATTRIBUTE_TAG_INFO ti;
+    int linked = !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof ti) ||
+                 ((ti.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                  (ti.ReparseTag == IO_REPARSE_TAG_SYMLINK || ti.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT));
+    CloseHandle(h);
+    return linked;
+}
+#else
+/* 1 stored, 0 failed (the destination is unchanged), -1 the destination became a link before the rename (nothing
+ * renamed, the temp removed). */
+static int runner_sram_store_at(const char *path, const void *data, size_t n)
+{
+    size_t cap = strlen(path) + 48;
+    char *tmp = malloc(cap);
+    if (!tmp) return 0;
+    FILE *f = NULL;
+    for (unsigned attempt = 0; attempt < 16 && !f; ++attempt) {
+        snprintf(tmp, cap, "%s.tmp-%lu-%u", path, (unsigned long)getpid(), attempt);
+        f = fopen(tmp, "wbx");   /* reserve the staging name (exclusive create); the store replaces it atomically */
+        if (!f && errno != EEXIST) break;
+    }
+    if (!f) { free(tmp); return 0; }
+    int ok = fclose(f) == 0 && genesis_atomic_file_store(tmp, data, n);
+    struct stat lst;
+    if (ok && lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) ok = -1;   /* the re-check */
+    if (ok == 1 && rename(tmp, path)) ok = 0;
+    if (ok != 1) (void)unlink(tmp);
+    free(tmp);
+    return ok;
+}
+#endif
+static int runner_sram_store(const char *path, const void *data, size_t n)
+{
+#ifndef _WIN32
+    for (int pass = 0; pass < 2; ++pass) {
+        struct stat lst;
+        char *real = NULL;
+        if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+            real = realpath(path, NULL);
+            if (!real) {
+                fprintf(stderr, "[SRAM] %s is a link whose target cannot be reached (%s); not stored\n", path,
+                        strerror(errno));
+                return 0;
+            }
+        }
+        int ok = runner_sram_store_at(real ? real : path, data, n);
+        if (ok < 0)
+            fprintf(stderr, "[SRAM] %s became a link during the store; nothing was renamed over it%s\n",
+                    real ? real : path, pass ? ", not stored" : "");
+        free(real);
+        if (ok >= 0) return ok;
+    }
+    return 0;
+#else
+    if (runner_sram_win_linked(path)) {
+        fprintf(stderr, "[SRAM] %s is now a symbolic link or junction; not stored, so the link stays as it is\n", path);
+        return 0;
+    }
+    return genesis_atomic_file_store(path, data, n);
+#endif
+}
 static void runner_sram_writer_init(void)
 {
     (void)genesis_persist_destroy(s_sram_writer);
-    s_sram_writer=genesis_persist_create(s_sram_path,sram_buf(),sram_size(),genesis_atomic_file_store);
+    s_sram_writer=genesis_persist_create(s_sram_path,sram_buf(),sram_size(),runner_sram_store);
     genesis_persist_on_completed(s_sram_writer,runner_sram_completed,NULL);
 }
 static void runner_sram_flush(void)
@@ -1900,7 +1985,7 @@ static void runner_sram_flush(void)
     if (!genesis_netplay_sram_writes_allowed()) {s_sram_dirty=0;return;}
 #endif
     size_t n=sram_size();
-    if(!genesis_atomic_file_store(s_sram_path,sram_buf(),n)) {
+    if(!runner_sram_store(s_sram_path,sram_buf(),n)) {
         fprintf(stderr,"[SRAM] atomic flush failed: %s\n",s_sram_path);return;
     }
     s_sram_dirty=0;
@@ -1910,6 +1995,116 @@ static void runner_sram_flush(void)
     if(g_game_spec.sram_flushed)g_game_spec.sram_flushed(s_sram_path,sram_buf(),n);
     genesis_replay_sram_flushed();
     fprintf(stderr,"[SRAM] flushed %zu bytes to %s\n",n,s_sram_path);
+}
+
+/* Move src to dst only when dst does not exist, so a file that
+ * appears at dst after the name was chosen is never replaced. 0 moved; 1 dst
+ * exists (try another name); -1 failed, errno set, src untouched. */
+static int runner_sram_move_noreplace(const char *src, const char *dst)
+{
+#ifdef _WIN32
+    /* MoveFileExA without MOVEFILE_REPLACE_EXISTING fails when dst exists
+     * (ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS): learn.microsoft.com,
+     * winbase.h MoveFileExA, dwFlags. Same narrow path as fopen. */
+    if (MoveFileExA(src, dst, 0)) return 0;
+    DWORD e = GetLastError();
+    if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) return 1;
+    errno = (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED) ? EACCES : EIO;
+    return -1;
+#else
+    /* link(2) never replaces dst (EEXIST); POSIX rename(2) would. A filesystem
+     * without hard links (EPERM, ENOTSUP, EXDEV ...) fails here: the caller then
+     * writes nothing this session, never a replacing rename. */
+    if (link(src, dst) != 0) return errno == EEXIST ? 1 : -1;
+    if (unlink(src) != 0) {
+        /* Both names now hold the same bytes; leave them (removing dst could hit
+         * another file) and let the caller write nothing this session. */
+        int e = errno;
+        fprintf(stderr, "[SRAM] %s is also linked as %s; the old name could not be removed\n", src, dst);
+        errno = e;
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+/* A save file is there but this session did not load it (wrong size,
+ * short read, or an open error other than "no such file"). The autosave would
+ * replace it 30 frames after the game initialises its blank SRAM, so keep it:
+ * move it to <path>.rejected-<UTC stamp>[-N] (never over an existing name)
+ * and start a fresh save; if it cannot be moved, write nothing this session
+ * so the file stays as it is. Host files only: the SRAM buffer, `loaded` and
+ * every guest-visible value are unchanged. */
+static void runner_sram_keep_refused(const char *why)
+{
+#ifndef _WIN32
+    /* A link's target is never moved aside (link() on a link differs between Linux and macOS and
+     * can fail with EXDEV); saves are off, so the link and its target stay as they are. */
+    struct stat lst;
+    if (lstat(s_sram_path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+        s_sram_active = 0;
+        fprintf(stderr, "[SRAM] save file %s is a link and its target was not loaded (%s); this session will NOT "
+                "write saves, so the link and its target stay as they are. Fix or replace the target, and start "
+                "again.\n", s_sram_path, why);
+        return;
+    }
+#endif
+    char stamp[32] = "unknown";
+    time_t now = time(NULL);
+    struct tm *tm = gmtime(&now);
+    if (tm) strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", tm);
+    char aside[sizeof s_sram_path + 48];
+    int move_errno = EEXIST;
+    for (int i = 0; i < 100; i++) {
+        if (i) snprintf(aside, sizeof aside, "%s.rejected-%s-%d", s_sram_path, stamp, i);
+        else   snprintf(aside, sizeof aside, "%s.rejected-%s", s_sram_path, stamp);
+        int r = runner_sram_move_noreplace(s_sram_path, aside);
+        if (r == 1) continue;
+        if (r == 0) {
+            fprintf(stderr, "[SRAM] save file %s was not loaded (%s); it is kept unchanged as %s and this "
+                    "session starts a fresh save. To use it again, quit and rename it back.\n",
+                    s_sram_path, why, aside);
+            return;
+        }
+        move_errno = errno;
+        break;
+    }
+    s_sram_active = 0;
+    fprintf(stderr, "[SRAM] save file %s was not loaded (%s) and could not be moved aside (%s); this session "
+            "will NOT write saves, so the file stays as it is. Quit, close any program using the file or fix "
+            "its permissions, and start again.\n", s_sram_path, why, strerror(move_errno));
+}
+
+/* 1 when s_sram_path is a link this session must not use, after one [SRAM] line; saves are then off
+ * (s_sram_active = 0), and the link and its target are left as they are. POSIX: a link whose target cannot be
+ * resolved (dangling, looping or unreadable); a working link is read through fopen and written through
+ * runner_sram_store. Windows: a symbolic link or junction (a tag that cannot be read
+ * is refused too); cloud-files placeholders (OneDrive) and other reparse points are ordinary files. */
+static int runner_sram_link_refused(void)
+{
+#ifdef _WIN32
+    if (!runner_sram_win_linked(s_sram_path)) return 0;   /* absent or not openable: fopen decides, as before */
+    s_sram_active = 0;
+    fprintf(stderr, "[SRAM] save file %s is a symbolic link or junction; this session will NOT write saves, so the "
+            "link and its target stay as they are (links are not written through on Windows yet). Put the save "
+            "file itself there, or set GENESIS_USER_DIR to the folder you want, and start again.\n", s_sram_path);
+    return 1;
+#else
+    struct stat lst;
+    if (lstat(s_sram_path, &lst) != 0 || !S_ISLNK(lst.st_mode)) return 0;
+    char *real = realpath(s_sram_path, NULL);
+    if (real) { free(real); return 0; }
+    int e = errno;
+    char to[512];
+    ssize_t k = readlink(s_sram_path, to, sizeof to - 1);
+    if (k < 0) snprintf(to, sizeof to, "(unreadable)");
+    else to[k] = '\0';
+    s_sram_active = 0;
+    fprintf(stderr, "[SRAM] save file %s is a link to %s, which cannot be reached (%s); this session will NOT write "
+            "saves, so the link and its target stay as they are. Reconnect the drive or folder, or remove the link "
+            "(or set GENESIS_USER_DIR to the folder you want), and start again.\n", s_sram_path, to, strerror(e));
+    return 1;
+#endif
 }
 
 /* Resolve <rom-basename>.srm next to the exe, then load it (if present) into
@@ -1944,7 +2139,11 @@ static void runner_sram_init_and_load(const char *rom_path)
     snprintf(s_sram_path, sizeof(s_sram_path), "%s", exe_relative(name));
 
     int loaded=0;
-    FILE *f = fopen(s_sram_path, "rb");
+    const char *refused=NULL;   /* a file is there that this session does not load */
+    int link_off = runner_sram_link_refused();   /* nothing is read or written through it */
+    errno = 0;
+    FILE *f = link_off ? NULL : fopen(s_sram_path, "rb");
+    int open_errno = errno;
     if (f) {
         size_t n = sram_size();
         /* Validate the file SIZE before loading. A .srm whose length doesn't
@@ -1965,6 +2164,7 @@ static void runner_sram_init_and_load(const char *rom_path)
             fprintf(stderr, "[SRAM] IGNORING %s - file %ld B != cart SRAM %zu B "
                     "(truncated/oversized/foreign); starting fresh\n",
                     s_sram_path, fsz, n);
+            refused = "wrong size";
         } else {
             size_t bytes=legacy_ok?legacy:n;
             uint8_t *image=calloc(n,1);
@@ -1975,11 +2175,18 @@ static void runner_sram_init_and_load(const char *rom_path)
             fprintf(stderr, "[SRAM] %s %zu/%zu bytes from %s%s\n",
                     loaded?"loaded":"could not load",got,n,s_sram_path,
                     legacy_ok?" (legacy image)":"");
+            if(!loaded)refused = "short or unreadable";
         }
         fclose(f);
-    } else {
+    } else if (link_off) {
+        /* runner_sram_link_refused printed the line; saves are off */
+    } else if (open_errno == ENOENT) {
         fprintf(stderr, "[SRAM] no save file yet (%s) - starting fresh\n", s_sram_path);
+    } else {
+        fprintf(stderr, "[SRAM] cannot open %s: %s\n", s_sram_path, strerror(open_errno));
+        refused = "cannot open";
     }
+    if(refused)runner_sram_keep_refused(refused);
     if(s_replay_boot_path && !genesis_replay_boot_sram(s_replay_boot_path,sram_buf(),sram_size(),&loaded)) {
         fprintf(stderr,"[feedback-replay] invalid startup SRAM attachment\n");exit(2);
     }
