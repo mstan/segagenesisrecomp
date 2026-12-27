@@ -1729,6 +1729,7 @@ static int load_state_file(const char *path)
      * their existing resume path. Battery progress files are independent. */
     size_t backup_cap = genesis_rb_bound();
     uint8_t *backup = (uint8_t *)malloc(backup_cap);
+    unsigned backup_torn = genesis_rb_load_torn();
     size_t backup_len = backup ? genesis_rb_save(backup, backup_cap) : 0;
     if (!backup_len) {
         free(backup);
@@ -1760,7 +1761,7 @@ static int load_state_file(const char *path)
         }
     }
 
-    if (!ok && !genesis_rb_load(backup, backup_len)) {
+    if (!ok && !genesis_rb_load_tagged(backup, backup_len, backup_torn)) {
         fprintf(stderr, "[LOAD] fatal: could not restore pre-load state\n");
         abort();
     }

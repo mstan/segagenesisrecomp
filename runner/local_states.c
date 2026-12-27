@@ -37,6 +37,7 @@ typedef struct LocalSnap {
     uint32_t thumb[THUMB_W * THUMB_H];
     void *presentation;
     size_t presentation_size,guest_size;
+    unsigned torn;   /* genesis_rb_load_torn() when captured */
 } LocalSnap;
 
 static RbeSnapRing *s_ring;
@@ -248,6 +249,7 @@ void genesis_local_states_note_frame(const uint32_t *pixels, int stride,
         if(!presentation || video->presentation_state_save(presentation,presentation_size)!=presentation_size){free(presentation);return;}
     }
     uint32_t tick = s_tick + 1u;
+    unsigned torn = genesis_rb_load_torn();
     if (!rbe_snap_ring_capture(s_ring, tick, genesis_rb_capture, NULL)){free(presentation);return;}
     s_tick = tick;
     ++s_captures;
@@ -261,6 +263,7 @@ void genesis_local_states_note_frame(const uint32_t *pixels, int stride,
     LocalSnap *snap = &s_meta[s_head];
     release_snap(snap);
     snap->tick = s_tick;
+    snap->torn = torn;
     snap->presentation=presentation;snap->presentation_size=presentation_size;snap->guest_size=guest_size;
     s_history_bytes+=presentation_size+guest_size;
     memcpy(snap->thumb, s_live_thumb, sizeof snap->thumb);
@@ -325,7 +328,7 @@ int genesis_local_states_accept(void)
         const GameVideo *video=g_game_spec.video;
         if(snap->presentation_size && (!video || !video->presentation_state_load ||
             !video->presentation_state_load(snap->presentation,snap->presentation_size,0)))return 0;
-        if (!blob || !genesis_rb_load(blob, len)) return 0;
+        if (!blob || !genesis_rb_load_tagged(blob, len, snap->torn)) return 0;
         if(g_game_spec.on_state_loaded)g_game_spec.on_state_loaded();
         if(video && video->presentation_reset)video->presentation_reset();
         if(snap->presentation_size && !video->presentation_state_load(snap->presentation,snap->presentation_size,1))abort();

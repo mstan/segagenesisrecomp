@@ -40,12 +40,16 @@
 #define RB_MAX_SLOTS   RNET_RB_MAX_SLOTS
 #define RB_PAD_MASK    0x0FFFu
 #define RB_PSX_NEUTRAL 0xFFFFu
+#define RB_SNAP_TAGS   240u   /* the snapshot depth's upper bound (rb_start) */
 
 static struct {
     GenesisNetplayRbBindings b;
     RNetRbDriver *drv;
     RbeSnapRing  *snaps;
     uint32_t      snap_depth;
+    /* genesis_rb_load_torn() at each capture, by tick. Every tick is captured
+     * and the depth is at most RB_SNAP_TAGS, so live ticks never share a slot. */
+    struct { uint32_t tick; unsigned torn; } snap_tags[RB_SNAP_TAGS];
     uint16_t      rows[RB_MAX_SLOTS];
     int           in_resim;
     const char   *config_image;
@@ -92,8 +96,10 @@ static RNetRbDriver *rb_drv(void)
 
 static int rb_snap_deserialize(void *ctx, uint32_t tick, const uint8_t *data, size_t len)
 {
-    (void)ctx; (void)tick;
-    return genesis_rb_load(data, len);
+    (void)ctx;
+    unsigned torn = 0;
+    if (g_rb.snap_tags[tick % RB_SNAP_TAGS].tick == tick) torn = g_rb.snap_tags[tick % RB_SNAP_TAGS].torn;
+    return genesis_rb_load_tagged(data, len, torn);
 }
 
 static const RbeSnapVTable g_snap_vt = { NULL, NULL, rb_snap_deserialize };
@@ -106,7 +112,9 @@ static int h_snap_save(void *c, uint32_t t)
     (void)c;
     if (!g_rb.snaps) return 0;
     uint64_t t0 = rb_now_us();
+    unsigned torn = genesis_rb_load_torn();
     int ok = rbe_snap_ring_capture(g_rb.snaps, t, genesis_rb_capture, NULL);
+    if (ok) { g_rb.snap_tags[t % RB_SNAP_TAGS].tick = t; g_rb.snap_tags[t % RB_SNAP_TAGS].torn = torn; }
     cost_add(&s_cost_save, (uint32_t)(rb_now_us() - t0));
     return ok;
 }
@@ -384,7 +392,7 @@ int genesis_netplay_rb_start(void)
     /* Depth floor 16 (snesrecomp measured 8 losing episodes to NACKs at
      * 200 ms). Every tick is snapshotted (interval 1), so depth is ticks. */
     g_rb.snap_depth = (uint32_t)rb_env_int("GENESIS_RB_SNAP_DEPTH", "RNET_RB_SNAP_DEPTH",
-                                           (int)RBE_SNAP_RING_DEFAULT_DEPTH, 16, 240);
+                                           (int)RBE_SNAP_RING_DEFAULT_DEPTH, 16, (int)RB_SNAP_TAGS);
     g_rb.snaps = rbe_snap_ring_create(g_rb.snap_depth);
     if (!g_rb.snaps) return 0;
 

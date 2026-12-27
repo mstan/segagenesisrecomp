@@ -309,6 +309,20 @@ int genesis_rb_load(const void *src, size_t len)
     return 1;
 }
 
+/* A capture taken while the session was torn holds the part-restored machine,
+ * yet it loads as a whole state. Its holder passes the mark it recorded at
+ * capture, and the session is marked torn again. */
+int genesis_rb_load_tagged(const void *src, size_t len, unsigned torn)
+{
+    if (!genesis_rb_load(src, len)) return 0;
+    if (torn) {
+        s_rb_torn = torn;
+        fprintf(stderr, "[rb_state] load: the state was captured during torn episode %u; "
+                "battery saves are held until a whole state loads\n", torn);
+    }
+    return 1;
+}
+
 int genesis_rb_replay_parts(const void *blob,size_t len,const void *parts[4],size_t sizes[4])
 {
     size_t off[RB_NSEC],sl[RB_NSEC];const uint8_t *b=blob;

@@ -82,11 +82,18 @@ size_t genesis_rb_save(void *dst, size_t cap);
  * torn (genesis_rb_load_torn). */
 int genesis_rb_load(const void *src, size_t len);
 /* 0 while the machine is whole, else the torn episode's number (from 1). Set
- * when a section loader rejects inside genesis_rb_load; cleared only by a
- * genesis_rb_load that loaded every section. While it is set the runner
+ * when a section loader rejects inside genesis_rb_load, and again when a
+ * capture taken while torn is loaded (genesis_rb_load_tagged); cleared only by
+ * a genesis_rb_load that loaded every section. While it is set the runner
  * stores no battery save (runner_sram_flush and the autosave). */
 unsigned genesis_rb_load_torn(void);
 #define GENESIS_RB_HAS_LOAD_TORN 1
+/* genesis_rb_load for a blob captured in this process. A snapshot holder
+ * records genesis_rb_load_torn() when it captures and passes it as torn: a
+ * capture taken while torn holds the part-restored machine, so after a
+ * successful load the session is marked torn again (with that episode). The
+ * mark lives with the holder; the blob format is unchanged. */
+int genesis_rb_load_tagged(const void *src, size_t len, unsigned torn);
 
 /* Partitioned digest of the live state (reads only). */
 void genesis_rb_digest(GenesisRbDigest *out);

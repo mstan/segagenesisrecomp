@@ -5,8 +5,10 @@ No game ROM and no title build are needed. Pass a C and a C++ compiler. The
 test cuts two pieces out of the runner and compiles them together with a small
 harness and the real recomp-persistence-core writer and atomic store:
 
-  runner/rb_state.c  rb_frame .. genesis_rb_load (the framing walk, the
-                     negative-control helper and the loader), run over a
+  runner/rb_state.c  genesis_rb_save_untracked .. genesis_rb_load (the
+                     serializer, the framing walk, the negative-control helper
+                     and the loader) and, where the runner has it,
+                     genesis_rb_load_tagged, run over a
                      three-section table the harness supplies: "ram" (4
                      bytes), "machine" (the cartridge SRAM) and "fm" (4
                      bytes), in that order. A "ram" or "fm" section holding
@@ -39,7 +41,17 @@ stores it by frame 40. Then:
                   SRAM keeps A, nothing is marked; the game then writes C:
                   the file holds C (baseline);
   episodes        torn, torn, whole, torn: genesis_rb_load_torn() reads 1, 1,
-                  0, 2, with one "[rb_state]" torn line per episode.
+                  0, 2, with one "[rb_state]" torn line per episode;
+  torn_capture    the torn load, then a capture with genesis_rb_save (as the
+                  rewind ring and netplay's snapshot ring take one each frame)
+                  that records genesis_rb_load_torn(); 60 frames; the capture
+                  is loaded back (through genesis_rb_load_tagged where the
+                  runner has it, else genesis_rb_load); 120 frames and the
+                  exit path: the file still holds A. The capture holds the
+                  part-restored machine, so loading it must not clear the mark;
+  clean_capture   a capture taken before the torn load is loaded back the
+                  same way: the file holds A again with the mark clear
+                  (baseline: a capture taken while whole loads as whole).
 
 Where the runner has genesis_rb_load_torn() (GENESIS_RB_HAS_LOAD_TORN), each
 case also checks the value it reads at the end.
@@ -103,8 +115,9 @@ typedef struct RbSection {
     size_t (*save)(void *dst, size_t cap);
     int    (*load)(const void *src, size_t len);
 } RbSection;
-static size_t four_save(void *d, size_t c) { (void)d; (void)c; return 4; }
-static size_t sram_save(void *d, size_t c) { (void)d; (void)c; return SRAM_BYTES; }
+static size_t ram_save(void *d, size_t c) { if (d && c >= 4) memcpy(d, &g_ram4, 4); return 4; }
+static size_t fm_save(void *d, size_t c) { if (d && c >= 4) memcpy(d, &g_fm4, 4); return 4; }
+static size_t sram_save(void *d, size_t c) { if (d && c >= SRAM_BYTES) memcpy(d, g_sram, SRAM_BYTES); return SRAM_BYTES; }
 static int ram_load(const void *s, size_t n)
 {
     uint32_t v; if (n != 4) return 0; memcpy(&v, s, 4);
@@ -122,13 +135,14 @@ static int fm_load(const void *s, size_t n)
     g_fm4 = v; return 1;
 }
 static const RbSection k_sections[] = {
-    { "ram",     four_save, ram_load     },
+    { "ram",     ram_save,  ram_load     },
     { "machine", sram_save, machine_load },
-    { "fm",      four_save, fm_load      },
+    { "fm",      fm_save,   fm_load      },
 };
 #define RB_NSEC (sizeof k_sections / sizeof k_sections[0])
 static const char k_magic[4] = { 'G', 'R', 'B', '2' };
 static void genesis_replay_snapshot_loaded(uint64_t token) { (void)token; }
+static uint64_t genesis_replay_snapshot_saved(void) { return 0; }
 
 /* What the cut functions use from the rest of the runner. */
 static unsigned char *sram_buf(void) { return g_sram; }
@@ -196,6 +210,27 @@ static int load(uint32_t ram, unsigned char seed, uint32_t fm, int truncate)
     printf("load ram=%#x seed=%#x fm=%#x truncate=%d -> %d torn=%u\n", ram, seed, fm, truncate, ok, torn_now());
     return ok;
 }
+/* A capture as a snapshot holder takes one: genesis_rb_save plus the torn
+ * mark at that moment; loaded back as the holder loads it. */
+static unsigned char g_cap[SRAM_BYTES + 64];
+static size_t g_cap_len;
+static unsigned g_cap_torn;
+static void capture(void)
+{
+    g_cap_len = genesis_rb_save(g_cap, sizeof g_cap);
+    g_cap_torn = torn_now();
+    printf("capture %zu bytes torn=%u\n", g_cap_len, g_cap_torn);
+}
+static int load_capture(void)
+{
+#ifdef GENESIS_RB_HAS_LOAD_TAGGED
+    int ok = genesis_rb_load_tagged(g_cap, g_cap_len, g_cap_torn);
+#else
+    int ok = genesis_rb_load(g_cap, g_cap_len);
+#endif
+    printf("load capture -> %d torn=%u\n", ok, torn_now());
+    return ok;
+}
 static void frames(uint32_t *f, uint32_t count)
 {
     for (uint32_t i = 0; i < count; i++) {
@@ -256,6 +291,21 @@ int main(int argc, char **argv)
         if (load(0xDEAD, 0x70, 1, 0)) return 3;
         if (!load(1, 0xB0, 1, 0)) return 3;
         if (load(1, 0x70, 0xDEAD, 0)) return 3;
+    } else if (!strcmp(c, "torn_capture")) {
+        if (load(1, 0x70, 0xDEAD, 0)) return 3;
+        frames(&f, 10);
+        capture();
+        if (!g_cap_len) return 3;
+        frames(&f, 60);
+        if (!load_capture()) return 3;
+        frames(&f, 120);
+    } else if (!strcmp(c, "clean_capture")) {
+        capture();
+        if (!g_cap_len) return 3;
+        if (load(1, 0x70, 0xDEAD, 0)) return 3;
+        frames(&f, 60);
+        if (!load_capture()) return 3;
+        frames(&f, 120);
     } else return 3;
     exit_path();
     printf("done torn=%u\n", torn_now());
@@ -275,11 +325,15 @@ def cut(text, start, end, what):
 
 
 def extract_rb(rb_c):
-    """rb_frame .. the end of genesis_rb_load, in file order."""
-    start = "/* Walk the framing; fills off/len per section. 1 when well-formed. */"
-    head = cut(rb_c, start, "\nint genesis_rb_load(const void *src, size_t len)\n{", "rb_state.c: rb_frame")
+    """genesis_rb_save_untracked .. the end of genesis_rb_load, in file order,
+    then genesis_rb_load_tagged where the runner has it."""
+    start = "size_t genesis_rb_save_untracked(void *dst, size_t cap)\n{"
+    head = cut(rb_c, start, "\nint genesis_rb_load(const void *src, size_t len)\n{", "rb_state.c: serializer")
     i = rb_c.index(head) + len(head)
     tail = rb_c[i:rb_c.index("\n}\n", i) + 3]
+    tagged = "\nint genesis_rb_load_tagged(const void *src, size_t len, unsigned torn)\n{"
+    if tagged in rb_c:
+        tail += cut(rb_c, tagged, "\n}\n", "rb_state.c: genesis_rb_load_tagged")
     return head + tail
 
 
@@ -301,6 +355,8 @@ def build(root, td, cc, cxx):
     rb_cut = extract_rb(rd("runner/rb_state.c"))
     if "genesis_rb_load_torn" in rd("runner/rb_state.h"):
         rb_cut = "#define GENESIS_RB_HAS_LOAD_TORN 1\n" + rb_cut
+    if "genesis_rb_load_tagged" in rd("runner/rb_state.h"):
+        rb_cut = "#define GENESIS_RB_HAS_LOAD_TAGGED 1\n" + rb_cut
     (td / "rb_cut.inc").write_text(rb_cut, encoding="utf-8", errors="surrogateescape")
     (td / "sram_cut.inc").write_text(extract_sram(rd("runner/main.c")), encoding="utf-8",
                                      errors="surrogateescape")
@@ -346,6 +402,8 @@ WANT = {
     "torn_then_same": (0x70, 0),
     "framing": (0xC0, 0),
     "episodes": (0xA0, 2),
+    "torn_capture": (0xA0, 1),
+    "clean_capture": (0xA0, 0),
 }
 
 
