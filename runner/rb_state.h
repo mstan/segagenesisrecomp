@@ -75,10 +75,18 @@ size_t genesis_rb_bound(void);
  * failed. Must be called between ticks, from the scheduler fiber. */
 size_t genesis_rb_save(void *dst, size_t cap);
 /* Restore a blob produced by genesis_rb_save IN THIS PROCESS. Validates the
- * framing and every section length before changing anything; 1 on success.
- * On a section failure after validation (cannot happen for a blob this
- * process wrote) the machine is left partially restored and 0 returned. */
+ * framing (magic, section count, lengths that add up) before changing
+ * anything; 1 on success. Each section loader checks its own length and
+ * contents, so a loader that rejects after the framing passed leaves the
+ * machine partially restored and 0 is returned; that also marks the session
+ * torn (genesis_rb_load_torn). */
 int genesis_rb_load(const void *src, size_t len);
+/* 0 while the machine is whole, else the torn episode's number (from 1). Set
+ * when a section loader rejects inside genesis_rb_load; cleared only by a
+ * genesis_rb_load that loaded every section. While it is set the runner
+ * stores no battery save (runner_sram_flush and the autosave). */
+unsigned genesis_rb_load_torn(void);
+#define GENESIS_RB_HAS_LOAD_TORN 1
 
 /* Partitioned digest of the live state (reads only). */
 void genesis_rb_digest(GenesisRbDigest *out);

@@ -345,6 +345,10 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_sram_autosave.py"
             --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
         set_tests_properties(sram_autosave PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME rb_load_torn COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_rb_load_torn.py"
+            --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
+        set_tests_properties(rb_load_torn PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()
 

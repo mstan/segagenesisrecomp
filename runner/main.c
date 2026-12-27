@@ -2012,6 +2012,14 @@ static void runner_sram_flush(void)
     /* A guest never publishes the host's SRAM to its local progress file. */
     if (!genesis_netplay_sram_writes_allowed()) {s_sram_dirty=0;return;}
 #endif
+    /* A state load stopped part-way: SRAM and the rest of the machine may come
+     * from different states. Keep the file; s_sram_dirty stays set, so the
+     * autosave stores once a whole state has loaded. */
+    if (genesis_rb_load_torn()) {
+        fprintf(stderr, "[SRAM] held: a state load stopped part-way (episode %u); the save file is kept\n",
+                genesis_rb_load_torn());
+        return;
+    }
     size_t n=sram_size();
     if(!runner_sram_store(s_sram_path,sram_buf(),n)) {
         fprintf(stderr,"[SRAM] atomic flush failed: %s\n",s_sram_path);return;
@@ -2258,6 +2266,7 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
 #if GENESIS_HAS_RECOMP_NET
         if(!genesis_netplay_sram_writes_allowed()){s_sram_dirty=0;return;}
 #endif
+        if(genesis_rb_load_torn())return;   /* held while torn; dirty stays set */
         if(s_sram_writer) {
             s_sram_io_pending=1;
             if(genesis_persist_submit_force(s_sram_writer,sram_buf())<0)runner_sram_complete(1);

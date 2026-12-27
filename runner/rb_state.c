@@ -262,6 +262,21 @@ static const char *rb_skip_section(void)
     return v;
 }
 
+/* A section loader that rejects after the framing passed leaves the machine
+ * part-restored: the sections before it are already overwritten, and the
+ * cartridge SRAM is in "machine". The session is marked torn until a whole
+ * genesis_rb_load succeeds, and the runner stores no battery save meanwhile. */
+static unsigned s_rb_torn, s_rb_torn_episodes;
+unsigned genesis_rb_load_torn(void) { return s_rb_torn; }
+static void rb_mark_torn(const char *section)
+{
+    if (s_rb_torn) return;   /* one line per torn episode */
+    if (!++s_rb_torn_episodes) s_rb_torn_episodes = 1;
+    s_rb_torn = s_rb_torn_episodes;
+    fprintf(stderr, "[rb_state] load: section %s rejected after the load began; the machine is "
+            "part-restored, so battery saves are held until a whole state loads\n", section);
+}
+
 int genesis_rb_load(const void *src, size_t len)
 {
     size_t off[RB_NSEC], sl[RB_NSEC];
@@ -280,9 +295,11 @@ int genesis_rb_load(const void *src, size_t len)
         if (!k_sections[i].load(b + off[i], sl[i])) {
             fprintf(stderr, "[rb_state] load: section %s rejected (%zu bytes)\n",
                     k_sections[i].name, sl[i]);
+            rb_mark_torn(k_sections[i].name);
             return 0;
         }
     }
+    s_rb_torn = 0;   /* every section was loaded: the machine is whole again */
     uint64_t token;memcpy(&token,b+8,sizeof token);
     genesis_replay_snapshot_loaded(token);
     /* Presentation history is disposable, never part of the restored digest.
