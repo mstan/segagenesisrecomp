@@ -211,12 +211,23 @@ void emit_samples(uint32_t count) {
 }
 #endif
 
+/* ymfm::ym2612::reset() resets the FM engine only. The DAC enable ($2B) and
+ * data latch ($2A, low bit in $2C) are kept outside it and would survive, so
+ * a reset left the DAC on and playing its last value. Clear them as on a
+ * fresh chip. */
+void reset_chip() {
+    s_chip->reset();
+    s_chip->write(0, 0x2b); s_chip->write(1, 0x00);
+    s_chip->write(0, 0x2a); s_chip->write(1, 0x80);
+    s_chip->write(0, 0x2c); s_chip->write(1, 0x00);
+}
+
 } /* namespace */
 
 extern "C" void ym2612_init(void) {
     if (!s_chip)
         s_chip = new ymfm::ym2612(s_iface);
-    s_chip->reset();
+    reset_chip();
     s_scratch_write = s_scratch_read = 0;
     s_aud_separate=s_aud.mask!=127;s_aud_canonical_history=false;
     s_master_accum = 0;
@@ -252,7 +263,7 @@ extern "C" void ym2612_write(uint8_t port, uint8_t value) {
     if (port <= 3)
         s_chip->write(port, value);
     else if (port == 5)     /* AUDIO_PORT_FM_RESET: /IC pulled low */
-        s_chip->reset();
+        reset_chip();
 }
 
 extern "C" size_t ym2612_render(int16_t *out, size_t sample_count) {
