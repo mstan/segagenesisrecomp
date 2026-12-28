@@ -211,15 +211,16 @@ void emit_samples(uint32_t count) {
 }
 #endif
 
-/* ymfm::ym2612::reset() resets the FM engine only. The DAC enable ($2B) and
- * data latch ($2A, low bit in $2C) are kept outside it and would survive, so
- * a reset left the DAC on and playing its last value. Clear them as on a
- * fresh chip. */
+/* ymfm::ym2612::reset() resets the FM engine only. The DAC enable ($2B),
+ * data latch ($2A, low bit in $2C) and address register are kept outside it
+ * and would survive, so a reset left the DAC on and playing its last value.
+ * Clear them as on a fresh chip, the address last. */
 void reset_chip() {
     s_chip->reset();
     s_chip->write(0, 0x2b); s_chip->write(1, 0x00);
     s_chip->write(0, 0x2a); s_chip->write(1, 0x80);
     s_chip->write(0, 0x2c); s_chip->write(1, 0x00);
+    s_chip->write(0, 0x00);
 }
 
 } /* namespace */

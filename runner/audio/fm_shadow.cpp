@@ -94,13 +94,14 @@ void emit_one_sample() {
     s_scratch_write++;
 }
 
-/* Reset like the canon wrapper (ym2612_ymfm.cpp): ymfm keeps the DAC enable
- * and latch outside the FM engine reset, so clear them too. */
+/* Reset like the canon wrapper (ym2612_ymfm.cpp): ymfm keeps the DAC enable,
+ * latch and address register outside the FM engine reset, so clear them too. */
 void reset_chip() {
     s_chip->reset();
     s_chip->write(0, 0x2b); s_chip->write(1, 0x00);
     s_chip->write(0, 0x2a); s_chip->write(1, 0x80);
     s_chip->write(0, 0x2c); s_chip->write(1, 0x00);
+    s_chip->write(0, 0x00);
 }
 
 void lazy_init() {
