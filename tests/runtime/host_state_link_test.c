@@ -15,7 +15,10 @@
  *                  looked at the slot and before its rename (injected from the
  *                  capture, which runs between the two). The store fails, the
  *                  link and its target are unchanged. A link made between the
- *                  last check and the rename is not covered.
+ *                  last check and the rename is not covered;
+ *   retarget       slot -> other/real.state is pointed at other/second.state
+ *                  during the capture: the store fails, both targets keep
+ *                  their contents and the slot is the new link.
  *
  * Every case runs with the writer thread and with the synchronous fallback,
  * and no case may leave a temporary file in either folder. */
@@ -63,15 +66,16 @@ const GameSpec g_game_spec={
 static const struct { uint32_t game_mode_addr; } g_game_layout={0};
 static uint32_t rom_crc32(const uint8_t *p,size_t n) { return ~genesis_state_crc32_update(UINT32_MAX,p,n); }
 
-/* swap: replace the slot with a link to swap_to while the state is captured. */
+/* swap: replace the slot with a link to swap_to while the state is captured
+ * (swap_from_link: the slot was a link already, else a plain file). */
 static char slot[600],other[600],swap_to[700];
-static int swap_armed;
+static int swap_armed,swap_from_link;
 static void swap_slot(void)
 {
     if(!swap_armed)return;
     swap_armed=0;
     struct stat st;
-    CHECK(lstat(slot,&st)==0&&S_ISREG(st.st_mode));   /* the store saw a plain file */
+    CHECK(lstat(slot,&st)==0&&(swap_from_link?S_ISLNK(st.st_mode):S_ISREG(st.st_mode)));   /* what the store saw */
     CHECK(!unlink(slot)&&!symlink(swap_to,slot));
 }
 static void glue_save_state(FILE *f) { (void)fwrite(&glue,sizeof glue,1,f); }
@@ -97,7 +101,7 @@ static SDL_Thread *test_create_thread(SDL_ThreadFunction fn,const char *name,voi
 #include "../../runner/host_state.h"
 #undef SDL_CreateThread
 
-static char root[512],real_state[700],absent[700];
+static char root[512],real_state[700],absent[700],second[700];
 static void set_guest(uint8_t value) { memset(adapter,value,sizeof adapter);memset(g_ram,value,sizeof g_ram);machine=value; }
 static void check_guest(uint8_t value) {
     CHECK(adapter[0]==value&&adapter[15]==value&&g_ram[0]==value&&g_ram[65535]==value&&machine==value);
@@ -124,7 +128,7 @@ static int entries(const char *dir) {   /* every name but . and .., and no tempo
     closedir(d);return n;
 }
 static void reset(void) {
-    unlink(slot);unlink(real_state);unlink(absent);
+    unlink(slot);unlink(real_state);unlink(absent);unlink(second);
     CHECK(entries(root)==1&&entries(other)==0);   /* root holds only `other` */
 }
 
@@ -168,6 +172,13 @@ static void run_cases(void)
     set_guest(6);CHECK(!save());CHECK(!swap_armed);
     CHECK(is_link_to(slot,absent));CHECK(lstat(absent,&st)!=0);
     CHECK(entries(root)==2&&entries(other)==0);
+
+    g_case="retarget";reset();
+    write_text(real_state,"OLD");write_text(second,"SECOND");CHECK(!symlink(real_state,slot));
+    strcpy(swap_to,second);swap_from_link=1;swap_armed=1;
+    set_guest(7);CHECK(!save());CHECK(!swap_armed);swap_from_link=0;
+    CHECK(is_link_to(slot,second));CHECK(holds_text(real_state,"OLD"));CHECK(holds_text(second,"SECOND"));
+    CHECK(entries(root)==2&&entries(other)==2);
     reset();
 }
 
@@ -183,11 +194,12 @@ int main(int argc,char **argv)
     snprintf(other,sizeof other,"%s/other",root);CHECK(!mkdir(other,0700));
     snprintf(real_state,sizeof real_state,"%s/real.state",other);
     snprintf(absent,sizeof absent,"%s/absent.state",other);
+    snprintf(second,sizeof second,"%s/second.state",other);
     run_cases();
     fail_thread=1;run_cases();fail_thread=0;
     CHECK(!rmdir(other)&&!rmdir(root));
     SDL_Quit();
-    puts("host_state_link PASS: plain, working, dangling, loop, swap_working, swap_dangling (thread and synchronous)");
+    puts("host_state_link PASS: plain, working, dangling, loop, swap_working, swap_dangling, retarget (thread and synchronous)");
     return 0;
 }
 #endif
