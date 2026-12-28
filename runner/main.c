@@ -3,6 +3,7 @@
 #include "android_host.h"
 #include "video/genesis_frame_pixels.h"
 #include "video/genesis_hd_gpu.h"
+#include "video/genesis_remix.h"
 #include "video/genesis_raster_jobs.h"
 /*
  * main.c â€” shared SDL2 frontend for native Genesis recompilation targets.
@@ -4858,6 +4859,12 @@ int main(int argc, char *argv[])
         return 1;
     }
     s_video_renderer = renderer;
+    SDL_Texture *remix_texture = NULL;
+    int remix_tex_w = 0, remix_tex_h = 0;
+    genesis_remix_init(g_game_spec.short_name, g_game_spec.display_name);
+#if GENESIS_HAS_RECOMP_NET
+    genesis_remix_set_netplay_active(genesis_netplay_active() != 0);
+#endif
     s_video_texture = &texture;
     GenesisHdGpu *hd_gpu=NULL;
     int hd_checked=0;
@@ -6138,7 +6145,29 @@ session_begin:;
             s_frame_texture_filtered ? NULL : &upload_rect;
         SDL_Texture *frame_texture = texture;
         int base_upload_pending=0;
-        if(s_hd_requested&&!ui_open&&!netplay_peer_view_active()&&!s_video_frame.owner) {
+        if (genesis_remix_is_active() && !ui_open && !netplay_peer_view_active()) {
+            const uint32_t *rmx_px = NULL;
+            int rmx_w = 0, rmx_h = 0;
+            if (genesis_remix_present(present_src, s_screen_width, s_screen_height, s_frame_stride,
+                                      &g_machine.vdp, &rmx_px, &rmx_w, &rmx_h) &&
+                rmx_px && rmx_w > 0 && rmx_h > 0) {
+                if (!remix_texture || remix_tex_w != rmx_w || remix_tex_h != rmx_h) {
+                    if (remix_texture) SDL_DestroyTexture(remix_texture);
+                    remix_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                                                      SDL_TEXTUREACCESS_STREAMING, rmx_w, rmx_h);
+                    remix_tex_w = rmx_w;
+                    remix_tex_h = rmx_h;
+                }
+                if (remix_texture) {
+                    SDL_SetTextureScaleMode(remix_texture, s_frame_texture_filtered ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+                    SDL_UpdateTexture(remix_texture, NULL, rmx_px, rmx_w * (int)sizeof(uint32_t));
+                    frame_texture = remix_texture;
+                    src.x = 0; src.y = 0; src.w = rmx_w; src.h = rmx_h;
+                    base_upload_pending = 0;
+                }
+            }
+        }
+        if(frame_texture==texture && s_hd_requested&&!ui_open&&!netplay_peer_view_active()&&!s_video_frame.owner) {
             if(!hd_checked){hd_gpu=genesis_hd_gpu_create(renderer,texture);hd_checked=1;
                 if(!hd_gpu)fprintf(stderr,"[HD_GPU] unavailable; native presentation retained\n");}
             const GVDPRasterFrame *job=gvdp_hd_acquire();
@@ -6626,6 +6655,8 @@ session_begin:;
     audio_close();
     shadow_worker_cleanup();
     genesis_hd_gpu_destroy(hd_gpu);
+    if (remix_texture) { SDL_DestroyTexture(remix_texture); remix_texture = NULL; }
+    genesis_remix_shutdown();
     cancel_load_hold();
     SDL_DestroyTexture(s_load_hold_texture);s_load_hold_texture=NULL;
     SDL_DestroyTexture(peer_view_texture);

@@ -74,6 +74,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     local_states.c
     load_hold.c
     overlay_draw.c
+    video/genesis_remix.c
     perf_overlay.c
     pause_menu.c
     cheats.c
@@ -110,6 +111,7 @@ set(GENESIS_RUNNER_CORE_SOURCES
     video/genesis_raster_jobs.c
     video/genesis_hd_gpu.c
     video/genesis_vdp.c
+    video/genesis_remix.c
     video/genesis_bus.c
     video/genesis_machine.c
     external/superzazu/z80.c
@@ -230,6 +232,8 @@ function(genesisrecomp_runner_target target)
     endif()
     if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32)
+    elseif(UNIX)
+        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
     endif()
     _genesisrecomp_build_info(${target})
     # The game fiber's context switch (runner/fiber_compat.c, minicoro)

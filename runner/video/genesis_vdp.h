@@ -304,6 +304,7 @@ typedef struct GVDPRasterRow {
     uint32_t host_palette[GVDP_HOST_PALETTE_SIZE];
 } GVDPRasterRow;
 int gvdp_capture_scanline(GVDP *v, int line, GVDPRasterRow *row);
+void gvdp_remix_capture_scanline(GVDP *v, int line);
 /* Supply name-table entries for the horizontal extension of each scrolling
  * plane. Coordinates are in pixels before the hardware name-table wrap.
  * Returning false leaves that tile transparent. The original view, live

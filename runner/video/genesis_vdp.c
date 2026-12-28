@@ -12,6 +12,7 @@
  * chapter, Charles MacDonald's "genvdp.txt" hardware notes, and VDP test ROMs.
  */
 #include "genesis_vdp.h"
+#include "genesis_remix.h"
 #include "genesis_tile_row.h"
 #include "genesis_vdp_compose.h"
 #include "genesis_dac.h"
@@ -1145,7 +1146,7 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented,
                       row->backdrop,row->bar,row->display,row->shadow_mode);
     if(slice_width || (presented && (s_host_sprites || s_ext_tiles || s_sprite_patterns[0] || s_sprite_patterns[1])))
         gvdp_hd_ineligible();
-    if (!row->display){gvdp_hd_end_row();return (int)row->width;}
+    if (!row->display){if(g_genesis_remix_tap_enabled && !slice_width)genesis_remix_tap_clear_line(line,(int)row->width);gvdp_hd_end_row();return (int)row->width;}
 
     int im2=MODE4_IM2(v),rline=im2?line>>1:line;
     int wt=plane_tiles(REG_PLANE_SIZE(v)&3),ht=plane_tiles((REG_PLANE_SIZE(v)>>4)&3);
@@ -1208,6 +1209,13 @@ static int capture_scanline(GVDP *v, int line, GVDPRasterRow *row,int presented,
         fetch_plane_span(v,row->plane_b+xo,row->private_planes?row->plane_b_private+xo:NULL,n,base_b,wt,ht,x-hs_b,line+vb,im2,1,(unsigned)xo,margin);
         x+=n;xo+=n;
     }
+    if (g_genesis_remix_tap_enabled && !slice_width) {
+        genesis_remix_tap_scanline(v, line, (int)row->width, (int)row->start,
+                                   (int)(row->start + row->count), w, offset,
+                                   hs_a, full_a, hs_b, full_b,
+                                   window_x, right, vertical,
+                                   row->plane_a, row->plane_b, row->sprite, row->opaque);
+    }
     gvdp_hd_end_row();return (int)row->width;
 }
 int gvdp_capture_scanline(GVDP *v,int line,GVDPRasterRow *row)
@@ -1229,6 +1237,15 @@ int gvdp_capture_scanline_slice(GVDP *v, int line, GVDPRasterRow *row, int x, un
 }
 int gvdp_capture_presented_scanline(GVDP *v,int line,GVDPRasterRow *row)
 { return capture_scanline(v,line,row,1,NULL,NULL,0,0,NULL); }
+void gvdp_remix_capture_scanline(GVDP *v, int line)
+{
+    if (!v || !g_genesis_remix_tap_enabled) return;
+    const uint8_t overflow = v->sprite_overflow, collision = v->sprite_collision;
+    GVDPRasterRow row;
+    (void)capture_scanline(v, line, &row, 0, NULL, NULL, 0, 0, NULL);
+    v->sprite_overflow = overflow;
+    v->sprite_collision = collision;
+}
 
 int gvdp_compose_captured(const GVDPRasterRow *row,uint8_t *out)
 {
@@ -1286,6 +1303,7 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
         if (pillar > 0) memset(out, bar_idx, (size_t)pillar);
         memset(out + content_start, backdrop, (size_t)content_block);
         if (right_bar > 0) memset(out + content_end, bar_idx, (size_t)right_bar);
+        if (g_genesis_remix_tap_enabled) genesis_remix_tap_clear_line(line, total);
         gvdp_hd_end_row();return total;
     }
 
@@ -1396,6 +1414,15 @@ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
 
     if (pillar > 0) memset(out, bar_idx, (size_t)pillar);
     if (right_bar > 0) memset(out + content_end, bar_idx, (size_t)right_bar);
+
+#if GENESIS_BATCHED_PLANES
+    if (g_genesis_remix_tap_enabled && batched_planes) {
+        genesis_remix_tap_scanline(v, line, total, content_start, content_end, w, offset,
+                                   hs_a, full_vs_a, hs_b, full_vs_b,
+                                   window_x, window_h_right, window_v_in,
+                                   plane_a, plane_b, s_spr_idx, s_spr_op);
+    }
+#endif
 
 #if GENESIS_BATCHED_PLANES && GENESIS_NATIVE_COMPOSE
     if (batched_planes && !s_ws_bgdiag) {

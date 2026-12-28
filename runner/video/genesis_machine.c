@@ -4,6 +4,7 @@
  * Z80, and our VDP, delivering V/H interrupts. Original implementation.
  */
 #include "genesis_machine.h"
+#include "genesis_remix.h"
 #include "../game_spec.h"   /* local change: console_region */
 #if GENESIS_HD_JOBS
 #include "genesis_raster_jobs.h"
@@ -858,7 +859,7 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
                             native.raster = &raster;
                         else
                             native_row_fetch(&native);
-                    } else gvdp_evaluate_scanline(&m->vdp, row);
+                    } else { gvdp_evaluate_scanline(&m->vdp, row); if (g_genesis_remix_tap_enabled) gvdp_remix_capture_scanline(&m->vdp, row); }
                     const GenesisStage vdp_stage = gstage_enter_fine(GSTAGE_TITLE_VIDEO);
                     producer->render(producer_user, &m->vdp, row, gvdp_active_width(&m->vdp),
                                      native_row_fetch, &native, native.raster);
