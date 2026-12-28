@@ -362,9 +362,32 @@ static int config_replace(const char *tmp, const char *dst)
 #endif
 }
 static int config_save_to(FILE *f, const char *path, const char *tmp);
-#ifndef _WIN32
-/* The file a link names even when the target does not exist yet (realpath
- * fails then): a relative target is taken from the link's own directory. */
+#ifdef _WIN32
+/* Where a settings.ini that is a link (a reparse point) is replaced: the file at
+ * the end of every hop, as opening it would reach. Returns 1 with that file in
+ * `out`, 0 when `path` is not a link (or does not exist), 2 when the link leads
+ * to a file that does not exist yet, and -1 on any other error. */
+static int config_link_final(const char *path, char *out, size_t cap)
+{
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 2 : -1;
+    }
+    char full[4096];
+    DWORD n = GetFinalPathNameByHandleA(h, full, sizeof full, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (n == 0 || n >= sizeof full) return -1;
+    /* \\?\C:\dir\x -> C:\dir\x; \\?\UNC\host\share\x -> \\host\share\x */
+    if (!strncmp(full, "\\\\?\\UNC\\", 8)) return snprintf(out, cap, "\\\\%s", full + 8) < (int)cap ? 1 : -1;
+    if (!strncmp(full, "\\\\?\\", 4)) return snprintf(out, cap, "%s", full + 4) < (int)cap ? 1 : -1;
+    return snprintf(out, cap, "%s", full) < (int)cap ? 1 : -1;
+}
+#else
+/* The file a link names: a relative target is taken from the link's own directory. */
 static int config_link_target(const char *link, char *out, size_t cap)
 {
     char to[4096];
@@ -376,6 +399,25 @@ static int config_link_target(const char *link, char *out, size_t cap)
     int len = slash ? (int)(slash - link) + 1 : 0;
     return snprintf(out, cap, "%.*s%s", len, link, to) < (int)cap;
 }
+/* The file at the end of a chain of links, even when it does not exist yet
+ * (realpath fails then): every hop is followed, never just the first, so an
+ * intermediate link is never replaced. A chain longer than 40 hops (a loop)
+ * or any other error fails the save. */
+static int config_link_final(const char *path, char *out, size_t cap)
+{
+    if (realpath(path, out)) return 1;
+    char cur[4096], next[4096];
+    if (snprintf(cur, sizeof cur, "%s", path) >= (int)sizeof cur) return 0;
+    for (int hop = 0; hop < 40; ++hop) {
+        struct stat st;
+        if (!config_link_target(cur, next, sizeof next)) return 0;
+        if (lstat(next, &st) != 0) return errno == ENOENT && snprintf(out, cap, "%s", next) < (int)cap;
+        if (!S_ISLNK(st.st_mode)) return snprintf(out, cap, "%s", next) < (int)cap;
+        memcpy(cur, next, sizeof cur);
+    }
+    errno = ELOOP;
+    return 0;
+}
 #endif
 /* No state is shared between saves: the temporary name is built only from
  * locals (process id, a clock reading, the retry index), and uniqueness comes
@@ -386,22 +428,30 @@ int app_config_save(const char *path)
 {
     char tmp[4200];
     FILE *f = NULL;
+    char real[4096];
+    const char *dst = path;
 #ifdef _WIN32
+    switch (config_link_final(path, real, sizeof real)) {
+    case 1: dst = real; break;
+    case 2:
+        /* A link to a file that does not exist yet: there is no previous file
+         * to keep, so the text is written through the link as before. */
+        if (!(f = fopen(path, "wb"))) return 0;
+        return config_save_to(f, path, NULL);
+    case -1: return 0;
+    }
     for (int attempt = 0; attempt < 16 && !f; ++attempt) {
         LARGE_INTEGER now;QueryPerformanceCounter(&now);
-        if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%llx.%d", path, (unsigned long)GetCurrentProcessId(),
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%llx.%d", dst, (unsigned long)GetCurrentProcessId(),
                      (unsigned long long)now.QuadPart, attempt) >= (int)sizeof tmp) return 0;
         f = fopen(tmp, "wbx"); /* exclusive: never an existing file */
     }
     if (!f) return 0;
-    if (config_save_to(f, path, tmp)) return 1;
+    if (config_save_to(f, dst, tmp)) return 1;
 #else
-    char real[4096];
-    const char *dst = path;
     struct stat lst, tst;
     if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
-        if (realpath(path, real)) dst = real;
-        else if (config_link_target(path, real, sizeof real)) dst = real;
+        if (config_link_final(path, real, sizeof real)) dst = real;
         else return 0;
     }
     int fd = -1;
@@ -503,7 +553,7 @@ static int config_save_to(FILE *f, const char *path, const char *tmp)
     if(ok&&fsync(fileno(f))!=0)ok=0;
 #endif
     if(fclose(f)!=0)ok=0;
-    return ok&&config_replace(tmp,path);
+    return ok&&(!tmp||config_replace(tmp,path));
 }
 
 static const char *const custom_aspects[]={"fit","16:9","21:9","32:9"};

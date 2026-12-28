@@ -33,7 +33,11 @@ static int leaked(const char *path)
     while((e=readdir(d)))if(!strncmp(e->d_name,prefix,strlen(prefix)))++n;
     closedir(d);return n;
 }
-static int limit_file_size(rlim_t n){struct rlimit r;r.rlim_cur=n;r.rlim_max=RLIM_INFINITY;return setrlimit(RLIMIT_FSIZE,&r);}
+/* Only the soft limit moves: an inherited finite hard limit is kept, since an
+ * unprivileged process cannot raise it. */
+static struct rlimit inherited_fsize;
+static int limit_file_size(rlim_t n){struct rlimit r=inherited_fsize;r.rlim_cur=(r.rlim_max!=RLIM_INFINITY&&n>r.rlim_max)?r.rlim_max:n;return setrlimit(RLIMIT_FSIZE,&r);}
+static int restore_file_size(void){return setrlimit(RLIMIT_FSIZE,&inherited_fsize);}
 static int mode_of(const char *p){struct stat st;return stat(p,&st)==0?(int)(st.st_mode&07777):-1;}
 
 int main(int argc,char **argv)
@@ -42,8 +46,10 @@ int main(int argc,char **argv)
     char path[512],tmp[520],link[520],target[520];
     snprintf(path,sizeof path,"%s",argv[1]);snprintf(tmp,sizeof tmp,"%s.tmp",path);
     snprintf(link,sizeof link,"%s.link",path);snprintf(target,sizeof target,"%s.real",path);
+    CHECK(getrlimit(RLIMIT_FSIZE,&inherited_fsize)==0);
     signal(SIGXFSZ,SIG_IGN); /* the over-limit write fails with EFBIG instead of killing the process */
     remove(path);remove(tmp);remove(link);remove(target);
+    {char m[530];snprintf(m,sizeof m,"%s.middle",path);remove(m);}
     app_config_defaults();
     g_app_config.volume=37;
     CHECK(app_config_save(path));
@@ -56,7 +62,7 @@ int main(int argc,char **argv)
     g_app_config.volume=99;
     if(limit_file_size((rlim_t)(good/2))!=0){perror("setrlimit(RLIMIT_FSIZE) could not inject the failure");return 1;}
     int saved=app_config_save(path);
-    if(limit_file_size(RLIM_INFINITY)!=0){perror("setrlimit(RLIMIT_FSIZE) could not lift the limit");return 1;}
+    if(restore_file_size()!=0){perror("setrlimit(RLIMIT_FSIZE) could not restore the limit");return 1;}
     CHECK(!saved);
     CHECK(file_size(path)==good);
     f=fopen(path,"rb");CHECK(f);
@@ -101,7 +107,32 @@ int main(int argc,char **argv)
     CHECK(lstat(link,&st)==0&&S_ISLNK(st.st_mode));
     app_config_defaults();CHECK(app_config_load(target)&&g_app_config.volume==21);
     CHECK(leaked(target)==0);
-    remove(link);remove(target);free(before);free(after);
-    puts("PASS a failed or interrupted settings save keeps the previous file; the stale temporary file and the mode are kept; links, dangling ones too, are written through");
+    remove(link);remove(target);
+
+    /* Every hop of a chain is followed: link -> middle -> target, target missing.
+     * The target is created and both links stay links. */
+    char middle[530];snprintf(middle,sizeof middle,"%s.middle",path);
+    const char *mbase=strrchr(middle,'/');mbase=mbase?mbase+1:middle;
+    remove(middle);CHECK(symlink(base,middle)==0);CHECK(symlink(mbase,link)==0);
+    g_app_config.volume=23;CHECK(app_config_save(link));
+    CHECK(lstat(link,&st)==0&&S_ISLNK(st.st_mode));
+    CHECK(lstat(middle,&st)==0&&S_ISLNK(st.st_mode));
+    app_config_defaults();CHECK(app_config_load(target)&&g_app_config.volume==23);
+    CHECK(leaked(target)==0&&leaked(middle)==0);
+    /* ...and through the same chain once the target exists. */
+    g_app_config.volume=24;CHECK(app_config_save(link));
+    CHECK(lstat(middle,&st)==0&&S_ISLNK(st.st_mode));
+    app_config_defaults();CHECK(app_config_load(target)&&g_app_config.volume==24);
+    remove(link);remove(middle);remove(target);
+
+    /* A loop of links fails the save and replaces neither link. */
+    CHECK(symlink(mbase,link)==0);
+    {const char *lbase=strrchr(link,'/');lbase=lbase?lbase+1:link;CHECK(symlink(lbase,middle)==0);}
+    g_app_config.volume=25;CHECK(!app_config_save(link));
+    CHECK(lstat(link,&st)==0&&S_ISLNK(st.st_mode));
+    CHECK(lstat(middle,&st)==0&&S_ISLNK(st.st_mode));
+    CHECK(leaked(link)==0&&leaked(middle)==0);
+    remove(link);remove(middle);free(before);free(after);
+    puts("PASS a failed or interrupted settings save keeps the previous file; the stale temporary file and the mode are kept; links, dangling ones and chains too, are written through to the final file");
     return 0;
 }
