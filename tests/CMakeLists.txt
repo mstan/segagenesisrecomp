@@ -254,6 +254,12 @@ if(MSVC)
 endif()
 add_test(NAME host_state COMMAND host_state_test "${CMAKE_CURRENT_BINARY_DIR}")
 
+add_executable(host_state_link_test runtime/host_state_link_test.c)
+target_include_directories(host_state_link_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+target_link_libraries(host_state_link_test PRIVATE SDL2::SDL2)
+add_test(NAME host_state_link COMMAND host_state_link_test "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(host_state_link PROPERTIES SKIP_RETURN_CODE 77)
+
 # Both fixtures include production sources directly for allocator interception.
 # Do not also link retcomm_rbengine or compile rb_capture.c into these targets.
 foreach(_fixture rb_capture state_crc)
