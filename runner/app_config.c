@@ -9,6 +9,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#else
+#include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 AppConfig g_app_config;
 static void (*s_online_diag_apply)(void);
@@ -326,11 +337,95 @@ void app_config_reload_preserving_mods(const char *path)
     g_app_config.online_diagnostics=online;
     g_input_map.shortcuts=shortcuts;
 }
+/* The settings are rewritten as a whole, so the new text goes to a temporary
+ * file beside the target and replaces it only once it is complete and on disk.
+ * A failed or interrupted save then leaves the previous settings.ini intact.
+ * The temporary name is unique per save and created exclusively, the target's
+ * mode is kept, the rename is synced to its directory, and a settings.ini that is a symbolic link is written through. */
+static int config_replace(const char *tmp, const char *dst)
+{
+#ifdef _WIN32
+    return MoveFileExA(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    if (rename(tmp, dst) != 0) return 0;
+    /* Best effort: the data file was fsynced before the rename; syncing the
+     * directory only makes the rename itself durable. A directory that cannot
+     * be synced (EINVAL, ENOTSUP) never fails a save that has already replaced
+     * the file. */
+    char dir[4200];
+    const char *slash = strrchr(dst, '/');
+    if (snprintf(dir, sizeof dir, "%.*s", slash ? (slash == dst ? 1 : (int)(slash - dst)) : 1, slash ? dst : ".") < (int)sizeof dir) {
+        int d = open(dir, O_RDONLY | O_CLOEXEC);
+        if (d >= 0) { (void)fsync(d); close(d); }
+    }
+    return 1;
+#endif
+}
+static int config_save_to(FILE *f, const char *path, const char *tmp);
+#ifndef _WIN32
+/* The file a link names even when the target does not exist yet (realpath
+ * fails then): a relative target is taken from the link's own directory. */
+static int config_link_target(const char *link, char *out, size_t cap)
+{
+    char to[4096];
+    ssize_t n = readlink(link, to, sizeof to - 1);
+    if (n <= 0) return 0;
+    to[n] = 0;
+    if (to[0] == '/') return snprintf(out, cap, "%s", to) < (int)cap;
+    const char *slash = strrchr(link, '/');
+    int len = slash ? (int)(slash - link) + 1 : 0;
+    return snprintf(out, cap, "%.*s%s", len, link, to) < (int)cap;
+}
+#endif
+/* No state is shared between saves: the temporary name is built only from
+ * locals (process id, a clock reading, the retry index), and uniqueness comes
+ * from the exclusive create (O_EXCL / "wbx"), not from the name. A name that
+ * already exists is skipped, never reused. Two concurrent saves therefore each
+ * write a complete file of their own and the last rename wins. */
 int app_config_save(const char *path)
 {
-    FILE *f = fopen(path, "wb");
+    char tmp[4200];
+    FILE *f = NULL;
+#ifdef _WIN32
+    for (int attempt = 0; attempt < 16 && !f; ++attempt) {
+        LARGE_INTEGER now;QueryPerformanceCounter(&now);
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%llx.%d", path, (unsigned long)GetCurrentProcessId(),
+                     (unsigned long long)now.QuadPart, attempt) >= (int)sizeof tmp) return 0;
+        f = fopen(tmp, "wbx"); /* exclusive: never an existing file */
+    }
     if (!f) return 0;
-
+    if (config_save_to(f, path, tmp)) return 1;
+#else
+    char real[4096];
+    const char *dst = path;
+    struct stat lst, tst;
+    if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+        if (realpath(path, real)) dst = real;
+        else if (config_link_target(path, real, sizeof real)) dst = real;
+        else return 0;
+    }
+    int fd = -1;
+    for (int attempt = 0; attempt < 16 && fd < 0; ++attempt) {
+        struct timespec now;clock_gettime(CLOCK_REALTIME, &now);
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%ld.%llx.%d", dst, (long)getpid(),
+                     (unsigned long long)now.tv_sec * 1000000000ull + (unsigned long long)now.tv_nsec,
+                     attempt) >= (int)sizeof tmp) return 0;
+        /* 0666: the kernel applies the umask; the process umask is never changed. */
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        if (fd < 0 && errno != EEXIST) return 0;
+    }
+    if (fd < 0) return 0;
+    if (stat(dst, &tst) == 0) {
+        if (fchmod(fd, tst.st_mode & 07777) != 0) { close(fd); remove(tmp); return 0; }
+    }
+    if (!(f = fdopen(fd, "wb"))) { close(fd); remove(tmp); return 0; }
+    if (config_save_to(f, dst, tmp)) return 1;
+#endif
+    remove(tmp); /* the previous settings file is untouched */
+    return 0;
+}
+static int config_save_to(FILE *f, const char *path, const char *tmp)
+{
     fprintf(f, "# segagenesisrecomp launcher settings. Edited by the launcher;\n"
                "# hand-editable. SDL scancodes are numeric (see SDL_scancode.h).\n\n");
     fprintf(f, "[video]\n");
@@ -401,8 +496,14 @@ int app_config_save(const char *path)
     genesis_preloaded_mod_write_settings(f);
 
     int ok=!ferror(f);
+    if(fflush(f)!=0)ok=0;
+#ifdef _WIN32
+    if(ok&&_commit(_fileno(f))!=0)ok=0;
+#else
+    if(ok&&fsync(fileno(f))!=0)ok=0;
+#endif
     if(fclose(f)!=0)ok=0;
-    return ok;
+    return ok&&config_replace(tmp,path);
 }
 
 static const char *const custom_aspects[]={"fit","16:9","21:9","32:9"};
