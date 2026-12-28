@@ -44,12 +44,31 @@ typedef struct HostStateWrite {
     FILE *file;
     HostStateHeader header;
     char temporary[640],path[512],target[512]; /* target: path, or the real file a linked slot leads to */
+#ifdef _WIN32
+    /* A linked slot's target (and the temporary beside it) in UTF-16: host_link_win_target returns UTF-8, which
+     * the narrow calls would read in the ANSI code page. NULL for a plain slot, which keeps the narrow calls. */
+    wchar_t *wide_temporary,*wide_target;
+#endif
     Uint64 timing[6];
     SDL_Thread *thread;
     SDL_atomic_t done;
     int ok;
 } HostStateWrite;
 static HostStateWrite *host_state_writer;
+static int host_state_target_linked(const HostStateWrite *w)
+{
+#ifdef _WIN32
+    if(w->wide_target)return host_link_win_linked_wide(w->wide_target);
+#endif
+    return host_link_present(w->target);
+}
+static void host_state_remove_temporary(const HostStateWrite *w)
+{
+#ifdef _WIN32
+    if(w->wide_temporary) { (void)_wremove(w->wide_temporary); return; }
+#endif
+    remove(w->temporary);
+}
 
 /* The worker owns only an immutable captured file/header, never live guest,
  * renderer or audio data. Flush/checksum/atomic commit may block on storage. */
@@ -67,7 +86,7 @@ static int host_state_write_finish(void *context)
      * slot again. A change made between this check and the rename is still missed (no portable
      * rename refuses a link destination). */
     char *now=NULL;
-    if(ok && (host_link_present(w->target) || !host_link_target(w->path,&now) ||
+    if(ok && (host_state_target_linked(w) || !host_link_target(w->path,&now) ||
               strcmp(now?now:w->path,w->target))) {
         fprintf(stderr,"[SAVE] %s became a link or was pointed elsewhere during the save; nothing was renamed\n",w->path);
         ok=0;
@@ -75,12 +94,13 @@ static int host_state_write_finish(void *context)
     free(now);
     if(ok) {
 #ifdef _WIN32
-        ok=MoveFileExA(w->temporary,w->target,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+        ok=(w->wide_target?MoveFileExW(w->wide_temporary,w->wide_target,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH):
+            MoveFileExA(w->temporary,w->target,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))!=0;
 #else
         ok=rename(w->temporary,w->target)==0;
 #endif
     }
-    if(!ok)remove(w->temporary); /* Only this request's unique temporary file. */
+    if(!ok)host_state_remove_temporary(w); /* Only this request's unique temporary file. */
     w->timing[5]=SDL_GetPerformanceCounter();w->ok=ok;
     SDL_AtomicSet(&w->done,1);
     return 0;
@@ -102,6 +122,9 @@ static int host_state_collect(int wait)
     genesis_local_states_save_finished(w->path,ok);
     /* atexit also drains an explicit script exit; SDL may already be down. */
     if(SDL_WasInit(SDL_INIT_VIDEO))host_state_notice(ok?"State saved":"Save failed: previous state retained");
+#ifdef _WIN32
+    free(w->wide_temporary);free(w->wide_target);
+#endif
     free(w);host_state_writer=NULL;return ok;
 }
 static void host_state_shutdown(void) { (void)host_state_collect(1); }
@@ -130,10 +153,26 @@ static int host_state_save_now(const char *path)
         free(host); free(real);
         return 0;
     }
+#ifdef _WIN32
+    const int linked=real!=NULL;
+#endif
     strcpy(target,real?real:path); free(real);
     char tmp[640]; snprintf(tmp,sizeof tmp,"%s.tmp.%llu",target,(unsigned long long)SDL_GetPerformanceCounter());
+#ifdef _WIN32
+    /* The resolved target is UTF-8: the temporary, the re-check, the rename and the clean-up use UTF-16 for it,
+     * never the ANSI code page. A target that cannot be converted refuses the save. */
+    wchar_t *wide_tmp=NULL,*wide_target=NULL;
+    if (linked && (!(wide_tmp=host_link_win_wide(tmp)) || !(wide_target=host_link_win_wide(target)))) {
+        fprintf(stderr,"[SAVE] %s is a link whose target path cannot be converted; not saved, the link stays as it is\n",path);
+        free(wide_tmp); free(host);
+        return 0;
+    }
+    FILE *f=wide_tmp?_wfopen(wide_tmp,L"w+b"):fopen(tmp,"w+b");
+    if (!f) { free(wide_tmp); free(wide_target); free(host); return 0; }
+#else
     FILE *f=fopen(tmp,"w+b");
     if (!f) { free(host); return 0; }
+#endif
     h.section[0]=(uint32_t)size;
     ok=fwrite(&h,sizeof h,1,f)==1 && fwrite(host,1,size,f)==size && host_machine_write(f,&h);
     timing[2]=SDL_GetPerformanceCounter();
@@ -142,7 +181,13 @@ static int host_state_save_now(const char *path)
     if (end<(long)sizeof h || end-(long)sizeof h>HOST_STATE_LIMIT) ok=0;
     if (ok) h.bytes=(uint32_t)(end-sizeof h);
     HostStateWrite *w=ok?calloc(1,sizeof *w):NULL;
+#ifdef _WIN32
+    if(!w) { fclose(f);if(wide_tmp)(void)_wremove(wide_tmp);else remove(tmp);free(wide_tmp);free(wide_target);
+             host_state_notice("Save failed: previous state retained");return 0; }
+    w->wide_temporary=wide_tmp;w->wide_target=wide_target;
+#else
     if(!w) { fclose(f);remove(tmp);host_state_notice("Save failed: previous state retained");return 0; }
+#endif
     w->file=f;w->header=h;
     memcpy(w->timing,timing,sizeof timing);
     strcpy(w->temporary,tmp);strcpy(w->path,path);strcpy(w->target,target);
