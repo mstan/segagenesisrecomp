@@ -25,19 +25,24 @@ static bool constant(const Pcm &pcm) { for(int16_t v:pcm)if(v!=pcm[0])return fal
 static Pcm probe(void) { reg(0x2b,0x80);return drain(256); }
 static Pcm idle;
 static void sound_dac(void) { reg(0x2a,0xff);reg(0x2c,0x08);reg(0x2b,0x80);CHECK(drain(64)!=idle); }
+static void fm_ic(void) { ym2612_write(5,0); }   /* AUDIO_PORT_FM_RESET */
+/* A DAC left on at the centre value plays the idle level, so the enable is
+ * checked with a full-scale latch and the latch on a separate reset. */
+static void check_reset(void (*reset)(void),const Pcm &fresh)
+{
+    sound_dac();reset();
+    reg(0x2a,0xff);CHECK(drain(64)==idle);   /* DAC enable cleared */
+    sound_dac();reset();
+    CHECK(drain(64)==idle);
+    CHECK(probe()==fresh);                   /* DAC data latch cleared */
+}
 int main()
 {
     ym2612_init();
     idle=drain(64);CHECK(constant(idle));
     const Pcm fresh=probe();
-    sound_dac();
-    ym2612_init();
-    CHECK(drain(64)==idle);        /* DAC enable cleared */
-    CHECK(probe()==fresh);         /* DAC data latch cleared */
-    sound_dac();
-    ym2612_write(5,0);             /* AUDIO_PORT_FM_RESET */
-    CHECK(drain(64)==idle);
-    CHECK(probe()==fresh);
+    check_reset(ym2612_init,fresh);
+    check_reset(fm_ic,fresh);
     std::puts("FM reset: init and /IC clear the DAC enable and data latch like a fresh chip");
     return 0;
 }
