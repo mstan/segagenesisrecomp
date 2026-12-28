@@ -1,5 +1,6 @@
 /* A reset, by ym2612_init or the /IC port, leaves the FM chip as a fresh one:
- * the DAC enable ($2B) and its data latch ($2A, low bit in $2C) included. */
+ * the DAC enable ($2B), its data latch ($2A, low bit in $2C) and the address
+ * register included. */
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,9 @@ static void check_reset(void (*reset)(void),const Pcm &fresh)
     sound_dac();reset();
     CHECK(drain(64)==idle);
     CHECK(probe()==fresh);                   /* DAC data latch cleared */
+    reset();
+    ym2612_write(1,0x08);                    /* data with no address written */
+    CHECK(probe()==fresh);                   /* address register back at 0 */
 }
 int main()
 {
@@ -43,6 +47,6 @@ int main()
     const Pcm fresh=probe();
     check_reset(ym2612_init,fresh);
     check_reset(fm_ic,fresh);
-    std::puts("FM reset: init and /IC clear the DAC enable and data latch like a fresh chip");
+    std::puts("FM reset: init and /IC clear the DAC enable, data latch and address like a fresh chip");
     return 0;
 }
