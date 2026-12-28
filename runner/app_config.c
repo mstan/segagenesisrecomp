@@ -369,6 +369,8 @@ static int config_save_to(FILE *f, const char *path, const char *tmp);
  * to a file that does not exist yet, and -1 on any other error. */
 static int config_link_final(const char *path, char *out, size_t cap)
 {
+    /* GetFileAttributes reports the link itself, not its target, so a
+     * dangling link still shows FILE_ATTRIBUTE_REPARSE_POINT here. */
     DWORD attr = GetFileAttributesA(path);
     if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
     HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -413,7 +415,7 @@ static int config_link_final(const char *path, char *out, size_t cap)
         if (!config_link_target(cur, next, sizeof next)) return 0;
         if (lstat(next, &st) != 0) return errno == ENOENT && snprintf(out, cap, "%s", next) < (int)cap;
         if (!S_ISLNK(st.st_mode)) return snprintf(out, cap, "%s", next) < (int)cap;
-        memcpy(cur, next, sizeof cur);
+        memcpy(cur, next, strlen(next) + 1);
     }
     errno = ELOOP;
     return 0;
