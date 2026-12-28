@@ -62,13 +62,17 @@ static int host_state_write_finish(void *context)
     w->timing[3]=SDL_GetPerformanceCounter();
     if(fclose(f))ok=0;
     w->timing[4]=SDL_GetPerformanceCounter();
-    /* A slot that became a link after host_state_save_now resolved it is not renamed over: the
-     * store fails and a later save goes through the link. A link made between this check and
-     * the rename is still replaced (no portable rename refuses a link destination). */
-    if(ok && host_link_present(w->target)) {
-        fprintf(stderr,"[SAVE] %s became a link during the save; nothing was renamed over it\n",w->path);
+    /* A slot that became a link, or a linked slot that now leads elsewhere, after
+     * host_state_save_now resolved it is not stored: the store fails and a later save resolves the
+     * slot again. A change made between this check and the rename is still missed (no portable
+     * rename refuses a link destination). */
+    char *now=NULL;
+    if(ok && (host_link_present(w->target) || !host_link_target(w->path,&now) ||
+              strcmp(now?now:w->path,w->target))) {
+        fprintf(stderr,"[SAVE] %s became a link or was pointed elsewhere during the save; nothing was renamed\n",w->path);
         ok=0;
     }
+    free(now);
     if(ok) {
 #ifdef _WIN32
         ok=MoveFileExA(w->temporary,w->target,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
