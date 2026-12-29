@@ -455,7 +455,7 @@ static int save_file(int src)
     ok = ok && genesis_atomic_file_store(real ? real : path, text, len);
     free(real);
 #else
-    /* The store takes UTF-8; path is in the A functions' code page (fopen read it). */
+    /* The store takes UTF-8; path comes from GetModuleFileNameA/argv, in the ANSI code page. */
     char *utf8 = ok ? genesis_native_path_to_utf8(path) : NULL;
     ok = ok && utf8 && genesis_atomic_file_store(utf8, text, len);
     free(utf8);
