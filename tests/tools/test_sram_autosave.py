@@ -31,6 +31,11 @@ started write to finish before the next frame (a frame lasts longer than a
                   folder), then stores work again: each failed store waits
                   the 30-frame settle delay before the next try, and the
                   save lands within 40 frames once stores work again.
+  store_fails_drained
+                  the same, with each frame starting as the main loop's does
+                  (runner_sram_complete(1) before the tick), so a failed
+                  background store is seen there and not by the tick's poll:
+                  the same spacing.
 
 POSIX only (the harness uses pthreads); on Windows the test exits 77, which
 CTest reports as skipped.
@@ -67,7 +72,7 @@ static unsigned char g_sram[SRAM_BYTES];
 static char g_dir[1024];
 static pthread_t g_main;
 static atomic_int g_done, g_in_tick, g_slow, g_slow_after_first, g_submitted, g_async_done, g_started, g_fail;
-static int g_callbacks;
+static int g_callbacks, g_drain;
 /* The frame each store was tried in (store_fails). */
 static uint32_t g_frame, g_try_frames[400];
 static int g_tries;
@@ -144,6 +149,7 @@ static void game_writes(unsigned char seed)
 static void frame(uint32_t f, int settle)
 {
     g_frame = f;
+    if (g_drain) runner_sram_complete(1);   /* the main loop's per-frame drain, before the tick */
     atomic_store(&g_in_tick, 1);
     runner_sram_autosave_tick(f);
     atomic_store(&g_in_tick, 0);
@@ -178,7 +184,8 @@ int main(int argc, char **argv)
             frame(f, 1);
         }
         report("end");
-    } else if (!strcmp(c, "store_fails")) {
+    } else if (!strcmp(c, "store_fails") || !strcmp(c, "store_fails_drained")) {
+        g_drain = !strcmp(c, "store_fails_drained");
         atomic_store(&g_fail, 1);
         for (uint32_t f = 1; f <= 300; f++) frame(f, 1);
         printf("failing tries=%d frames=", atomic_load(&g_started));
@@ -268,7 +275,7 @@ def image(*seeds):
 
 
 def judge(case, out, cur):
-    if case == "store_fails":
+    if case in ("store_fails", "store_fails_drained"):
         # The thresholds follow from the retry schedule, not from a margin: the frame loop is deterministic (a
         # store is tried in the tick of a given frame number, never on a timer). The game's change is seen at
         # frame 1, so the first try is at frame 1 + 30 (the settle delay); each failed try restarts the 30-frame
@@ -310,7 +317,7 @@ def main():
         if not found:
             raise SystemExit(f"compiler not found: {t}")
         tools.append(found)
-    cases = ["autosave", "autosave_twice", "quit_inflight", "flush_joins", "store_fails"]
+    cases = ["autosave", "autosave_twice", "quit_inflight", "flush_joins", "store_fails", "store_fails_drained"]
     root = Path(__file__).resolve().parents[2]
     bad = 0
     with tempfile.TemporaryDirectory(prefix="genesis-sram-autosave-") as temp:
