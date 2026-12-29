@@ -439,8 +439,17 @@ static int save_file(int src)
         }
 #ifndef _WIN32
     /* A cheat file that is a symbolic link is stored beside its target, so the
-     * rename keeps the link (the store itself does not resolve links). */
-    char *real = ok ? realpath(path, NULL) : NULL;
+     * rename keeps the link (the store itself does not resolve links). A link
+     * that cannot be resolved fails the save: nothing is stored at its path. */
+    struct stat st;
+    char *real = NULL;
+    if (ok && lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+        real = realpath(path, NULL);
+        if (!real) {
+            fprintf(stderr, "[cheats] %s is a link whose target cannot be reached; not saved\n", path);
+            ok = 0;
+        }
+    }
     ok = ok && genesis_atomic_file_store(real ? real : path, text, len);
     free(real);
 #else

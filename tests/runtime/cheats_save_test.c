@@ -3,8 +3,8 @@
  * leaves the file byte for byte as it was; a later save stores the switch;
  * entries the file gave no enable line get one; a cheat file that is a
  * symbolic link stays a link and its target is updated. A read that stops
- * part-way and a failed fclose of the read each fail the save and leave the
- * file as it was. No ROM;
+ * part-way, a failed fclose of the read, and a link that cannot be resolved
+ * each fail the save and leave the file (and the link) as they were. No ROM;
  * files in the directory given on the command line only. POSIX (the failures
  * are injected with RLIMIT_FSIZE and the hooks of cheats_save_faults.h). */
 #include "cheats.h"
@@ -215,6 +215,25 @@ int main(int argc, char **argv)
     CHECK(after && strstr(after, "cheat3_enable = true\n") && strstr(after, "cheat2_enable = false\n"));
     free(after);
     CHECK(entries(real_dir) == 1);
+
+    /* 7. A link that cannot be resolved at save time is refused: nothing is
+     * stored at the link's own path, so the link and its target stay. */
+    before = slurp(real_db, &before_size);
+    CHECK(before);
+    genesis_cheats_set_enabled(2, 1);
+    cheats_fault_realpath = 1;
+    CHECK(genesis_cheats_save() == 0);
+    cheats_fault_realpath = 0;
+    CHECK(lstat(db, &st) == 0 && S_ISLNK(st.st_mode));
+    after = slurp(real_db, &after_size);
+    CHECK(after && after_size == before_size && memcmp(after, before, (size_t)before_size) == 0);
+    free(after);
+    free(before);
+    CHECK(genesis_cheats_save() == 1);
+    CHECK(lstat(db, &st) == 0 && S_ISLNK(st.st_mode));
+    after = slurp(real_db, NULL);
+    CHECK(after && strstr(after, "cheat2_enable = true\n"));
+    free(after);
 
     printf("cheats_save: all cases passed\n");
     return 0;
