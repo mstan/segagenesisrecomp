@@ -455,7 +455,10 @@ static int save_file(int src)
     ok = ok && genesis_atomic_file_store(real ? real : path, text, len);
     free(real);
 #else
-    ok = ok && genesis_atomic_file_store(path, text, len);
+    /* The store takes UTF-8; path is in the A functions' code page (fopen read it). */
+    char *utf8 = ok ? genesis_native_path_to_utf8(path) : NULL;
+    ok = ok && utf8 && genesis_atomic_file_store(utf8, text, len);
+    free(utf8);
 #endif
     free(text);
     if (ok) s_dirty[src] = 0;
