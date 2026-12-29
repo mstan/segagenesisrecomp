@@ -98,10 +98,12 @@ static int write_db(const char *path, int count)
     return fclose(f) == 0;
 }
 
-static int set_fsize_limit(rlim_t soft)
+/* Sets the soft file-size limit; *old (when given) gets the one it replaces. */
+static int set_fsize_limit(rlim_t soft, rlim_t *old)
 {
     struct rlimit rl;
     if (getrlimit(RLIMIT_FSIZE, &rl)) return 0;
+    if (old) *old = rl.rlim_cur;
     rl.rlim_cur = soft;
     return setrlimit(RLIMIT_FSIZE, &rl) == 0;
 }
@@ -134,9 +136,10 @@ int main(int argc, char **argv)
     /* 1. A save that fails part-way leaves the file as it was. */
     genesis_cheats_set_enabled(0, 1);
     signal(SIGXFSZ, SIG_IGN);
-    CHECK(set_fsize_limit((rlim_t)(before_size / 2)));
+    rlim_t inherited;
+    CHECK(set_fsize_limit((rlim_t)(before_size / 2), &inherited));
     CHECK(genesis_cheats_save() == 0);
-    CHECK(set_fsize_limit(RLIM_INFINITY));
+    CHECK(set_fsize_limit(inherited, NULL));   /* the inherited limit, which may be finite */
     long after_size = 0;
     char *after = slurp(db, &after_size);
     CHECK(after && after_size == before_size && memcmp(after, before, (size_t)before_size) == 0);
