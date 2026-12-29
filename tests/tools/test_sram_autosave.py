@@ -29,9 +29,8 @@ started write to finish before the next frame (a frame lasts longer than a
                   the job before its own store).
   store_fails     every store fails for 300 frames (an unwritable save
                   folder), then stores work again: each failed store waits
-                  the 30-frame settle delay before the next try (tries at
-                  frames 31, 61, .., 271: at most 9, not one per frame), and
-                  the save lands within 40 frames once stores work again.
+                  the 30-frame settle delay before the next try, and the
+                  save lands within 40 frames once stores work again.
 
 POSIX only (the harness uses pthreads); on Windows the test exits 77, which
 CTest reports as skipped.
@@ -69,6 +68,9 @@ static char g_dir[1024];
 static pthread_t g_main;
 static atomic_int g_done, g_in_tick, g_slow, g_slow_after_first, g_submitted, g_async_done, g_started, g_fail;
 static int g_callbacks;
+/* The frame each store was tried in (store_fails). */
+static uint32_t g_frame, g_try_frames[400];
+static int g_tries;
 
 static void nap_ms(long ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
 
@@ -78,6 +80,7 @@ static void nap_ms(long ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000
 static int harness_store(const char *path, const void *data, size_t n)
 {
     atomic_fetch_add(&g_started, 1);
+    if (g_tries < 400) g_try_frames[g_tries++] = g_frame;
     int worker = !pthread_equal(pthread_self(), g_main);
     if (worker) {
         if (atomic_load(&g_slow) || (atomic_load(&g_slow_after_first) && atomic_load(&g_started) > 1)) nap_ms(300);
@@ -140,6 +143,7 @@ static void game_writes(unsigned char seed)
 }
 static void frame(uint32_t f, int settle)
 {
+    g_frame = f;
     atomic_store(&g_in_tick, 1);
     runner_sram_autosave_tick(f);
     atomic_store(&g_in_tick, 0);
@@ -177,7 +181,9 @@ int main(int argc, char **argv)
     } else if (!strcmp(c, "store_fails")) {
         atomic_store(&g_fail, 1);
         for (uint32_t f = 1; f <= 300; f++) frame(f, 1);
-        printf("failing tries=%d\n", atomic_load(&g_started));
+        printf("failing tries=%d frames=", atomic_load(&g_started));
+        for (int i = 0; i < g_tries; i++) printf("%s%u", i ? "," : "", g_try_frames[i]);
+        printf("\n");
         atomic_store(&g_fail, 0);
         for (uint32_t f = 301; f <= 340; f++) frame(f, 1);
         report("end");
@@ -263,13 +269,22 @@ def image(*seeds):
 
 def judge(case, out, cur):
     if case == "store_fails":
-        m = re.search(r"^failing tries=(\d+)$", out, re.M)
-        tries = int(m.group(1)) if m else None
+        # The thresholds follow from the retry schedule, not from a margin: the frame loop is deterministic (a
+        # store is tried in the tick of a given frame number, never on a timer). The game's change is seen at
+        # frame 1, so the first try is at frame 1 + 30 (the settle delay); each failed try restarts the 30-frame
+        # wait, so the tries are at 31, 61, .., 271: at least 30 frames apart, so at most 9 in frames 1..300.
+        # Before the fix the tries came one frame apart (31, 32, 33, .., 300: 270 tries).
+        m = re.search(r"^failing tries=(\d+) frames=([\d,]*)$", out, re.M)
+        frames = [int(x) for x in m.group(2).split(",") if x] if m else []
+        gaps = [b - a for a, b in zip(frames, frames[1:])]
+        spaced = bool(frames) and frames[0] >= 31 and all(g >= 30 for g in gaps)
         got = counts(out, "end")
         landed = got is not None and got[2:] == (0, 0) and cur == image()
-        return (tries is not None and 1 <= tries <= 9 and landed,
-                f"{tries} store tries in 300 failing frames, want 1..9; after: (writes, completions, dirty, "
-                f"io_pending) = {got}, file {'holds the save' if cur == image() else 'missing or differs'}")
+        return (spaced and len(frames) <= 9 and landed,
+                f"{len(frames)} store tries in 300 failing frames, want 1..9, the first at frame 31 or later and "
+                f"each 30 or more frames after the one before (first frames {frames[:4]}, smallest gap "
+                f"{min(gaps) if gaps else None}); after: (writes, completions, dirty, io_pending) = {got}, "
+                f"file {'holds the save' if cur == image() else 'missing or differs'}")
     if case in ("autosave", "autosave_twice"):
         want = (1, 1, 0, 0) if case == "autosave" else (2, 2, 0, 0)
         img = image() if case == "autosave" else image(0x80)
