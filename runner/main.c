@@ -2247,7 +2247,11 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
      * the submit's own poll ran the completion (dirty 0, io_pending 0) and then
      * started a second job that nothing polled. Submit only when none is in
      * flight. */
+    int was_pending = s_sram_io_pending;
     runner_sram_complete(0);
+    /* A failed store (the poll dropped the writer) waits the settle delay
+     * again before the next try, instead of a synchronous store per frame. */
+    if (was_pending && !s_sram_writer) s_sram_dirty_at = frame_num;
     uint64_t h = sram_content_hash();
     if (h != s_sram_hash) {
         s_sram_hash     = h;
@@ -2262,6 +2266,8 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
             s_sram_io_pending=1;
             if(genesis_persist_submit_force(s_sram_writer,sram_buf())<0)runner_sram_complete(1);
         } else runner_sram_flush();
+        /* Still dirty with nothing in flight: that store failed. */
+        if (s_sram_dirty && !s_sram_io_pending) s_sram_dirty_at = frame_num;
     }
 }
 

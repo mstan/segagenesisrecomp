@@ -27,6 +27,11 @@ started write to finish before the next frame (a frame lasts longer than a
                   image slowly when the game changes SRAM and the exit path
                   runs: the file holds the newest image (the flush waits for
                   the job before its own store).
+  store_fails     every store fails for 300 frames (an unwritable save
+                  folder), then stores work again: each failed store waits
+                  the 30-frame settle delay before the next try (tries at
+                  frames 31, 61, .., 271: at most 9, not one per frame), and
+                  the save lands within 40 frames once stores work again.
 
 POSIX only (the harness uses pthreads); on Windows the test exits 77, which
 CTest reports as skipped.
@@ -62,13 +67,14 @@ HARNESS = r'''
 static unsigned char g_sram[SRAM_BYTES];
 static char g_dir[1024];
 static pthread_t g_main;
-static atomic_int g_done, g_in_tick, g_slow, g_slow_after_first, g_submitted, g_async_done, g_started;
+static atomic_int g_done, g_in_tick, g_slow, g_slow_after_first, g_submitted, g_async_done, g_started, g_fail;
 static int g_callbacks;
 
 static void nap_ms(long ms) { struct timespec t = {ms / 1000, (ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
 
 /* The real atomic store, counted. A worker-thread write waits for the tick
- * that started it to return, or sleeps first when slow. */
+ * that started it to return, or sleeps first when slow. While g_fail is set
+ * every store fails, as in a folder that cannot be written. */
 static int harness_store(const char *path, const void *data, size_t n)
 {
     atomic_fetch_add(&g_started, 1);
@@ -77,7 +83,7 @@ static int harness_store(const char *path, const void *data, size_t n)
         if (atomic_load(&g_slow) || (atomic_load(&g_slow_after_first) && atomic_load(&g_started) > 1)) nap_ms(300);
         else while (atomic_load(&g_in_tick)) nap_ms(1);
     }
-    int ok = genesis_atomic_file_store(path, data, n);
+    int ok = atomic_load(&g_fail) ? 0 : genesis_atomic_file_store(path, data, n);
     if (worker) atomic_fetch_add(&g_async_done, 1);
     atomic_fetch_add(&g_done, 1);
     return ok;
@@ -168,6 +174,13 @@ int main(int argc, char **argv)
             frame(f, 1);
         }
         report("end");
+    } else if (!strcmp(c, "store_fails")) {
+        atomic_store(&g_fail, 1);
+        for (uint32_t f = 1; f <= 300; f++) frame(f, 1);
+        printf("failing tries=%d\n", atomic_load(&g_started));
+        atomic_store(&g_fail, 0);
+        for (uint32_t f = 301; f <= 340; f++) frame(f, 1);
+        report("end");
     } else if (!strcmp(c, "quit_inflight")) {
         atomic_store(&g_slow_after_first, 1);
         for (uint32_t f = 1; f <= 31; f++) frame(f, 1);
@@ -249,6 +262,14 @@ def image(*seeds):
 
 
 def judge(case, out, cur):
+    if case == "store_fails":
+        m = re.search(r"^failing tries=(\d+)$", out, re.M)
+        tries = int(m.group(1)) if m else None
+        got = counts(out, "end")
+        landed = got is not None and got[2:] == (0, 0) and cur == image()
+        return (tries is not None and 1 <= tries <= 9 and landed,
+                f"{tries} store tries in 300 failing frames, want 1..9; after: (writes, completions, dirty, "
+                f"io_pending) = {got}, file {'holds the save' if cur == image() else 'missing or differs'}")
     if case in ("autosave", "autosave_twice"):
         want = (1, 1, 0, 0) if case == "autosave" else (2, 2, 0, 0)
         img = image() if case == "autosave" else image(0x80)
@@ -274,7 +295,7 @@ def main():
         if not found:
             raise SystemExit(f"compiler not found: {t}")
         tools.append(found)
-    cases = ["autosave", "autosave_twice", "quit_inflight", "flush_joins"]
+    cases = ["autosave", "autosave_twice", "quit_inflight", "flush_joins", "store_fails"]
     root = Path(__file__).resolve().parents[2]
     bad = 0
     with tempfile.TemporaryDirectory(prefix="genesis-sram-autosave-") as temp:
