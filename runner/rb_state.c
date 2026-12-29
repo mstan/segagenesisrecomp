@@ -268,6 +268,7 @@ static const char *rb_skip_section(void)
  * genesis_rb_load succeeds, and the runner stores no battery save meanwhile. */
 static unsigned s_rb_torn, s_rb_torn_episodes;
 unsigned genesis_rb_load_torn(void) { return s_rb_torn; }
+void genesis_rb_load_whole(void) { s_rb_torn = 0; }
 static void rb_mark_torn(const char *section)
 {
     if (s_rb_torn) return;   /* one line per torn episode */

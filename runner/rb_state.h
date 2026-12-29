@@ -87,6 +87,11 @@ int genesis_rb_load(const void *src, size_t len);
  * a genesis_rb_load that loaded every section. While it is set the runner
  * stores no battery save (runner_sram_flush and the autosave). */
 unsigned genesis_rb_load_torn(void);
+/* A whole state was restored without genesis_rb_load (a state file in the
+ * GROWNS4 or host_state.h format): clears the torn mark. The runner refuses
+ * state saves while torn, so a slot saved in this session holds a whole
+ * machine. */
+void genesis_rb_load_whole(void);
 #define GENESIS_RB_HAS_LOAD_TORN 1
 /* genesis_rb_load for a blob captured in this process. A snapshot holder
  * records genesis_rb_load_torn() when it captures and passes it as torn: a

@@ -18,7 +18,12 @@ harness and the real recomp-persistence-core writer and atomic store:
   runner/main.c      the battery-save functions (the declarations,
                      sram_content_hash, runner_sram_completed ..
                      runner_sram_init_and_load and runner_sram_autosave_tick),
-                     as test_sram_autosave.py cuts them.
+                     as test_sram_autosave.py cuts them, and the state-file
+                     writers and readers (state_needs_exec_image ..
+                     load_state_file, with the two magic constants). The
+                     GROWNS4 machine writers are stubs that write and read the
+                     three sections; the GROWNS3 image is the real
+                     genesis_rb_save blob.
 
 Every case starts with no save file; the game writes image A and the autosave
 stores it by frame 40. Then:
@@ -52,6 +57,21 @@ stores it by frame 40. Then:
   clean_capture   a capture taken before the torn load is loaded back the
                   same way: the file holds A again with the mark clear
                   (baseline: a capture taken while whole loads as whole).
+  torn_state_file, torn_state_file_own, torn_state_file_host
+                  the torn load, then a state save to a slot and, 60 frames
+                  later, a load of that slot (a title without a resume point,
+                  which saves the GROWNS3 rewind image, one with a resume
+                  point, GROWNS4, and one with a state_size callback, whose
+                  host_state.h envelope the harness reduces to the three
+                  sections); 120 frames and the exit path: the file
+                  still holds A. A slot saved while torn would hold the
+                  part-restored machine, so the save is refused;
+  state_file_whole, state_file_whole_own, state_file_whole_host
+                  the game writes B, a state is saved at once (before the
+                  autosave stores B), then the torn load, 60 frames, and a
+                  load of that slot: the machine is whole again, so the file
+                  holds B with the mark clear, for every format (GROWNS4
+                  and host_state.h restore outside genesis_rb_load).
 
 Where the runner has genesis_rb_load_torn() (GENESIS_RB_HAS_LOAD_TORN), each
 case also checks the value it reads at the end.
@@ -163,6 +183,11 @@ static struct {
     void (*sram_loaded)(const char *, const uint8_t *, size_t, int);
     void (*sram_flushed)(const char *, const uint8_t *, size_t);
     const __typeof__(g_video) *video;
+    /* What the state-file cut reads (state_size stays 0: no host_state.h). */
+    const char *(*state_unavailable_reason)(void);
+    size_t (*state_size)(void);
+    uint32_t resume_main_loop_pc, save_resume_pc;
+    void (*on_state_loaded)(void);
 } g_game_spec = {0, NULL, on_loaded, on_flushed, &g_video};
 static struct { int replay_diagnostics; } g_app_config;
 static int genesis_replay_playing(void) { return 0; }
@@ -171,6 +196,61 @@ static int genesis_replay_boot_sram(const char *p, void *d, size_t n, int *l)
 { (void)p; (void)d; (void)n; (void)l; return 1; }
 
 #include "rb_cut.inc"
+size_t genesis_rb_bound(void) { return SRAM_BYTES + 64; }
+
+/* What the state-file cut uses from the rest of main.c. The GROWNS4 machine
+ * writers store the harness's three sections; g_ram is only carried along. */
+uint8_t g_ram[0x010000];
+static struct { uint32_t game_mode_addr; } g_game_layout;
+static struct { int fired; } s_load_hold = {1};
+static void cancel_load_hold(void) {}
+static uint64_t SDL_GetPerformanceCounter(void) { return 1; }
+static uint64_t SDL_GetTicks64(void) { return 2; }
+static const char *resolve_runner_path(const char *p, char *b, size_t n) { (void)b; (void)n; return p; }
+static void genesis_local_states_save_started(const char *p) { (void)p; }
+static void genesis_local_states_clear(void) {}
+static void genesis_replay_save_requested(void) {}
+static void genesis_replay_file_loaded(const char *p) { (void)p; }
+static void audio_discard_playback(void) {}
+static void audio_event_queue_reset(void) {}
+static void runner_state_notice(const char *m, const char *p) { (void)m; (void)p; }
+static uint8_t glue_peek8(uint32_t a) { (void)a; return 0; }
+static void glue_restart_game_fiber(uint32_t pc) { (void)pc; }
+static int game_spec_resolve_save_resume_pc(const void *spec, int has_mode, uint8_t mode, uint32_t *pc)
+{ (void)spec; (void)has_mode; (void)mode; *pc = 0; return 1; }
+static void glue_save_state(FILE *f) { (void)f; }
+static void glue_load_state(FILE *f) { (void)f; }
+static int machine_save_state(FILE *f)
+{
+    return fwrite(&g_ram4, 4, 1, f) == 1 && fwrite(g_sram, SRAM_BYTES, 1, f) == 1 && fwrite(&g_fm4, 4, 1, f) == 1;
+}
+static int machine_load_state(FILE *f)
+{
+    return fread(&g_ram4, 4, 1, f) == 1 && fread(g_sram, SRAM_BYTES, 1, f) == 1 && fread(&g_fm4, 4, 1, f) == 1;
+}
+static int ym2612_save_state(FILE *f) { (void)f; return 1; }
+static int ym2612_load_state(FILE *f) { (void)f; return 1; }
+static int psg_save_state(FILE *f) { (void)f; return 1; }
+static int psg_load_state(FILE *f) { (void)f; return 1; }
+/* The host_state.h envelope (titles with a state_size callback), reduced to
+ * the three sections: it restores outside genesis_rb_load, as GROWNS4 does. */
+static size_t harness_state_size(void) { return 4; }
+static int host_state_save(const char *p)
+{
+    FILE *f = fopen(p, "wb");
+    int ok = f && machine_save_state(f);
+    if (f && fclose(f)) ok = 0;
+    return ok;
+}
+static int host_state_load(const char *p)
+{
+    FILE *f = fopen(p, "rb");
+    int ok = f && machine_load_state(f) && fgetc(f) == EOF;
+    if (f) fclose(f);
+    return ok;
+}
+#include "state_cut.inc"
+
 #define genesis_atomic_file_store harness_store
 #define genesis_persist_submit_force harness_submit_force
 #include "sram_cut.inc"
@@ -299,6 +379,22 @@ int main(int argc, char **argv)
         frames(&f, 60);
         if (!load_capture()) return 3;
         frames(&f, 120);
+    } else if (!strncmp(c, "torn_state_file", 15) || !strncmp(c, "state_file_whole", 16)) {
+        char slot[1100];
+        snprintf(slot, sizeof slot, "%s/slot.state", g_dir);
+        g_game_spec.resume_main_loop_pc = strstr(c, "_own") ? 0x1000 : 0;   /* GROWNS4, else GROWNS3 */
+        g_game_spec.state_size = strstr(c, "_host") ? harness_state_size : NULL;   /* host_state.h */
+        int whole = c[0] == 's';
+        if (whole) {
+            fill(g_sram, 0xB0);         /* the game writes B; a state is saved at once */
+            if (!runner_save_state_file(slot)) return 3;
+        }
+        if (load(1, 0x70, 0xDEAD, 0)) return 3;
+        frames(&f, 10);
+        if (!whole) printf("state save while torn -> %d\n", runner_save_state_file(slot));
+        frames(&f, 60);
+        printf("state load -> %d torn=%u\n", load_state_file(slot), torn_now());
+        frames(&f, 120);
     } else if (!strcmp(c, "clean_capture")) {
         capture();
         if (!g_cap_len) return 3;
@@ -350,6 +446,17 @@ def extract_sram(main_c):
     return "\n".join((decls, hash_fn, body, tick))
 
 
+def extract_state(main_c):
+    """The two state-file magics, then state_needs_exec_image .. the end of load_state_file
+    (runner_save_state_file, the entry every state save takes, included)."""
+    magic = cut(main_c, "static const char OWN_SAVE_MAGIC[8]", ";\n", "main.c: OWN_SAVE_MAGIC")
+    magic_exec = cut(main_c, "static const char OWN_SAVE_MAGIC_EXEC[8]", ";\n", "main.c: OWN_SAVE_MAGIC_EXEC")
+    end = "\nint runner_load_state_file(const char *path)\n{"
+    body = cut(main_c, "static int state_needs_exec_image(void)\n{", end,
+               "main.c: state_needs_exec_image .. load_state_file")[:-len(end)]
+    return "\n".join((magic, magic_exec, body))
+
+
 def build(root, td, cc, cxx):
     rd = lambda p: (root / p).read_text(encoding="utf-8", errors="surrogateescape")
     rb_cut = extract_rb(rd("runner/rb_state.c"))
@@ -360,6 +467,8 @@ def build(root, td, cc, cxx):
     (td / "rb_cut.inc").write_text(rb_cut, encoding="utf-8", errors="surrogateescape")
     (td / "sram_cut.inc").write_text(extract_sram(rd("runner/main.c")), encoding="utf-8",
                                      errors="surrogateescape")
+    (td / "state_cut.inc").write_text(extract_state(rd("runner/main.c")), encoding="utf-8",
+                                      errors="surrogateescape")
     (td / "harness.c").write_text(HARNESS)
     pcore = root / "external/shared-cores/recomp-persistence-core"
     if not (pcore / "src/native_writer.c").exists():
@@ -404,6 +513,12 @@ WANT = {
     "episodes": (0xA0, 2),
     "torn_capture": (0xA0, 1),
     "clean_capture": (0xA0, 0),
+    "torn_state_file": (0xA0, 1),
+    "torn_state_file_own": (0xA0, 1),
+    "state_file_whole": (0xB0, 0),
+    "state_file_whole_own": (0xB0, 0),
+    "torn_state_file_host": (0xA0, 1),
+    "state_file_whole_host": (0xB0, 0),
 }
 
 

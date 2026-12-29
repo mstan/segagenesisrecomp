@@ -1664,7 +1664,14 @@ static int save_state_file(const char *path)
 int runner_save_state_file(const char *path)
 {
     /* Local change: the message. host_state.h reports its own (host_state_notice). */
-    int ok = save_state_file(path);
+    int ok = 0;
+    /* A slot saved while torn would hold the part-restored machine, and loading
+     * it is a whole load that clears the mark (every format), so none is saved. */
+    if (genesis_rb_load_torn())
+        fprintf(stderr, "[SAVE] unavailable: a state load stopped part-way (episode %u); load a whole state "
+                "first\n", genesis_rb_load_torn());
+    else
+        ok = save_state_file(path);
     if (!g_game_spec.state_size) runner_state_notice(ok ? "Saved" : "Could not save", path);
     return ok;
 }
@@ -1680,6 +1687,7 @@ static int load_state_file(const char *path)
     if (g_game_spec.state_size) {
         int ok = host_state_load(resolved);
         if (ok) {
+            genesis_rb_load_whole();   /* restored outside genesis_rb_load */
             genesis_local_states_clear();
             if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
@@ -1779,6 +1787,7 @@ static int load_state_file(const char *path)
     else
         fprintf(stderr, "[LOAD] failed/truncated %s\n", resolved);
     if (ok) {
+        genesis_rb_load_whole();   /* GROWNS4 restores outside genesis_rb_load */
         genesis_local_states_clear();
         if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
