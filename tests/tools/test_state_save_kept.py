@@ -27,13 +27,20 @@ point), "exec" the GROWNS3 execution image (every title without one).
                        slot is still the same link (fopen followed it too);
   own_dangling         the slot links to other/absent.state: the save is
                        refused, as the battery save refuses such a link, and
-                       the link is unchanged and nothing is created.
+                       the link is unchanged and nothing is created;
+  own_ok_acp, exec_ok_acp
+                       the baselines with the slot in a folder named "José".
+                       On Windows the harness gets that path in the ANSI code
+                       page (as init_exe_dir's GetModuleFileNameA gives it),
+                       which fopen took; skipped when the code page cannot
+                       write the name.
 
 No case may leave a temporary file. Windows runs the baselines, the writer
 failure and, when the account may create symbolic links, the link cases; the
 file-size limit is POSIX only.
 """
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import shutil
@@ -183,7 +190,7 @@ def listing(d):
 
 def save(exe, slot, mode, fill, extra=None):
     p = subprocess.run([str(exe), str(slot), mode, fill, *([extra] if extra else [])],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, errors="replace", timeout=60)   # paths in the ANSI code page
     if p.returncode or p.stdout.strip() not in ("ok=0", "ok=1"):
         raise RuntimeError(f"harness exit {p.returncode}\n{p.stdout}{p.stderr}")
     return p.stdout.strip() == "ok=1", p.stderr
@@ -201,7 +208,7 @@ def reference(exe, work, mode, fill):
 
 def run_case(exe, case, work, refs):
     mode = case.split("_", 1)[0]
-    game, other = work / case / "game", work / case / "other"
+    game, other = work / case / ("Jos\u00e9" if case.endswith("_acp") else "game"), work / case / "other"
     game.mkdir(parents=True)
     other.mkdir()
     slot, real = game / "slot.state", other / "real.state"
@@ -243,10 +250,14 @@ def main():
     if not cc:
         raise SystemExit(f"compiler not found: {args.cc}")
     cases = ["own_ok", "exec_ok", "own_full", "exec_full", "own_first_full", "exec_first_full",
-             "own_writer_fails", "own_link", "exec_link", "own_dangling"]
+             "own_writer_fails", "own_link", "exec_link", "own_dangling", "own_ok_acp", "exec_ok_acp"]
     no_links = None
     if os.name == "nt":
         cases = [c for c in cases if "full" not in c]
+        try:
+            "Jos\u00e9".encode(f"cp{ctypes.windll.kernel32.GetACP()}")
+        except (LookupError, UnicodeEncodeError):
+            cases = [c for c in cases if not c.endswith("_acp")]
         with tempfile.TemporaryDirectory(prefix="genesis-state-save-") as probe:
             try:
                 os.symlink("nothing", Path(probe) / "link")

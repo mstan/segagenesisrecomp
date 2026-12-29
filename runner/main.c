@@ -1989,7 +1989,13 @@ static int runner_sram_store(const char *path, const void *data, size_t n)
     }
     return 0;
 #else
-    if (!runner_sram_win_linked(path)) return genesis_atomic_file_store(path, data, n);
+    if (!runner_sram_win_linked(path)) {
+        /* The store takes UTF-8; path is in the A functions' code page (init_exe_dir's GetModuleFileNameA). */
+        char *utf8 = genesis_native_path_to_utf8(path);
+        int ok = utf8 && genesis_atomic_file_store(utf8, data, n);
+        free(utf8);
+        return ok;
+    }
     char *real = runner_sram_win_target(path);
     if (!real) {
         fprintf(stderr, "[SRAM] %s is a link whose target cannot be reached; not stored\n", path);
