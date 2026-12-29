@@ -3,6 +3,7 @@
 #include "cheats.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -446,7 +447,8 @@ static int save_file(int src)
     if (ok && lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
         real = realpath(path, NULL);
         if (!real) {
-            fprintf(stderr, "[cheats] %s is a link whose target cannot be reached; not saved\n", path);
+            fprintf(stderr, "[cheats] could not resolve the cheat file link %s (%s); not saved\n", path,
+                    strerror(errno));
             ok = 0;
         }
     }
