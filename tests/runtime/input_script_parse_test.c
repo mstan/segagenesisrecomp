@@ -6,6 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define rmdir _rmdir
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 M68KState g_cpu;
 void crash_report_dump_persistent(const char *r,const M68KState *c,uint32_t a,int w,uint64_t f)
 { (void)c;(void)a;(void)w;(void)f; fprintf(stderr,"%s\n",r); exit(1); }
@@ -129,6 +136,22 @@ int main(int argc, char **argv)
     refused("state_extra",     "SAVE_STATE a.state b\n");
     refused("frame_wide",      "4294967296 START\n");
     refused("frame_glued",     "12START\n");
+
+    /* A read error is not the end of the script. fopen opens a directory on
+     * POSIX and the first read fails (EISDIR); Windows refuses at fopen. */
+    s_case = "read_error";
+    {
+        char dir[1100];
+        snprintf(dir, sizeof dir, "%s.dir", s_path);
+        remove(dir);
+#ifdef _WIN32
+        _mkdir(dir);
+#else
+        mkdir(dir, 0700);
+#endif
+        CHECK(!input_script_load(dir));
+        rmdir(dir);
+    }
 
     if (s_failures) {
         fprintf(stderr, "input_script_parse: %d failed\n", s_failures);

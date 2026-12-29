@@ -327,6 +327,11 @@ int input_script_load(const char *path) {
             if (len + 1 < sizeof line) line[len++] = (char)c;
             else truncated = 1;
         }
+        if (ferror(f)) {
+            fprintf(stderr, "input_script: read error in '%s' at line %d\n", path, line_no + 1);
+            fclose(f);
+            return 0;
+        }
         if (!any) break;
         line[len] = '\0';
         line_no++;
