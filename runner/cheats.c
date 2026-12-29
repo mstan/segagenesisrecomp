@@ -426,7 +426,9 @@ static int save_file(int src)
         }
         if (!text_add(&text, &len, &cap, out)) { free(text); fclose(f); return 0; }
     }
-    fclose(f);
+    /* A read that stopped part-way must not be stored over the whole file. */
+    int read_error = ferror(f);
+    if (fclose(f) != 0 || read_error) { free(text); return 0; }
     int ok = !(len && text[len - 1] != '\n') || text_add(&text, &len, &cap, "\n");
     for (int i = 0; ok && i < s_count; ++i)   /* entries the file gave no enable line */
         if (s_cheats[i].src == src && !done[i]) {

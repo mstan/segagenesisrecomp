@@ -2,9 +2,11 @@
  * that fails part-way (a file-size limit, as on a full disk) returns 0 and
  * leaves the file byte for byte as it was; a later save stores the switch;
  * entries the file gave no enable line get one; a cheat file that is a
- * symbolic link stays a link and its target is updated. No ROM; files in the
- * directory given on the command line only. POSIX (the failure is injected
- * with RLIMIT_FSIZE). */
+ * symbolic link stays a link and its target is updated. A read that stops
+ * part-way and a failed fclose of the read each fail the save and leave the
+ * file as it was. No ROM;
+ * files in the directory given on the command line only. POSIX (the failures
+ * are injected with RLIMIT_FSIZE and the hooks of cheats_save_faults.h). */
 #include "cheats.h"
 
 #include <dirent.h>
@@ -17,6 +19,34 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* cheats_save_faults.h is forced into this file too: the hooks below call the
+ * real functions. */
+#undef fgets
+#undef ferror
+#undef fclose
+#undef realpath
+int cheats_fault_read_after = -1, cheats_fault_fclose, cheats_fault_realpath;
+static FILE *s_read_failed;
+char *cheats_test_fgets(char *s, int n, FILE *f)
+{
+    if (cheats_fault_read_after == 0) { s_read_failed = f; return NULL; }
+    if (cheats_fault_read_after > 0) cheats_fault_read_after--;
+    return fgets(s, n, f);
+}
+int cheats_test_ferror(FILE *f) { return ferror(f) || f == s_read_failed; }
+int cheats_test_fclose(FILE *f)
+{
+    if (f == s_read_failed) s_read_failed = NULL;
+    int r = fclose(f);
+    if (cheats_fault_fclose) { cheats_fault_fclose = 0; return EOF; }
+    return r;
+}
+char *cheats_test_realpath(const char *path, char *resolved)
+{
+    if (cheats_fault_realpath) { errno = EIO; return NULL; }
+    return realpath(path, resolved);
+}
 
 /* What cheats.c uses from the rest of the runner. */
 uint8_t g_rom[0x400000];
@@ -130,6 +160,39 @@ int main(int argc, char **argv)
                                   "cheat0_enable = true\n"));
     free(after);
     free(before);
+
+    /* 5. A read that stops part-way (after 100 of 601 lines) fails the save;
+     * the partial text is not stored. The next save stores the switch. */
+    before = slurp(db, &before_size);
+    CHECK(before);
+    genesis_cheats_set_enabled(1, 1);
+    cheats_fault_read_after = 100;
+    CHECK(genesis_cheats_save() == 0);
+    cheats_fault_read_after = -1;
+    after = slurp(db, &after_size);
+    CHECK(after && after_size == before_size && memcmp(after, before, (size_t)before_size) == 0);
+    free(after);
+    CHECK(genesis_cheats_save() == 1);
+    after = slurp(db, NULL);
+    CHECK(after && strstr(after, "cheat1_enable = true\n") && strstr(after, "cheat199_enable = false\n"));
+    free(after);
+    free(before);
+
+    /* 6. A failed fclose of the read fails the save too. */
+    before = slurp(db, &before_size);
+    CHECK(before);
+    genesis_cheats_set_enabled(2, 1);
+    cheats_fault_fclose = 1;
+    CHECK(genesis_cheats_save() == 0);
+    after = slurp(db, &after_size);
+    CHECK(after && after_size == before_size && memcmp(after, before, (size_t)before_size) == 0);
+    free(after);
+    CHECK(genesis_cheats_save() == 1);
+    after = slurp(db, NULL);
+    CHECK(after && strstr(after, "cheat2_enable = true\n"));
+    free(after);
+    free(before);
+    CHECK(entries(cdir) == files);
 
     /* 4. A cheat file that is a symbolic link stays a link; its target changes. */
     snprintf(real_dir, sizeof real_dir, "%s/real", root);

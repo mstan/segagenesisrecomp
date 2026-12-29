@@ -520,6 +520,9 @@ if(NOT WIN32)
     add_executable(cheats_save_test runtime/cheats_save_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/cheats.c"
         "${CMAKE_CURRENT_LIST_DIR}/../runner/host_atomic_file.c")
     target_include_directories(cheats_save_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+    # Fault hooks (fgets, ferror, fclose, realpath) for cheats.c; see the header.
+    target_compile_options(cheats_save_test PRIVATE
+        -include "${CMAKE_CURRENT_LIST_DIR}/runtime/cheats_save_faults.h")
     add_test(NAME cheats_save COMMAND cheats_save_test "${CMAKE_CURRENT_BINARY_DIR}/cheats-save-test")
 endif()
 
