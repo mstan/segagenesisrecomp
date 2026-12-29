@@ -456,6 +456,9 @@ int app_config_save(const char *path)
         if (config_link_final(path, real, sizeof real)) dst = real;
         else return 0;
     }
+    /* A settings.ini the user cannot write (made read-only) stays as it is, as
+     * fopen(path, "wb") refused it; the rename below would replace it. */
+    if (access(dst, W_OK) != 0 && errno != ENOENT) return 0;
     int fd = -1;
     for (int attempt = 0; attempt < 16 && fd < 0; ++attempt) {
         struct timespec now;clock_gettime(CLOCK_REALTIME, &now);

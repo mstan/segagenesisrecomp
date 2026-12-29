@@ -87,6 +87,17 @@ int main(int argc,char **argv)
     g_app_config.volume=56;CHECK(app_config_save(path));
     CHECK(mode_of(path)==0640);
 
+    /* A settings.ini the user made read-only is not replaced, as fopen(path, "wb")
+     * refused it (root may write it anyway, so the case needs another user). */
+    if(geteuid()!=0) {
+        CHECK(chmod(path,0444)==0);
+        long locked=file_size(path);
+        g_app_config.volume=58;CHECK(!app_config_save(path));
+        CHECK(mode_of(path)==0444&&file_size(path)==locked&&leaked(path)==0);
+        app_config_defaults();CHECK(app_config_load(path)&&g_app_config.volume==56);
+        CHECK(chmod(path,0640)==0);
+    }
+
     /* A new file gets the mode fopen would have given: 0666 minus the umask. */
     {mode_t um=umask(0);umask(um);
      remove(path);g_app_config.volume=57;CHECK(app_config_save(path));
