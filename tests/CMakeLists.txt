@@ -336,6 +336,10 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_sram_link.py"
             --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
         set_tests_properties(sram_link PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME state_save_kept COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_state_save_kept.py"
+            --cc "${CMAKE_C_COMPILER}")
+        set_tests_properties(state_save_kept PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_test(NAME generated_input_paths COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_generated_paths.py"
