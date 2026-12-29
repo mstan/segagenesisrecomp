@@ -18,6 +18,7 @@
 #endif
 
 #include "include/genesis_host_mem.h"   /* glue_poke8 / glue_poke16 */
+#include "host_atomic_file.h"
 
 extern uint8_t g_rom[0x400000];
 extern uint8_t g_ram[0x10000];   /* Genesis work RAM $FF0000-$FFFFFF, 68K byte order */
@@ -377,7 +378,23 @@ void genesis_cheats_set_enabled(int i, int on)
     s_dirty[c->src] = 1;
 }
 
-/* Rewrite one file's cheatN_enable lines from the entries read from it. */
+/* Append to a growing buffer; 0 when out of memory. */
+static int text_add(char **text, size_t *len, size_t *cap, const char *s)
+{
+    size_t n = strlen(s);
+    while (*len + n + 1 > *cap) {
+        char *bigger = (char *)realloc(*text, *cap * 2);
+        if (!bigger) return 0;
+        *text = bigger; *cap *= 2;
+    }
+    memcpy(*text + *len, s, n + 1);
+    *len += n;
+    return 1;
+}
+
+/* Rewrite one file's cheatN_enable lines from the entries read from it. The
+ * new text is stored whole (a temporary file renamed over the old one), so a
+ * save that fails part-way leaves the file as it was. */
 static int save_file(int src)
 {
     const char *path = s_paths[src];
@@ -407,26 +424,26 @@ static int save_file(int src)
                     }
             }
         }
-        size_t n = strlen(out);
-        if (len + n + 1 > cap) {
-            char *bigger = (char *)realloc(text, cap * 2);
-            if (!bigger) { free(text); fclose(f); return 0; }
-            text = bigger; cap *= 2;
-        }
-        memcpy(text + len, out, n + 1);
-        len += n;
+        if (!text_add(&text, &len, &cap, out)) { free(text); fclose(f); return 0; }
     }
     fclose(f);
-    f = fopen(path, "wb");
-    if (!f) { free(text); return 0; }
-    fwrite(text, 1, len, f);
-    if (len && text[len - 1] != '\n') fputc('\n', f);
-    for (int i = 0; i < s_count; ++i)   /* entries the file gave no enable line */
-        if (s_cheats[i].src == src && !done[i])
-            fprintf(f, "cheat%d_enable = %s\n", s_cheats[i].file_index,
-                    s_cheats[i].enabled ? "true" : "false");
-    int ok = !ferror(f);
-    fclose(f);
+    int ok = !(len && text[len - 1] != '\n') || text_add(&text, &len, &cap, "\n");
+    for (int i = 0; ok && i < s_count; ++i)   /* entries the file gave no enable line */
+        if (s_cheats[i].src == src && !done[i]) {
+            char out[64];
+            snprintf(out, sizeof out, "cheat%d_enable = %s\n", s_cheats[i].file_index,
+                     s_cheats[i].enabled ? "true" : "false");
+            ok = text_add(&text, &len, &cap, out);
+        }
+#ifndef _WIN32
+    /* A cheat file that is a symbolic link is stored beside its target, so the
+     * rename keeps the link (the store itself does not resolve links). */
+    char *real = ok ? realpath(path, NULL) : NULL;
+    ok = ok && genesis_atomic_file_store(real ? real : path, text, len);
+    free(real);
+#else
+    ok = ok && genesis_atomic_file_store(path, text, len);
+#endif
     free(text);
     if (ok) s_dirty[src] = 0;
     return ok;
