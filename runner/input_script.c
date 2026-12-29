@@ -113,6 +113,29 @@ static int parse_u24_hex(const char *text, int allow_zero, uint32_t *out)
     return 1;
 }
 
+/* Full-match unsigned number: digits only (no sign, no blanks), the whole
+ * token, and no more than max. base 0 takes 0x hex and 0 octal, as strtoul. */
+static int parse_uint(const char *text, int base, uint32_t max, uint32_t *out)
+{
+    char *end = NULL;
+    if (!isxdigit((unsigned char)text[0])) return 0;
+    errno = 0;
+    unsigned long value = strtoul(text, &end, base);
+    if (errno == ERANGE || end == text || *end != '\0' || value > max)
+        return 0;
+    *out = (uint32_t)value;
+    return 1;
+}
+
+/* Address and value of the ASSERT/WAIT/WRITE_RAM* directives, in hex; the
+ * value may not be wider than the operation. */
+static int parse_ram_args(const char *addr, const char *value, uint32_t max,
+                          ScriptOp *o)
+{
+    return parse_uint(addr, 16, 0xFFFFFFFFu, &o->arg32)
+        && parse_uint(value, 16, max, &o->arg32b);
+}
+
 static int parse_line(char *line, int line_no) {
     /* Strip comment + trailing whitespace */
     char *hash = strchr(line, '#');
@@ -127,8 +150,13 @@ static int parse_line(char *line, int line_no) {
      * BUTTONS is "-" (none) or names joined by '+', e.g. "RIGHT+A". The
      * listed set REPLACES that player's held buttons at that frame. */
     if (isdigit((unsigned char)*p)) {
-        char *q = NULL;
-        unsigned long fr = strtoul(p, &q, 10);
+        char *q = p, num[16];
+        while (isdigit((unsigned char)*q)) q++;
+        if (!isspace((unsigned char)*q) || (size_t)(q - p) >= sizeof num) goto bad;
+        memcpy(num, p, (size_t)(q - p));
+        num[q - p] = '\0';
+        uint32_t fr;
+        if (!parse_uint(num, 10, 0xFFFFFFFFu, &fr)) goto bad;
         while (*q && isspace((unsigned char)*q)) q++;
         unsigned pl = 0;
         if ((q[0] == 'P' || q[0] == 'p') && q[1] >= '1' && q[1] < '1' + SCRIPT_PLAYERS && q[2] == ':') {
@@ -136,7 +164,9 @@ static int parse_line(char *line, int line_no) {
         }
         uint8_t mask = 0;
         if (*q && !(q[0] == '-' && !q[1])) {
-            char buf[128]; snprintf(buf, sizeof buf, "%s", q);
+            char buf[128];
+            if (strlen(q) >= sizeof buf) goto bad;
+            snprintf(buf, sizeof buf, "%s", q);
             for (char *t = strtok(buf, "+"); t; t = strtok(NULL, "+")) {
                 uint8_t m;
                 if (!parse_button(t, &m)) goto bad;
@@ -147,7 +177,7 @@ static int parse_line(char *line, int line_no) {
             fprintf(stderr, "input_script: too many directives (>%d)\n", MAX_OPS);
             return 0;
         }
-        s_ops[s_op_count].op = OP_AT; s_ops[s_op_count].arg32 = (uint32_t)fr;
+        s_ops[s_op_count].op = OP_AT; s_ops[s_op_count].arg32 = fr;
         s_ops[s_op_count].line_no = line_no; s_op_count++;
         s_ops[s_op_count].op = OP_SETMASK; s_ops[s_op_count].arg32 = pl;
         s_ops[s_op_count].button_mask = mask; s_ops[s_op_count].line_no = line_no;
@@ -164,9 +194,20 @@ static int parse_line(char *line, int line_no) {
     o->line_no = line_no;
     o->str[0]  = '\0';
 
+    /* Split into at most three tokens; a fourth token, or a token too long
+     * for its field, refuses the line. n is the number of tokens. */
     char tok[64], a1[260], a2[260];
-    int n = sscanf(p, "%63s %259s %259s", tok, a1, a2);
-    if (n < 1) return 1;
+    char *field[3] = { tok, a1, a2 };
+    size_t cap[3] = { sizeof tok, sizeof a1, sizeof a2 };
+    int n = 0;
+    for (const char *s = p; *s; ) {
+        size_t len = strcspn(s, " \t\r\n\v\f");
+        if (n == 3 || len >= cap[n]) goto bad;
+        memcpy(field[n], s, len);
+        field[n++][len] = '\0';
+        s += len;
+        while (*s && isspace((unsigned char)*s)) s++;
+    }
 
     if (!_stricmp(tok, "PLAYER")) {
         if (n != 2 || strlen(a1) != 1 || a1[0] < '1' || a1[0] >= '1' + SCRIPT_PLAYERS) goto bad;
@@ -175,73 +216,69 @@ static int parse_line(char *line, int line_no) {
         return 1;
     }
 
-    if (!_stricmp(tok, "WAIT") && n >= 2) {
+    if (!_stricmp(tok, "WAIT") && n == 2) {
         o->op    = OP_WAIT;
-        o->arg32 = (uint32_t)strtoul(a1, NULL, 0);
-    } else if (!_stricmp(tok, "HOLD") && n >= 2) {
+        if (!parse_uint(a1, 0, 0xFFFFFFFFu, &o->arg32)) goto bad;
+    } else if (!_stricmp(tok, "HOLD") && n == 2) {
         if (!parse_button(a1, &o->button_mask)) goto bad;
         o->op = OP_HOLD;
         o->arg32 = s_parse_player;
         s_players_used[s_parse_player] = 1;
-    } else if (!_stricmp(tok, "RELEASE")) {
+    } else if (!_stricmp(tok, "RELEASE") && n <= 2) {
         o->op = OP_RELEASE;
         o->arg32 = s_parse_player;
-        if (n >= 2) {
+        if (n == 2) {
             if (!parse_button(a1, &o->button_mask)) goto bad;
         } else {
             o->button_mask = 0xFF;  /* sentinel: release all */
         }
-    } else if (!_stricmp(tok, "PRESS") && n >= 3) {
+    } else if (!_stricmp(tok, "PRESS") && n == 3) {
         if (!parse_button(a1, &o->button_mask)) goto bad;
         o->op     = OP_PRESS;
         o->arg32 = s_parse_player;
         s_players_used[s_parse_player] = 1;
-        o->arg32b = (uint32_t)strtoul(a2, NULL, 0);
-    } else if ((!_stricmp(tok, "ASSERT_RAM8") || !_stricmp(tok, "WAIT_RAM8")) && n >= 3) {
+        if (!parse_uint(a2, 0, 0xFFFFFFFFu, &o->arg32b)) goto bad;
+    } else if ((!_stricmp(tok, "ASSERT_RAM8") || !_stricmp(tok, "WAIT_RAM8")) && n == 3) {
         o->op     = !_stricmp(tok, "ASSERT_RAM8") ? OP_ASSERT_RAM8 : OP_WAIT_RAM8;
-        o->arg32  = (uint32_t)strtoul(a1, NULL, 16);
-        o->arg32b = (uint32_t)strtoul(a2, NULL, 16);
-    } else if ((!_stricmp(tok, "ASSERT_RAM16") || !_stricmp(tok, "WAIT_RAM16")) && n >= 3) {
+        if (!parse_ram_args(a1, a2, 0xFFu, o)) goto bad;
+    } else if ((!_stricmp(tok, "ASSERT_RAM16") || !_stricmp(tok, "WAIT_RAM16")) && n == 3) {
         o->op     = !_stricmp(tok, "ASSERT_RAM16") ? OP_ASSERT_RAM16 : OP_WAIT_RAM16;
-        o->arg32  = (uint32_t)strtoul(a1, NULL, 16);
-        o->arg32b = (uint32_t)strtoul(a2, NULL, 16);
-    } else if (!_stricmp(tok, "WRITE_RAM8") && n >= 3) {
+        if (!parse_ram_args(a1, a2, 0xFFFFu, o)) goto bad;
+    } else if (!_stricmp(tok, "WRITE_RAM8") && n == 3) {
         o->op     = OP_WRITE_RAM8;
-        o->arg32  = (uint32_t)strtoul(a1, NULL, 16);
-        o->arg32b = (uint32_t)strtoul(a2, NULL, 16);
-    } else if (!_stricmp(tok, "WRITE_RAM16") && n >= 3) {
+        if (!parse_ram_args(a1, a2, 0xFFu, o)) goto bad;
+    } else if (!_stricmp(tok, "WRITE_RAM16") && n == 3) {
         o->op     = OP_WRITE_RAM16;
-        o->arg32  = (uint32_t)strtoul(a1, NULL, 16);
-        o->arg32b = (uint32_t)strtoul(a2, NULL, 16);
-    } else if (!_stricmp(tok, "WRITE_RAM32") && n >= 3) {
+        if (!parse_ram_args(a1, a2, 0xFFFFu, o)) goto bad;
+    } else if (!_stricmp(tok, "WRITE_RAM32") && n == 3) {
         o->op     = OP_WRITE_RAM32;
-        o->arg32  = (uint32_t)strtoul(a1, NULL, 16);
-        o->arg32b = (uint32_t)strtoul(a2, NULL, 16);
+        if (!parse_ram_args(a1, a2, 0xFFFFFFFFu, o)) goto bad;
     } else if (!_stricmp(tok, "WRITE_CPU_A7") && n == 2) {
         o->op = OP_WRITE_CPU_A7;
         if (!parse_u24_hex(a1, 1, &o->arg32)) goto bad;
     } else if (!_stricmp(tok, "RESTART_GAME") && n == 2) {
         o->op = OP_RESTART_GAME;
         if (!parse_u24_hex(a1, 0, &o->arg32)) goto bad;
-    } else if (!_stricmp(tok, "SCREENSHOT")) {
+    } else if (!_stricmp(tok, "SCREENSHOT") && n <= 2) {
         o->op = OP_SCREENSHOT;
         if (n >= 2) snprintf(o->str, sizeof(o->str), "%s", a1);
         else        snprintf(o->str, sizeof(o->str), "screenshot.png");
-    } else if (!_stricmp(tok, "SAVE_STATE") && n >= 2) {
+    } else if (!_stricmp(tok, "SAVE_STATE") && n == 2) {
         o->op = OP_SAVE_STATE;
         snprintf(o->str, sizeof(o->str), "%s", a1);
-    } else if (!_stricmp(tok, "LOAD_STATE") && n >= 2) {
+    } else if (!_stricmp(tok, "LOAD_STATE") && n == 2) {
         o->op = OP_LOAD_STATE;
         snprintf(o->str, sizeof(o->str), "%s", a1);
-    } else if (!_stricmp(tok, "DUMP_RAM") && n >= 2) {
+    } else if (!_stricmp(tok, "DUMP_RAM") && n == 2) {
         o->op = OP_DUMP_RAM;
         snprintf(o->str, sizeof(o->str), "%s", a1);
-    } else if (!_stricmp(tok, "DUMP_VRAM") && n >= 2) {
+    } else if (!_stricmp(tok, "DUMP_VRAM") && n == 2) {
         o->op = OP_DUMP_VRAM;
         snprintf(o->str, sizeof(o->str), "%s", a1);
-    } else if (!_stricmp(tok, "EXIT")) {
+    } else if (!_stricmp(tok, "EXIT") && n <= 2) {
         o->op    = OP_EXIT;
-        o->arg32 = (n >= 2) ? (uint32_t)strtoul(a1, NULL, 0) : 0u;
+        o->arg32 = 0;
+        if (n == 2 && !parse_uint(a1, 0, 0xFFFFFFFFu, &o->arg32)) goto bad;
     } else {
         goto bad;
     }
@@ -276,10 +313,29 @@ int input_script_load(const char *path) {
         fprintf(stderr, "input_script: cannot open '%s'\n", path);
         return 0;
     }
-    char line[256];
+    /* Read whole lines: what does not fit is consumed and dropped, so a long
+     * line never reaches parse_line in pieces. A truncated line is accepted
+     * only when a '#' comment starts inside the buffer. */
+    char line[1024];
     int line_no = 0;
-    while (fgets(line, sizeof(line), f)) {
+    for (;;) {
+        size_t len = 0;
+        int c, any = 0, truncated = 0;
+        while ((c = fgetc(f)) != EOF) {
+            any = 1;
+            if (c == '\n') break;
+            if (len + 1 < sizeof line) line[len++] = (char)c;
+            else truncated = 1;
+        }
+        if (!any) break;
+        line[len] = '\0';
         line_no++;
+        if (truncated && !strchr(line, '#')) {
+            fprintf(stderr, "input_script: line %d is longer than %d bytes\n",
+                    line_no, (int)sizeof line - 1);
+            fclose(f);
+            return 0;
+        }
         if (!parse_line(line, line_no)) { fclose(f); return 0; }
     }
     fclose(f);

@@ -356,6 +356,12 @@ add_test(NAME input_script_party COMMAND input_script_party_test
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_party.input"
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_invalid_a7.input"
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_invalid_restart.input")
+add_executable(input_script_parse_test runtime/input_script_parse_test.c
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/input_script.c")
+target_include_directories(input_script_parse_test PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/include")
+add_test(NAME input_script_parse COMMAND input_script_parse_test
+    "${CMAKE_CURRENT_BINARY_DIR}/input_script_parse.input")
 
 # Shared GameVideo behavior is covered by game_video_frame_test's neutral
 # synthetic adapter. Title renderers and their tests belong to their titles.
