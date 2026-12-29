@@ -393,7 +393,7 @@ int main(int argc, char **argv)
         frames(&f, 10);
         if (!whole) printf("state save while torn -> %d\n", runner_save_state_file(slot));
         frames(&f, 60);
-        printf("state load -> %d torn=%u\n", load_state_file(slot), torn_now());
+        { int lr = load_state_file(slot); printf("state load -> %d torn=%u\n", lr, torn_now()); }
         frames(&f, 120);
     } else if (!strcmp(c, "clean_capture")) {
         capture();
