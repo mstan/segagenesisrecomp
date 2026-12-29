@@ -11,7 +11,9 @@ int genesis_atomic_file_store(const char *path, const void *data, size_t size) {
 }
 char *genesis_native_path_to_utf8(const char *path) {
 #ifdef _WIN32
-    UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
+    /* The callers' narrow paths come from GetModuleFileNameA and argv, which stay in the ANSI code page
+     * even after SetFileApisToOEM(); only the CRT's fopen follows the file-API mode. */
+    UINT cp = CP_ACP;
     int wn = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
     wchar_t *w = wn > 0 ? malloc((size_t)wn * sizeof *w) : NULL;
     char *utf8 = NULL;
