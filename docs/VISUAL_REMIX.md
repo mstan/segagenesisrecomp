@@ -96,7 +96,10 @@ keeps the reason for the Mods page and prints it as its usual `[mods]` line.
   A picture gets no list when the description would not be exact: a widened
   picture, interlace mode 2, a sprite table, pattern or picture mode that
   changed while the picture was drawn, or a title that draws its own sprites,
-  tiles, pattern banks or palette lines. The plane list is also left out when
+  tiles, pattern banks or palette lines. A title with its own scanline hooks
+  is compared row by row with the machine's picture: a sprite is listed only
+  where every pixel under it is the machine's, and the planes only when the
+  whole picture is. The plane list is also left out when
   internal-resolution rendering is on, because that feature owns the same
   capture path. The core then gets the plain frame.
 - The VDP and the renderer are not changed. The existing scanline sinks, host

@@ -996,6 +996,33 @@ static const GenesisScanlineProducer s_custom_producer = {
     own_custom_row_enabled, own_custom_row
 };
 
+#if GENESIS_VISUAL_REMIX
+/* A title with its own video hooks draws every row here, also when it leaves
+ * the machine's picture alone. The adapter gets the machine's row and the row
+ * shown, and describes only what is the same in both. */
+static void remix_custom_row(void *user, const GVDP *vdp, int line, int native_w,
+                             GenesisNativeRow native_row, void *native_ctx,
+                             const GVDPRasterRow *raster)
+{
+    own_custom_row(user, vdp, line, native_w, native_row, native_ctx, raster);
+    if (s_video_frame.height || line < 0 || line >= MAX_SCREEN_HEIGHT ||
+        s_screen_width != native_w) return;
+    genesis_remix_observe_title_line(vdp, line, !s_hd_requested, native_row(native_ctx),
+        s_framebuf + (size_t)line * MAX_SCREEN_WIDTH, native_w);
+}
+static const GenesisScanlineProducer s_remix_producer = {
+    own_custom_row_enabled, remix_custom_row
+};
+#endif
+/* The presented tick's title rows. */
+static const GenesisScanlineProducer *frame_row_producer(void)
+{
+#if GENESIS_VISUAL_REMIX
+    if (remix_live()) return &s_remix_producer;
+#endif
+    return &s_custom_producer;
+}
+
 static void custom_video_prepare(void)
 {
     int dw = 0, dh = 0;
@@ -5801,7 +5828,7 @@ session_begin:;
               (int16_t *)s_fm_accum,  FM_ACCUM_FRAMES,  &s_fm_count,
               (int16_t *)s_psg_accum, PSG_ACCUM_FRAMES, &s_psg_count };
           GenesisSimHooks sim_hooks = { live_pre_raster, genesis_indexed_sink_adapter, frame_pixel_sink(),
-                                        live_post_drain, NULL, &s_custom_producer };
+                                        live_post_drain, NULL, frame_row_producer() };
           int probing = rb_probe_armed()
 #if GENESIS_HAS_RECOMP_NET
                         && !genesis_netplay_active()
@@ -5967,7 +5994,7 @@ session_begin:;
                       (int16_t *)s_fm_accum,  FM_ACCUM_FRAMES,  &s_fm_count,
                       (int16_t *)s_psg_accum, PSG_ACCUM_FRAMES, &s_psg_count };
                   GenesisSimHooks sim_hooks = { widescreen_pre_raster, genesis_indexed_sink_adapter, frame_pixel_sink(),
-                                                rdb_post_drain, NULL, &s_custom_producer };
+                                                rdb_post_drain, NULL, frame_row_producer() };
                   if (!genesis_sim_step(&sim_in, &sim_audio, &sim_hooks)) { running = 0; break; } }
                 if (s_debug_enabled) cmd_server_record_frame(frame_num);
             }

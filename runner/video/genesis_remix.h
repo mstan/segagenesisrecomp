@@ -59,6 +59,15 @@ void genesis_remix_begin_frame(void);
  * layers are then left out, because drawing them would disturb that capture. */
 void genesis_remix_observe_line(const GVDP *vdp, int line, int planes);
 
+/* The same for a row that went through a title's own video hooks. `native` is
+ * the machine's row and `shown` the row the title presents, both ARGB8888 and
+ * `width` pixels wide. Where the two differ the picture is no longer what the
+ * machine drew: a sprite touching such a pixel is not listed, and one differing
+ * row leaves out the picture's plane list. A row with no native counterpart
+ * leaves the picture without any list. */
+void genesis_remix_observe_title_line(const GVDP *vdp, int line, int planes,
+                                      const uint32_t *native, const uint32_t *shown, int width);
+
 /* Process one finished ARGB8888 picture. The input is never modified.
  * Returns the remixed ARGB8888 picture (tightly packed, *out_width pixels per
  * row) or NULL when inactive or when the core produced nothing, so ordinary

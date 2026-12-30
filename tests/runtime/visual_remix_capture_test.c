@@ -222,6 +222,9 @@ static void host_sprites(void *user, const struct GVDP *vdp, const GVDPSpriteLay
  * ends the picture early; `edit` runs before a chosen row is drawn. */
 static void (*g_edit)(void);
 static int g_edit_row = -1;
+/* A title's own hooks: 0 none, 1 rows left alone, 2 one pixel recolored,
+ * 3 rows with no native counterpart, 4 a row of another width. */
+static int g_title, g_title_x, g_title_y;
 static void run_picture(int observe, int stop)
 {
     uint8_t row[GVDP_MAX_WIDTH];
@@ -247,7 +250,16 @@ static void run_picture(int observe, int stop)
             v.sprite_overflow = 0;
             v.sprite_collision = 0;
             before_row = v;
-            genesis_remix_observe_line(&v, line, observe == 1);
+            if (g_title) {
+                static uint32_t native[GVDP_MAX_WIDTH];
+                memcpy(native, frame + line * 512, (size_t)width * sizeof *native);
+                if (g_title == 2 && line == g_title_y) frame[line * 512 + g_title_x] ^= 0x00010101u;
+                genesis_remix_observe_title_line(&v, line, observe == 1,
+                    g_title == 3 && line == g_title_y ? NULL : native, frame + line * 512,
+                    g_title == 4 && line == g_title_y ? width - 8 : width);
+            } else {
+                genesis_remix_observe_line(&v, line, observe == 1);
+            }
             CHECK(!memcmp(&before_row, &v, sizeof v));   /* the VDP is only read */
         }
     }
@@ -594,6 +606,50 @@ static void test_output(void)
     CHECK(spy.frames == frames);
 }
 
+/* Titles with their own scanline hooks (Sonic the Hedgehog has them) draw
+ * every row themselves, often without changing it. */
+static void test_title_rows(void)
+{
+    int w = 0, h = 0;
+    sprites_scene(1);
+    g_title = 1;
+    run_picture(1, 1000);
+    CHECK(present(&w, &h) != NULL && spy.sprite_count == 8 && spy.layer_count == 3);
+    draw_sprite_list(320, 224);
+    CHECK(!memcmp(canvas, spy.layer_pixels[2], 320 * 224 * 4));
+
+    /* A pixel no sprite touches: every sprite stays, the planes go. */
+    g_title = 2;
+    g_title_x = 319;
+    g_title_y = 0;
+    run_picture(1, 1000);
+    CHECK(present(&w, &h) != NULL && spy.sprite_count == 8 && spy.layer_count == 0);
+
+    /* A pixel under one sprite: that sprite goes, the others stay. */
+    const int x = spy.sprites[0].x, y = spy.sprites[0].y;
+    CHECK(x >= 0 && y >= 0);
+    g_title_x = x;
+    g_title_y = y;
+    run_picture(1, 1000);
+    CHECK(present(&w, &h) != NULL && spy.sprite_count > 0 && spy.sprite_count < 8 && spy.layer_count == 0);
+    for (size_t i = 0; i < spy.sprite_count; ++i) {
+        const RrmxSprite2D *s = &spy.sprites[i];
+        CHECK(x < s->x || x >= s->x + s->w || y < s->y || y >= s->y + s->h);
+    }
+
+    /* The next untouched picture has everything again. */
+    g_title = 1;
+    run_picture(1, 1000);
+    CHECK(present(&w, &h) != NULL && spy.sprite_count == 8 && spy.layer_count == 3);
+
+    /* No native row, or another width: a plain frame with empty lists. */
+    for (g_title = 3; g_title <= 4; ++g_title) {
+        run_picture(1, 1000);
+        CHECK(present(&w, &h) != NULL && spy.sprite_count == 0 && spy.layer_count == 0);
+    }
+    g_title = 0;
+}
+
 int main(void)
 {
     int w = 7, h = 7;
@@ -623,6 +679,7 @@ int main(void)
     test_layers();
     test_limits();
     test_no_stale_list();
+    test_title_rows();
     test_existing_hooks();
     test_output();
     CHECK(read_log()[0] == 0);

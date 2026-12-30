@@ -39,6 +39,7 @@ static const char kLossNotice[] = "Visual Remix disabled after GPU device loss."
 
 typedef struct RemixSprite {
     uint8_t  seen;
+    uint8_t  redrawn;                    /* a title changed the picture where it is */
     uint8_t  size, next;                 /* raw table bytes, compared on every row */
     uint8_t  w, h;
     uint16_t ybits, attr, xword;
@@ -162,7 +163,8 @@ static void note_sprite(RemixCapture *c, const GVDP *v, int line, unsigned slot,
 /* Walk the sprite table for one row with the renderer's rules: link order,
  * the table limit, the per-row sprite and pixel limits (unless the player
  * turned them off) and the X = 0 mask. */
-static void observe_sprites(RemixCapture *c, const GVDP *v, int line)
+static void observe_sprites(RemixCapture *c, const GVDP *v, int line,
+                            const uint32_t *native, const uint32_t *shown)
 {
     const int h40 = (v->reg[0x0C] & 0x01u) != 0;
     const int max_sprites = h40 ? 80 : 64, max_per_line = h40 ? 20 : 16;
@@ -185,6 +187,13 @@ static void observe_sprites(RemixCapture *c, const GVDP *v, int line)
             if (xword == 0 && on_line > 1) break;
             note_sprite(c, v, line, link, (unsigned)n, ybits, size, next, attr, xword);
             if (!c->sprites_ok) return;
+            if (shown) {
+                RemixSprite *s = &c->sprite[link];
+                const int from = s->x < 0 ? 0 : s->x;
+                const int to = s->x + s->w > c->w ? c->w : s->x + s->w;
+                if (from < to && memcmp(native + from, shown + from, (size_t)(to - from) * sizeof *native))
+                    s->redrawn = 1;
+            }
             pixels_budget -= (((size >> 2) & 3) + 1) * 8;
             if (pixels_budget <= 0 && !unlimited) break;
         }
@@ -235,7 +244,8 @@ void genesis_remix_begin_frame(void)
     c->complete = 0;
 }
 
-void genesis_remix_observe_line(const GVDP *vdp, int line, int planes)
+static void observe_line(const GVDP *vdp, int line, int planes,
+                         const uint32_t *native, const uint32_t *shown)
 {
     RemixCapture *c = s_capture;
     if (!c || !vdp) return;
@@ -265,11 +275,31 @@ void genesis_remix_observe_line(const GVDP *vdp, int line, int planes)
         c->complete = 0;
         return;
     }
-    if (c->sprites_ok && gvdp_display_enabled(vdp)) observe_sprites(c, vdp, line);
+    if (c->sprites_ok && gvdp_display_enabled(vdp)) observe_sprites(c, vdp, line, native, shown);
     if (c->planes_ok && !planes) c->planes_ok = 0;
     if (c->planes_ok) observe_planes(c, vdp, line);
     c->next_line = line + 1;
     if (c->next_line == c->h) c->complete = 1;
+}
+
+void genesis_remix_observe_line(const GVDP *vdp, int line, int planes)
+{
+    observe_line(vdp, line, planes, NULL, NULL);
+}
+
+void genesis_remix_observe_title_line(const GVDP *vdp, int line, int planes,
+                                      const uint32_t *native, const uint32_t *shown, int width)
+{
+    RemixCapture *c = s_capture;
+    if (!c || !vdp) return;
+    /* Not the machine's row, or no way to tell: the picture has a gap here and
+     * is presented as a plain frame. */
+    if (!native || !shown || width != gvdp_screen_width(vdp)) return;
+    if (!memcmp(native, shown, (size_t)width * sizeof *native)) {
+        observe_line(vdp, line, planes, NULL, NULL);
+        return;
+    }
+    observe_line(vdp, line, 0, native, shown);
 }
 
 /* Submit what the picture was made of, or empty lists so the core keeps
@@ -286,7 +316,7 @@ static void submit_scene(struct RrmxContext *ctx, const RemixCapture *c, int wid
         memset(list, 0, sizeof list);
         for (unsigned slot = 0; slot < REMIX_SLOTS; ++slot) {
             const RemixSprite *s = &c->sprite[slot];
-            if (!s->seen || s->x + s->w <= 0 || s->x >= c->w) continue;
+            if (!s->seen || s->redrawn || s->x + s->w <= 0 || s->x >= c->w) continue;
             int any = 0;
             for (int i = 0; i < s->w * s->h && !any; ++i) any = s->argb[i] != 0;
             if (!any) continue;
