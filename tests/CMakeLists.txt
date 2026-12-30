@@ -678,3 +678,6 @@ if(TARGET replay_hash_test)
   # cannot discover its provider's headers or link dependency.
   target_link_libraries(replay_hash_test PRIVATE recomp-diagnostics-core::core)
 endif()
+
+# Optional Visual Remix adapter tests (only with GENESIS_ENABLE_VISUAL_REMIX).
+include("${CMAKE_CURRENT_LIST_DIR}/runtime/visual_remix.cmake")
