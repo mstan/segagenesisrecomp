@@ -19,6 +19,7 @@ Those retired oracle components exist only in Git history.
 | **zlib 1.3.1** (`external/shared-cores/recomp-persistence-core/third_party/zlib/`) | Save-slot snapshot compression; built static when no system zlib is found | zlib | <https://zlib.net> |
 | **tomlc99** (`recompiler/src/toml.{c,h}`) | TOML parsing for game configuration and preloaded mod metadata | MIT | <https://github.com/cktan/tomlc99> |
 | **recomp-net** (`external/recomp-net/`) | Optional netplay transport and lobby support | MIT | <https://github.com/TechnicallyComputers/recomp-net> |
+| **recomp-remix-api** (`external/shared-cores/recomp-remix-api/`) | Optional Visual Remix interface, stub and sample core; only compiled with `GENESIS_ENABLE_VISUAL_REMIX` | MIT | <https://github.com/RetroPortingToolKit/recomp-remix-api> |
 | **xxHash v0.8.3** (`runner/external/xxhash/`) | Complete rollback-state section checksums (portable XXH64) | BSD-2-Clause | <https://github.com/Cyan4973/xxHash/tree/v0.8.3> |
 | **ShadowVerifier and color-science core** (`runner/audio/audio_shadow.{c,h}`, `runner/video/color_lut.{c,h}`) | Opt-in verified audio/video enhancements | MIT OR Apache-2.0 | <https://github.com/JRickey/gba-recomp>, ported through the gbarecomp/snesrecomp implementations with permission |
 
@@ -33,6 +34,7 @@ License texts are retained with the vendored or submodule sources:
 - `external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE`
 - the MIT notice embedded at the top of `recompiler/src/toml.c` and `toml.h`
 - `external/recomp-net/LICENSE`
+- `external/shared-cores/recomp-remix-api/LICENSE`
 
 The adapted ISC-licensed ares Mega-CD devices now live in
 [segacdrecomp](https://github.com/mstan/segacdrecomp), together with their

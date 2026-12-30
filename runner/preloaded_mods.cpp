@@ -34,8 +34,11 @@ struct Option {
 struct Feature {
     std::string id,name,description,group,status,config_error;
     bool enabled=false,saved=false,hidden=false;
+    // Names a trusted plugin this executable was built without.
+    bool plugin_missing=false;
     int channel=0;
     std::vector<Option> options;
+    std::vector<std::string> plugins;
 };
 struct Migration {
     std::string feature,file,enabled_key,section;
@@ -43,12 +46,16 @@ struct Migration {
 };
 struct Package {
     std::string id,version,name,author,description,license,source_name,source_url;
+    // Directory of manifest.toml; empty when the package is not a plain directory.
+    std::string root;
     std::vector<std::string> hashes;
     std::vector<Feature> features;
     std::vector<Migration> migrations;
 };
 using Ini=std::map<std::string,std::map<std::string,std::string>>;
 std::vector<Package> packages;
+// Trusted plugins linked into this executable (genesis_preloaded_mod_register_plugin).
+std::vector<std::string> provided_plugins;
 std::mutex mutex;
 std::string settings_path,image_hash,catalog_error,edit_error;
 // Shared-file sections no loaded feature claims (another program of the same
@@ -212,13 +219,14 @@ bool newer(const std::string &a,const std::string &b)
 bool manifest(const char *relative,const char *game)
 {
     char *base=SDL_GetBasePath();std::string directory=base?base:"./";SDL_free(base);
-    SDL_RWops *file=SDL_RWFromFile((directory+relative).c_str(),"rb");
+    std::string opened=directory+relative;
+    SDL_RWops *file=SDL_RWFromFile(opened.c_str(),"rb");
 #ifdef __APPLE__
-    if(!file)file=SDL_RWFromFile((directory+"../Resources/"+relative).c_str(),"rb");
+    if(!file){opened=directory+"../Resources/"+relative;file=SDL_RWFromFile(opened.c_str(),"rb");}
 #endif
 #ifdef __ANDROID__
     // SDL reads APK assets; the compile-time path index needs no directory scan.
-    if(!file)file=SDL_RWFromFile(relative,"rb");
+    if(!file){opened.clear();file=SDL_RWFromFile(relative,"rb");}
 #endif
     if(!file)return false;
     Sint64 size=SDL_RWsize(file);if(size<=0||size>1024*1024){SDL_RWclose(file);return false;}
@@ -230,6 +238,7 @@ bool manifest(const char *relative,const char *game)
     struct Free {toml_table_t *t;~Free(){toml_free(t);}} free_table{t};
     if(integer(t,"format_version",0)!=1||text(t,"resolver","declarative")!="declarative")return false;
     Package p;p.id=text(t,"id");p.version=text(t,"version");p.name=text(t,"name");
+    {auto slash=opened.find_last_of("/\\");if(slash!=std::string::npos)p.root=opened.substr(0,slash);}
     p.author=text(t,"author");p.description=text(t,"description");p.license=text(t,"license");
     p.source_name=text(t,"source_name");p.source_url=text(t,"source_url");
     if(!id(p.id)||p.version.empty()||p.version.size()>64||p.name.empty())return false;
@@ -249,6 +258,16 @@ bool manifest(const char *relative,const char *game)
         auto channel=text(ft,"channel","stable");f.channel=channel=="experimental"?1:channel=="developer"?2:0;
         if(!id(f.id)||f.name.empty()||feature(&p,f.id.c_str()))return false;
         p.features.push_back(std::move(f));
+    }
+    // A trusted plugin is named, never carried: the package stays data only.
+    auto plugins=toml_array_in(t,"plugin");
+    for(int i=0;i<array_size(plugins);++i){
+        auto pt=toml_table_at(plugins,i);auto f=feature(&p,text(pt,"feature").c_str());
+        std::string name=text(pt,"id");
+        if(!pt||!f||!id(name))return false;
+        f->plugins.push_back(name);
+        if(std::find(provided_plugins.begin(),provided_plugins.end(),name)==provided_plugins.end())
+            f->plugin_missing=true;
     }
     auto options=toml_array_in(t,"option");
     for(int i=0;i<array_size(options);++i){
@@ -289,6 +308,8 @@ bool manifest(const char *relative,const char *game)
 const std::string &reason(const Package &p,const Feature &f)
 {
     static const std::string mismatch="This mod does not match the selected cartridge.";
+    static const std::string no_plugin="This build does not include the plugin this mod needs.";
+    if(f.plugin_missing)return no_plugin;
     if(!f.config_error.empty())return f.config_error;
     if(!f.status.empty())return f.status;
     if(!image_hash.empty()&&!compatible(p))return mismatch;
@@ -324,6 +345,9 @@ extern "C" void genesis_preloaded_mod_initialize(const char *settings,const char
       }catch(...){packages.clear();catalog_error="Bundled mod settings are unavailable. The original game is selected.";}
       // After any clear() above, so an unusable catalog keeps every choice.
       try{if(have_raw)keep_unclaimed(raw);}catch(...){kept.clear();}
+      // Standalone starts have no Mods page: say once why an enabled mod is off.
+      for(const auto &p:packages)for(const auto &f:p.features)if(f.enabled&&f.plugin_missing)
+          fprintf(stderr,"[mods] %s/%s: %s\n",p.id.c_str(),f.id.c_str(),reason(p,f).c_str());
     }
     // Initial common settings and controller bindings are already loaded.
     // Save outside the catalog lock: the common serializer appends our state.
@@ -353,16 +377,43 @@ extern "C" void genesis_preloaded_mod_write_settings(FILE *file)
 extern "C" int genesis_preloaded_mod_feature_enabled(const char *p,const char *f)
 {
     std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);
-    return ft&&ft->enabled&&ft->config_error.empty()&&compatible(*pkg);
+    return ft&&ft->enabled&&!ft->plugin_missing&&ft->config_error.empty()&&compatible(*pkg);
 }
 extern "C" int genesis_preloaded_mod_option(const char *p,const char *f,const char *o,char *out,size_t capacity)
 {
     if(out&&capacity)*out=0;
     std::lock_guard<std::mutex> lock(mutex);auto pkg=package(p);auto ft=feature(pkg,f);
     auto opt=option(ft,o);
-    if(!ft||!ft->enabled||!ft->config_error.empty()||!compatible(*pkg)||
+    if(!ft||!ft->enabled||ft->plugin_missing||!ft->config_error.empty()||!compatible(*pkg)||
        !opt||!out||opt->value.size()>=capacity)return 0;
     memcpy(out,opt->value.c_str(),opt->value.size()+1);return 1;
+}
+extern "C" int genesis_preloaded_mod_register_plugin(const char *name)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    if(!name||!id(name)||initialized)return 0;
+    if(std::find(provided_plugins.begin(),provided_plugins.end(),name)==provided_plugins.end())
+        provided_plugins.push_back(name);
+    return 1;
+}
+extern "C" int genesis_preloaded_mod_plugin_package(const char *plugin,char *package_out,size_t package_capacity,
+    char *feature_out,size_t feature_capacity,char *root_out,size_t root_capacity)
+{
+    if(package_out&&package_capacity)*package_out=0;
+    if(feature_out&&feature_capacity)*feature_out=0;
+    if(root_out&&root_capacity)*root_out=0;
+    if(!plugin||!package_out||!feature_out||!root_out)return 0;
+    std::lock_guard<std::mutex> lock(mutex);
+    for(const auto &p:packages)for(const auto &f:p.features){
+        if(!f.enabled||f.plugin_missing||!f.config_error.empty()||!compatible(p)||
+           std::find(f.plugins.begin(),f.plugins.end(),plugin)==f.plugins.end())continue;
+        if(p.id.size()>=package_capacity||f.id.size()>=feature_capacity||p.root.size()>=root_capacity)return 0;
+        memcpy(package_out,p.id.c_str(),p.id.size()+1);
+        memcpy(feature_out,f.id.c_str(),f.id.size()+1);
+        memcpy(root_out,p.root.c_str(),p.root.size()+1);
+        return 1;
+    }
+    return 0;
 }
 extern "C" void genesis_preloaded_mod_report_error(const char *p,const char *f,const char *error)
 {

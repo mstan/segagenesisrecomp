@@ -4,6 +4,9 @@
 #include "video/genesis_frame_pixels.h"
 #include "video/genesis_hd_gpu.h"
 #include "video/genesis_raster_jobs.h"
+#if GENESIS_VISUAL_REMIX
+#include "video/genesis_remix.h"   /* optional; inert until a remix package is enabled */
+#endif
 /*
  * main.c â€” shared SDL2 frontend for native Genesis recompilation targets.
  *
@@ -920,6 +923,41 @@ static void own_indexed_sink(void *user,int line,const uint8_t *indices,int widt
 }
 static GenesisIndexedSink s_direct_pixels={NULL,own_scanline_sink,own_indexed_sink,own_indexed_accepts};
 
+#if GENESIS_VISUAL_REMIX
+/* Visual Remix (presentation only). One null check when no remix package is
+ * enabled, and never in a network match: a match presents the plain picture. */
+static int remix_live(void)
+{
+    if (!genesis_remix_active()) return 0;
+#if GENESIS_HAS_RECOMP_NET
+    if (genesis_netplay_active()) return 0;
+#endif
+    return 1;
+}
+/* The ordinary sinks, with each finished row first shown read-only to the
+ * adapter while the VDP still holds the state the row was drawn from. Raster
+ * job capture owns the plane capture path when it is enabled. */
+static void remix_scanline_sink(void *u, int line, const uint32_t *argb, int width)
+{
+    genesis_remix_observe_line(&g_machine.vdp, line, !s_hd_requested);
+    own_scanline_sink(u, line, argb, width);
+}
+static void remix_indexed_sink(void *user,int line,const uint8_t *indices,int width,const uint32_t *palette)
+{
+    genesis_remix_observe_line(&g_machine.vdp, line, !s_hd_requested);
+    own_indexed_sink(user,line,indices,width,palette);
+}
+static GenesisIndexedSink s_remix_pixels={NULL,remix_scanline_sink,remix_indexed_sink,own_indexed_accepts};
+#endif
+/* The presented tick's pixel sink. */
+static GenesisIndexedSink *frame_pixel_sink(void)
+{
+#if GENESIS_VISUAL_REMIX
+    if (remix_live()) { genesis_remix_begin_frame(); return &s_remix_pixels; }
+#endif
+    return &s_direct_pixels;
+}
+
 static int own_custom_row_enabled(void *user)
 {
     (void)user;
@@ -957,6 +995,33 @@ static void own_custom_row(void *user, const GVDP *vdp, int line, int native_w,
 static const GenesisScanlineProducer s_custom_producer = {
     own_custom_row_enabled, own_custom_row
 };
+
+#if GENESIS_VISUAL_REMIX
+/* A title with its own video hooks draws every row here, also when it leaves
+ * the machine's picture alone. The adapter gets the machine's row and the row
+ * shown, and describes only what is the same in both. */
+static void remix_custom_row(void *user, const GVDP *vdp, int line, int native_w,
+                             GenesisNativeRow native_row, void *native_ctx,
+                             const GVDPRasterRow *raster)
+{
+    own_custom_row(user, vdp, line, native_w, native_row, native_ctx, raster);
+    if (s_video_frame.height || line < 0 || line >= MAX_SCREEN_HEIGHT ||
+        s_screen_width != native_w) return;
+    genesis_remix_observe_title_line(vdp, line, !s_hd_requested, native_row(native_ctx),
+        s_framebuf + (size_t)line * MAX_SCREEN_WIDTH, native_w);
+}
+static const GenesisScanlineProducer s_remix_producer = {
+    own_custom_row_enabled, remix_custom_row
+};
+#endif
+/* The presented tick's title rows. */
+static const GenesisScanlineProducer *frame_row_producer(void)
+{
+#if GENESIS_VISUAL_REMIX
+    if (remix_live()) return &s_remix_producer;
+#endif
+    return &s_custom_producer;
+}
 
 static void custom_video_prepare(void)
 {
@@ -4391,6 +4456,10 @@ int main(int argc, char *argv[])
                 g_game_spec.video_default);
     app_config_defaults();
     app_config_load(settings_ini);   /* also seeds g_input_map controller bindings */
+#if GENESIS_VISUAL_REMIX
+    /* Registration alone changes nothing; only an enabled package activates it. */
+    genesis_remix_register_mod_plugin();
+#endif
     genesis_preloaded_mod_initialize(settings_ini,g_game_spec.short_name);
     if (g_game_spec.load_settings) g_game_spec.load_settings(settings_ini);
 #if GENESIS_HAS_RECOMP_NET
@@ -4861,6 +4930,10 @@ int main(int argc, char *argv[])
     s_video_texture = &texture;
     GenesisHdGpu *hd_gpu=NULL;
     int hd_checked=0;
+#if GENESIS_VISUAL_REMIX
+    SDL_Texture *remix_texture=NULL;
+    int remix_texture_w=0,remix_texture_h=0;
+#endif
     {
         SDL_ScaleMode mode = SDL_ScaleModeNearest;
         if (SDL_GetTextureScaleMode(texture, &mode) == 0)
@@ -4991,6 +5064,10 @@ int main(int argc, char *argv[])
     if(!genesis_mod_initialize(g_game_spec.short_name,rom_raw,rom_raw_len)) {
         fputs("Cannot bind guarded mods to the verified original ROM\n",stderr);return 1;
     }
+#if GENESIS_VISUAL_REMIX
+    /* The verified image is bound: activate the remix package the player enabled, if any. */
+    genesis_remix_start(g_game_spec.short_name, g_game_spec.display_name);
+#endif
     free(rom_raw);   /* glue_init copied what it needs */
 
     /* TCP debug server â€” only if debug.ini exists next to the exe.
@@ -5750,8 +5827,8 @@ session_begin:;
           GenesisSimAudio sim_audio = {
               (int16_t *)s_fm_accum,  FM_ACCUM_FRAMES,  &s_fm_count,
               (int16_t *)s_psg_accum, PSG_ACCUM_FRAMES, &s_psg_count };
-          GenesisSimHooks sim_hooks = { live_pre_raster, genesis_indexed_sink_adapter, &s_direct_pixels,
-                                        live_post_drain, NULL, &s_custom_producer };
+          GenesisSimHooks sim_hooks = { live_pre_raster, genesis_indexed_sink_adapter, frame_pixel_sink(),
+                                        live_post_drain, NULL, frame_row_producer() };
           int probing = rb_probe_armed()
 #if GENESIS_HAS_RECOMP_NET
                         && !genesis_netplay_active()
@@ -5916,8 +5993,8 @@ session_begin:;
                   GenesisSimAudio sim_audio = {
                       (int16_t *)s_fm_accum,  FM_ACCUM_FRAMES,  &s_fm_count,
                       (int16_t *)s_psg_accum, PSG_ACCUM_FRAMES, &s_psg_count };
-                  GenesisSimHooks sim_hooks = { widescreen_pre_raster, genesis_indexed_sink_adapter, &s_direct_pixels,
-                                                rdb_post_drain, NULL, &s_custom_producer };
+                  GenesisSimHooks sim_hooks = { widescreen_pre_raster, genesis_indexed_sink_adapter, frame_pixel_sink(),
+                                                rdb_post_drain, NULL, frame_row_producer() };
                   if (!genesis_sim_step(&sim_in, &sim_audio, &sim_hooks)) { running = 0; break; } }
                 if (s_debug_enabled) cmd_server_record_frame(frame_num);
             }
@@ -6138,6 +6215,30 @@ session_begin:;
             s_frame_texture_filtered ? NULL : &upload_rect;
         SDL_Texture *frame_texture = texture;
         int base_upload_pending=0;
+#if GENESIS_VISUAL_REMIX
+        /* An enabled remix package works on the finished VDP picture and shows
+         * its own, in the place the internal-resolution path below uses. The
+         * raw frame is only read. One null check when no package is enabled. */
+        if(remix_live()&&!ui_open&&!netplay_peer_view_active()) {
+            int remix_w=0,remix_h=0;
+            const uint32_t *remix=genesis_remix_process(s_framebuf,(size_t)s_frame_stride,
+                s_screen_width,s_screen_height,&remix_w,&remix_h);
+            if(remix) {
+                /* Created once per output size; a failed size is not retried. */
+                if(remix_texture_w!=remix_w||remix_texture_h!=remix_h) {
+                    SDL_DestroyTexture(remix_texture);
+                    remix_texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
+                        SDL_TEXTUREACCESS_STREAMING,remix_w,remix_h);
+                    remix_texture_w=remix_w;remix_texture_h=remix_h;
+                }
+                if(remix_texture&&SDL_UpdateTexture(remix_texture,NULL,remix,remix_w*(int)sizeof(uint32_t))==0) {
+                    SDL_SetTextureScaleMode(remix_texture,s_frame_texture_filtered?SDL_ScaleModeLinear:SDL_ScaleModeNearest);
+                    frame_texture=remix_texture;src.x=src.y=0;src.w=remix_w;src.h=remix_h;
+                }
+            }
+        }
+        if(frame_texture==texture)
+#endif
         if(s_hd_requested&&!ui_open&&!netplay_peer_view_active()&&!s_video_frame.owner) {
             if(!hd_checked){hd_gpu=genesis_hd_gpu_create(renderer,texture);hd_checked=1;
                 if(!hd_gpu)fprintf(stderr,"[HD_GPU] unavailable; native presentation retained\n");}
@@ -6625,6 +6726,11 @@ session_begin:;
     glue_shutdown();
     audio_close();
     shadow_worker_cleanup();
+#if GENESIS_VISUAL_REMIX
+    /* The remix context goes first, before any buffer or texture it was fed from. */
+    genesis_remix_shutdown();
+    SDL_DestroyTexture(remix_texture);
+#endif
     genesis_hd_gpu_destroy(hd_gpu);
     cancel_load_hold();
     SDL_DestroyTexture(s_load_hold_texture);s_load_hold_texture=NULL;

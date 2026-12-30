@@ -66,6 +66,26 @@ Keep the base game running. Pass `NULL` as the reason after a successful retry
 to clear the previous message. The report is synchronized with UI reads and
 does not change the player's saved enabled choice.
 
+## Trusted plugins
+
+A feature may need code that is part of the executable. The package names it
+and never carries it:
+
+```toml
+[[plugin]]
+feature = "visual-remix"
+id = "segagenesisrecomp.visual_remix"
+```
+
+An executable registers the plugins it provides before the catalog is read
+(`genesis_preloaded_mod_register_plugin`). A feature that names a plugin the
+executable does not provide stays off, shows "This build does not include the
+plugin this mod needs." on its Mods row and, when the player had enabled it,
+prints that sentence once at startup. `genesis_preloaded_mod_plugin_package`
+returns the enabled, compatible package that names a plugin, with its
+directory. The only plugin today is the optional Visual Remix presentation
+adapter; see `VISUAL_REMIX.md`.
+
 ## One-time preference migration
 
 A package may declare a previous title preference file as data:
