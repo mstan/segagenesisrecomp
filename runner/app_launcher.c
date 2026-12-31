@@ -86,6 +86,8 @@ void genesis_app_launcher_finish(int lr, const RecompLauncherCSettings *settings
                 const char *guid=settings->player_gamepad_guid[p];
                 if(strcmp(g_input_map.p[p].gamepad_guid,guid)) {
                     g_input_map.p[p].gamepad_order=0;
+                    g_input_map.p[p].gamepad_serial[0]=0;
+                    g_input_map.p[p].gamepad_name[0]=0;
                     memcpy(g_input_map.p[p].gamepad_guid,guid,sizeof g_input_map.p[p].gamepad_guid);
                     g_input_map.p[p].gamepad_guid[sizeof g_input_map.p[p].gamepad_guid-1]=0;
                 }
