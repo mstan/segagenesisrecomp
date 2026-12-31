@@ -72,12 +72,22 @@ static void window_pump_entry(void *unused)
 static int window_pump_init(SDL_Window *window)
 {
     if(window_pump.pump)return 1;
+#if GENESIS_SDL3
+    HWND hwnd=fiber_current()?(HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                                          SDL_PROP_WINDOW_WIN32_HWND_POINTER,NULL):NULL;
+    if(!hwnd)return 0;
+#else
     SDL_SysWMinfo info;SDL_VERSION(&info.version);
     if(!fiber_current() || !SDL_GetWindowWMInfo(window,&info) || info.subsystem!=SDL_SYSWM_WINDOWS)return 0;
+#endif
     window_pump.caller=fiber_current();
     window_pump.pump=fiber_create(4u*1024u*1024u,4u*1024u*1024u,window_pump_entry,NULL);
     if(!window_pump.pump)return 0;
+#if GENESIS_SDL3
+    window_pump.window=hwnd;
+#else
     window_pump.window=info.info.win.window;
+#endif
     window_pump.original=(WNDPROC)GetWindowLongPtrW(window_pump.window,GWLP_WNDPROC);
     if(!window_pump.original) {
         fiber_destroy(window_pump.pump);memset(&window_pump,0,sizeof window_pump);return 0;

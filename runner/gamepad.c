@@ -45,6 +45,47 @@ static int s_retry_gave_up = 0;
 #define GP_RETRY_INTERVAL_MS 500u
 #define GP_RETRY_MAX_ATTEMPTS 12
 
+/* Device indices. SDL2 addresses attached joysticks by index; SDL3 has only
+ * instance ids (0 is invalid). Under SDL3, gp_device_count() takes a snapshot
+ * of the joystick list and an index means a position in that snapshot, the
+ * same order SDL2's indices follow. The SDL2 names below are SDL's own. */
+#if GENESIS_SDL3
+static SDL_JoystickID *s_device_ids;
+static int s_device_count;
+
+static int gp_device_count(void)
+{
+    SDL_free(s_device_ids);
+    s_device_ids = SDL_GetJoysticks(&s_device_count);
+    if (!s_device_ids) s_device_count = 0;
+    return s_device_count;
+}
+
+static SDL_JoystickID gp_device_id(int index)
+{
+    return index >= 0 && index < s_device_count ? s_device_ids[index] : 0;
+}
+
+static int gp_device_index(SDL_JoystickID jid)
+{
+    for (int i = 0, n = gp_device_count(); i < n; ++i)
+        if (s_device_ids[i] == jid) return i;
+    return -1;
+}
+
+#define GP_DEVICE_COUNT gp_device_count
+#define GP_DEVICE_ID gp_device_id
+#define GP_DEVICE_IS_GAMEPAD(index) SDL_IsGamepad(gp_device_id(index))
+#define GP_DEVICE_OPEN(index) SDL_OpenGamepad(gp_device_id(index))
+#define GP_JID_INVALID(jid) jid == 0
+#else
+#define GP_DEVICE_COUNT SDL_NumJoysticks
+#define GP_DEVICE_ID SDL_JoystickGetDeviceInstanceID
+#define GP_DEVICE_IS_GAMEPAD SDL_IsGameController
+#define GP_DEVICE_OPEN SDL_GameControllerOpen
+#define GP_JID_INVALID(jid) jid < 0
+#endif
+
 /* Edge-triggered shoulder latches (consumed by main loop once per press). */
 static int s_pending_save = 0;
 static int s_pending_load = 0;
@@ -71,15 +112,15 @@ static int shortcut_button(int configured,int original)
 
 static int open_pad_at(int joystick_index, unsigned slot)
 {
-    if (s_pad[slot] || !SDL_IsGameController(joystick_index)) return 0;
+    if (s_pad[slot] || !GP_DEVICE_IS_GAMEPAD(joystick_index)) return 0;
 #ifdef __SWITCH__
     if (!rp_controller_connected(joystick_index)) return 0;
 #endif
-    const SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(joystick_index);
-    if (jid < 0) return 0;
+    const SDL_JoystickID jid = GP_DEVICE_ID(joystick_index);
+    if (GP_JID_INVALID(jid)) return 0;
     for (int i = 0; i < INPUT_MAX_PLAYERS; ++i)
         if (s_pad[i] && s_pad_jid[i] == jid) return 0;
-    SDL_GameController *c = SDL_GameControllerOpen(joystick_index);
+    SDL_GameController *c = GP_DEVICE_OPEN(joystick_index);
     if (!c) {
         fprintf(stderr, "[gamepad] SDL_GameControllerOpen(%d): %s\n",
                 joystick_index, SDL_GetError());
@@ -111,21 +152,25 @@ static void open_pad_index(int joystick_index)
 static int model_matches(int index, const char *guid)
 {
     char text[33];
-    if (!guid || !*guid || !SDL_IsGameController(index)) return 0;
+    if (!guid || !*guid || !GP_DEVICE_IS_GAMEPAD(index)) return 0;
+#if GENESIS_SDL3
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(gp_device_id(index)), text, sizeof text);
+#else
     SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), text, sizeof text);
+#endif
     return !SDL_strcasecmp(text, guid);
 }
 
 static uint32_t instance_at(int index)
 {
-    const SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(index);
-    return instance < 0 ? 0 : (uint32_t)instance + 1u;
+    const SDL_JoystickID instance = GP_DEVICE_ID(index);
+    return GP_JID_INVALID(instance) ? 0 : (uint32_t)instance + 1u;
 }
 
 uint32_t gamepad_instance_for_order(const char *guid, unsigned order)
 {
     if (!order) order = 1;
-    for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i)
+    for (int i = 0, n = GP_DEVICE_COUNT(); i < n; ++i)
         if (model_matches(i, guid) && --order == 0) return instance_at(i);
     return 0;
 }
@@ -133,7 +178,7 @@ uint32_t gamepad_instance_for_order(const char *guid, unsigned order)
 unsigned gamepad_order_for_instance(const char *guid, uint32_t instance)
 {
     unsigned order = 0;
-    for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i) {
+    for (int i = 0, n = GP_DEVICE_COUNT(); i < n; ++i) {
         if (!model_matches(i, guid)) continue;
         ++order;
         if (instance_at(i) == instance) return order;
@@ -143,7 +188,7 @@ unsigned gamepad_order_for_instance(const char *guid, uint32_t instance)
 
 static void open_assigned_pads(void)
 {
-    const int count = SDL_NumJoysticks();
+    const int count = GP_DEVICE_COUNT();
     /* Reserve selected physical pads before filling automatic ports. */
     for (unsigned port = 0; port < s_player_limit; ++port) {
         PlayerInput *player = &g_input_map.p[port];
@@ -212,7 +257,7 @@ void gamepad_init_players(unsigned logical_players)
     s_retry_gave_up = 0;
     /* Walk the already-attached joysticks so pads plugged in before the window
      * opened still work without waiting for a re-plug. */
-    int n = SDL_NumJoysticks();
+    int n = GP_DEVICE_COUNT();
     for (int i = 0; i < n; i++) open_pad_index(i);
 }
 
@@ -274,10 +319,10 @@ void gamepad_retry_open(void)
     int kept = 0;
     for (int i = 0; i < s_retry_count; i++) {
         int idx = s_retry_index[i];
-        if (idx >= SDL_NumJoysticks()) continue;            /* unplugged */
-        SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(idx);
-        if (jid < 0 || pad_open_for_jid(jid)) continue;     /* gone / assigned meanwhile */
-        if (SDL_IsGameController(idx)) {
+        if (idx >= GP_DEVICE_COUNT()) continue;            /* unplugged */
+        SDL_JoystickID jid = GP_DEVICE_ID(idx);
+        if (GP_JID_INVALID(jid) || pad_open_for_jid(jid)) continue;     /* gone / assigned meanwhile */
+        if (GP_DEVICE_IS_GAMEPAD(idx)) {
             if (s_use_assignments) open_assigned_pads();
             else open_pad_index(idx);
             if (pad_open_for_jid(jid)) continue;            /* opened: drop it */
@@ -302,6 +347,11 @@ void gamepad_shutdown(void)
     s_pending_rewind=0;
     s_player_limit = 2;
     s_use_assignments = 0;
+#if GENESIS_SDL3
+    SDL_free(s_device_ids);
+    s_device_ids = NULL;
+    s_device_count = 0;
+#endif
 }
 
 void gamepad_handle_event(const SDL_Event *ev)
@@ -312,23 +362,30 @@ void gamepad_handle_event(const SDL_Event *ev)
         case SDL_CONTROLLERDEVICEADDED:
             /* cdevice.which is a joystick index here (not an instance id). */
             if (s_use_assignments) open_assigned_pads();
+#if GENESIS_SDL3
+            else {   /* SDL3 reports an instance id, not an index. */
+                int index = gp_device_index(ev->gdevice.which);
+                if (index >= 0) open_pad_index(index);
+            }
+#else
             else open_pad_index(ev->cdevice.which);
+#endif
             break;
         case SDL_CONTROLLERDEVICEREMOVED:
             /* cdevice.which is an instance id on REMOVED. */
-            close_pad_by_jid((SDL_JoystickID)ev->cdevice.which);
+            close_pad_by_jid((SDL_JoystickID)ev->GENESIS_SDL_CDEVICE.which);
             break;
         case SDL_CONTROLLERBUTTONDOWN:
             /* Quicksave / quickload taps from player 1's shoulders — only when
              * P1 is a 3-button pad (6-button uses LB/RB for Y/Z). */
-            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0]) {
+            if (s_pad[0] && ev->GENESIS_SDL_CBUTTON.which == s_pad_jid[0]) {
                 const InputShortcuts *s=&g_input_map.shortcuts;
-                if (ev->cbutton.button == shortcut_button(s->save_button,SDL_CONTROLLER_BUTTON_LEFTSHOULDER))
+                if (ev->GENESIS_SDL_CBUTTON.button == shortcut_button(s->save_button,SDL_CONTROLLER_BUTTON_LEFTSHOULDER))
                     s_pending_save = 1;
-                else if (ev->cbutton.button == shortcut_button(s->load_button,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) &&
+                else if (ev->GENESIS_SDL_CBUTTON.button == shortcut_button(s->load_button,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) &&
                          (s->load_button!=INPUT_SHORTCUT_ORIGINAL || !SDL_GameControllerGetButton(s_pad[0], SDL_CONTROLLER_BUTTON_BACK)))
                     s_pending_load = 1;
-                else if(ev->cbutton.button==shortcut_button(s->rewind_button,-1))s_pending_rewind=1;
+                else if(ev->GENESIS_SDL_CBUTTON.button==shortcut_button(s->rewind_button,-1))s_pending_rewind=1;
             }
             break;
         default:
@@ -482,12 +539,12 @@ int gamepad_cancels_quickload(const SDL_Event *ev)
 {
     if (!ev || !s_pad[0]) return 0;
     if (ev->type == SDL_CONTROLLERDEVICEREMOVED)
-        return ev->cdevice.which == s_pad_jid[0];
+        return ev->GENESIS_SDL_CDEVICE.which == s_pad_jid[0];
     if (ev->type != SDL_CONTROLLERBUTTONDOWN && ev->type != SDL_CONTROLLERBUTTONUP)
         return 0;
-    return ev->cbutton.which == s_pad_jid[0] &&
+    return ev->GENESIS_SDL_CBUTTON.which == s_pad_jid[0] &&
         ((ev->type == SDL_CONTROLLERBUTTONUP &&
-          ev->cbutton.button == shortcut_button(g_input_map.shortcuts.load_button,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) ||
+          ev->GENESIS_SDL_CBUTTON.button == shortcut_button(g_input_map.shortcuts.load_button,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) ||
          (ev->type == SDL_CONTROLLERBUTTONDOWN &&
-          g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL && ev->cbutton.button == SDL_CONTROLLER_BUTTON_BACK));
+          g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL && ev->GENESIS_SDL_CBUTTON.button == SDL_CONTROLLER_BUTTON_BACK));
 }

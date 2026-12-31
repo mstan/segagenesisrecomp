@@ -14,8 +14,8 @@
 #include <stdlib.h>
 /* Exercise the real mapper with deterministic held keys, without sending
  * desktop input or changing the owner's keyboard state. Pads below use SDL. */
-static Uint8 keyboard[SDL_NUM_SCANCODES];
-static const Uint8 *test_keyboard_state(int *count)
+static GENESIS_SDL_KEY_STATE keyboard[SDL_NUM_SCANCODES];
+static const GENESIS_SDL_KEY_STATE *test_keyboard_state(int *count)
 {
     if (count) *count=SDL_NUM_SCANCODES;
     return keyboard;
@@ -23,6 +23,26 @@ static const Uint8 *test_keyboard_state(int *count)
 #define SDL_GetKeyboardState test_keyboard_state
 #include "input_map.c"
 #undef SDL_GetKeyboardState
+/* Virtual pads: SDL2 returns a device index (>= 0), SDL3 an instance id
+ * (0 on failure). */
+#if GENESIS_SDL3
+static SDL_JoystickID attach_virtual_pad(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;desc.naxes=6;desc.nbuttons=15;
+    return SDL_AttachVirtualJoystick(&desc);
+}
+#define ATTACH_VIRTUAL_PAD() attach_virtual_pad()
+/* SDL3 returns bool from these; keep the SDL2 0-on-success checks below. */
+#undef SDL_JoystickSetVirtualButton
+#define SDL_JoystickSetVirtualButton(joystick,button,value) \
+    GENESIS_SDL_RC(SDL_SetJoystickVirtualButton(joystick,button,value))
+#undef SDL_JoystickDetachVirtual
+#define SDL_JoystickDetachVirtual(id) GENESIS_SDL_RC(SDL_DetachVirtualJoystick(id))
+#else
+#define ATTACH_VIRTUAL_PAD() SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0)
+#endif
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"line %d: %s (%s)\n",__LINE__,#c,SDL_GetError()); exit(1); } } while (0)
 static void events(void) { SDL_Event e; while (SDL_PollEvent(&e)) gamepad_handle_event(&e); }
 static int menu_get(void *ctx,const RecompRuntimeUiItem *item,int *value)
@@ -60,12 +80,20 @@ int main(int argc,char **argv)
     /* Keep attached owner hardware out of this synthetic six-pad fixture.
      * SDL_JoystickAttachVirtual uses VID/PID 0000/0000. Test-local only. */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT,"0x0000/0x0000");
+#if GENESIS_SDL3
+    CHECK(SDL_Init(SDL_INIT_GAMECONTROLLER|SDL_INIT_EVENTS));
+#else
     CHECK(SDL_Init(SDL_INIT_GAMECONTROLLER|SDL_INIT_EVENTS)==0);
+#endif
     /* Virtual pads exercise the real SDL assignment and disconnect paths. */
     SDL_Joystick *joystick[INPUT_MAX_PLAYERS]; int device[INPUT_MAX_PLAYERS];
     for (int p=0;p<INPUT_MAX_PLAYERS;++p) {
-        device[p]=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0);
+        device[p]=ATTACH_VIRTUAL_PAD();
+#if GENESIS_SDL3
+        CHECK(device[p]!=0);
+#else
         CHECK(device[p]>=0);
+#endif
         joystick[p]=SDL_JoystickOpen(device[p]); CHECK(joystick[p]);
     }
     gamepad_init(); events();
@@ -129,11 +157,17 @@ int main(int argc,char **argv)
     CHECK(!input_current_mask(2) && input_current_mask(3)==input_button_bit(GB_RIGHT));
     gamepad_shutdown();
     for (int p=INPUT_MAX_PLAYERS-1;p>=0;--p) if (p!=2) {
+#if GENESIS_SDL3
+        SDL_JoystickID id=SDL_JoystickInstanceID(joystick[p]);
+        SDL_JoystickClose(joystick[p]);
+        CHECK(SDL_DetachVirtualJoystick(id));
+#else
         int index=-1;
         SDL_JoystickID id=SDL_JoystickInstanceID(joystick[p]);
         for (int d=0;d<SDL_NumJoysticks();++d) if (SDL_JoystickGetDeviceInstanceID(d)==id) index=d;
         SDL_JoystickClose(joystick[p]);
         if (index>=0) CHECK(SDL_JoystickDetachVirtual(index)==0);
+#endif
     }
     SDL_Quit(); remove(path);
     puts("party_input: default two-pad limit, opt-in six-device masks, disconnect isolation, UI/engine settings round-trip OK");

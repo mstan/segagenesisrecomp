@@ -5,6 +5,26 @@
 #include "load_hold.h"
 #include <stdio.h>
 #include <stdlib.h>
+/* Virtual pads: SDL2 returns a device index (>= 0), SDL3 an instance id
+ * (0 on failure). */
+#if GENESIS_SDL3
+static SDL_JoystickID attach_virtual_pad(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;desc.naxes=6;desc.nbuttons=15;
+    return SDL_AttachVirtualJoystick(&desc);
+}
+#define ATTACH_VIRTUAL_PAD() attach_virtual_pad()
+/* SDL3 returns bool from these; keep the SDL2 0-on-success checks below. */
+#undef SDL_JoystickSetVirtualButton
+#define SDL_JoystickSetVirtualButton(joystick,button,value) \
+    GENESIS_SDL_RC(SDL_SetJoystickVirtualButton(joystick,button,value))
+#undef SDL_JoystickDetachVirtual
+#define SDL_JoystickDetachVirtual(id) GENESIS_SDL_RC(SDL_DetachVirtualJoystick(id))
+#else
+#define ATTACH_VIRTUAL_PAD() SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0)
+#endif
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"line %d: %s (%s)\n",__LINE__,#c,SDL_GetError());exit(1);}}while(0)
 static GenesisLoadHold hold;
 static void events(void)
@@ -17,13 +37,21 @@ static void events(void)
 }
 int main(void)
 {
-    SDL_SetMainReady();
+    GENESIS_SDL_SET_MAIN_READY();
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT,"0x0000/0x0000");
+#if GENESIS_SDL3
+    CHECK(SDL_Init(SDL_INIT_GAMECONTROLLER|SDL_INIT_EVENTS));
+#else
     CHECK(!SDL_Init(SDL_INIT_GAMECONTROLLER|SDL_INIT_EVENTS));
+#endif
     input_map_init_defaults();
-    int p1=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0);
-    int p2=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0);
+    int p1=ATTACH_VIRTUAL_PAD();
+    int p2=ATTACH_VIRTUAL_PAD();
+#if GENESIS_SDL3
+    CHECK(p1!=0&&p2!=0);
+#else
     CHECK(p1>=0&&p2>=0);
+#endif
     SDL_Joystick *a=SDL_JoystickOpen(p1),*b=SDL_JoystickOpen(p2);CHECK(a&&b);
     gamepad_init();events();
     CHECK(!SDL_JoystickSetVirtualButton(b,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,1));events();

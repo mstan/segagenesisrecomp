@@ -47,6 +47,14 @@
  * timer init flag (0 in SDL3, where timers need no init), and
  * GENESIS_SDL_SET_MAIN_READY() a no-op in SDL3, whose SDL_main.h only main.c
  * includes.
+ *
+ * Input events: SDL3 moves the keysym fields into the key event, renames the
+ * gamepad event members (its `cdevice` is now a camera event) and the touch
+ * ids, and returns the keyboard state as bool. GENESIS_SDL_KEY_SYM(ev.key),
+ * GENESIS_SDL_KEY_SCANCODE() and GENESIS_SDL_KEY_MOD() read a key event;
+ * GENESIS_SDL_CDEVICE, _CBUTTON and _CAXIS name the gamepad event members;
+ * GENESIS_SDL_TOUCH_ID and _FINGER_ID name the touch event fields; and
+ * GENESIS_SDL_KEY_STATE is the element type of SDL_GetKeyboardState().
  */
 #if GENESIS_SDL3
 #define GENESIS_SDL_RC(call) ((call) ? 0 : -1)
@@ -55,6 +63,15 @@
 #define GENESIS_SDL_SETENV SDL_setenv_unsafe
 #define GENESIS_SDL_INIT_TIMER 0
 #define GENESIS_SDL_SET_MAIN_READY() ((void)0)
+#define GENESIS_SDL_KEY_SYM(k) k.key
+#define GENESIS_SDL_KEY_SCANCODE(k) k.scancode
+#define GENESIS_SDL_KEY_MOD(k) k.mod
+#define GENESIS_SDL_CDEVICE gdevice
+#define GENESIS_SDL_CBUTTON gbutton
+#define GENESIS_SDL_CAXIS gaxis
+#define GENESIS_SDL_TOUCH_ID touchID
+#define GENESIS_SDL_FINGER_ID fingerID
+#define GENESIS_SDL_KEY_STATE bool
 #else
 #define GENESIS_SDL_RC(call) call
 #define GENESIS_SDL_RC_VOID(call) call
@@ -62,6 +79,15 @@
 #define GENESIS_SDL_SETENV SDL_setenv
 #define GENESIS_SDL_INIT_TIMER SDL_INIT_TIMER
 #define GENESIS_SDL_SET_MAIN_READY SDL_SetMainReady
+#define GENESIS_SDL_KEY_SYM(k) k.keysym.sym
+#define GENESIS_SDL_KEY_SCANCODE(k) k.keysym.scancode
+#define GENESIS_SDL_KEY_MOD(k) k.keysym.mod
+#define GENESIS_SDL_CDEVICE cdevice
+#define GENESIS_SDL_CBUTTON cbutton
+#define GENESIS_SDL_CAXIS caxis
+#define GENESIS_SDL_TOUCH_ID touchId
+#define GENESIS_SDL_FINGER_ID fingerId
+#define GENESIS_SDL_KEY_STATE Uint8
 #endif
 
 #endif /* GENESIS_SDL_COMPAT_H */

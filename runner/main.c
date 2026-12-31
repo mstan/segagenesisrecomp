@@ -92,15 +92,25 @@ static void cancel_load_hold(void)
 static void load_hold_event(const SDL_Event *event, SDL_Window *window)
 {
     if ((event->type == SDL_KEYUP && s_load_hold.source == GENESIS_LOAD_HOLD_KEYBOARD &&
-         event->key.keysym.sym == s_load_key) ||
+         GENESIS_SDL_KEY_SYM(event->key) == s_load_key) ||
         (s_load_hold.source == GENESIS_LOAD_HOLD_PAD && gamepad_cancels_quickload(event)))
         cancel_load_hold();
+#if GENESIS_SDL3
+    if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST &&
+        event->window.windowID == SDL_GetWindowID(window)) {
+        if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+            s_load_hold_focused = 1;
+        else if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                 event->type == SDL_EVENT_WINDOW_HIDDEN ||
+                 event->type == SDL_EVENT_WINDOW_MINIMIZED) {
+#else
     if (event->type == SDL_WINDOWEVENT && event->window.windowID == SDL_GetWindowID(window)) {
         if (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
             s_load_hold_focused = 1;
         else if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
                  event->window.event == SDL_WINDOWEVENT_HIDDEN ||
                  event->window.event == SDL_WINDOWEVENT_MINIMIZED) {
+#endif
             s_load_hold_focused = 0;
             cancel_load_hold();
         }
@@ -584,9 +594,15 @@ static int runtime_ui_pointer_event(SDL_Renderer *renderer,const SDL_Event *ev,i
     static SDL_TouchID touch;
     static SDL_FingerID finger;
     RecompRuntimeUi *ui=s_runtime_ui.ui;
+#if GENESIS_SDL3
+    if(!recomp_runtime_ui_is_open(ui) ||
+       ev->type==SDL_EVENT_WINDOW_FOCUS_LOST || ev->type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+       ev->type==SDL_APP_WILLENTERBACKGROUND) {
+#else
     if(!recomp_runtime_ui_is_open(ui) ||
        (ev->type==SDL_WINDOWEVENT && (ev->window.event==SDL_WINDOWEVENT_FOCUS_LOST ||
         ev->window.event==SDL_WINDOWEVENT_SIZE_CHANGED)) || ev->type==SDL_APP_WILLENTERBACKGROUND) {
+#endif
         owner=0;recomp_runtime_ui_handle_pointer(ui,width,height,0,0,-1);
         return 0;
     }
@@ -594,11 +610,11 @@ static int runtime_ui_pointer_event(SDL_Renderer *renderer,const SDL_Event *ev,i
      * are normalized to the rendered viewport; mouse x/y are logical units.
      * Convert those once into the ARGB frame used by the software menu. */
     if(ev->type==SDL_FINGERDOWN || ev->type==SDL_FINGERUP || ev->type==SDL_FINGERMOTION) {
-        if(ev->tfinger.touchId==SDL_MOUSE_TOUCHID)return 1;
+        if(ev->tfinger.GENESIS_SDL_TOUCH_ID==SDL_MOUSE_TOUCHID)return 1;
         if(ev->type==SDL_FINGERDOWN) {
             if(owner)return 1;
-            owner=1;touch=ev->tfinger.touchId;finger=ev->tfinger.fingerId;
-        } else if(owner!=1 || touch!=ev->tfinger.touchId || finger!=ev->tfinger.fingerId)return 1;
+            owner=1;touch=ev->tfinger.GENESIS_SDL_TOUCH_ID;finger=ev->tfinger.GENESIS_SDL_FINGER_ID;
+        } else if(owner!=1 || touch!=ev->tfinger.GENESIS_SDL_TOUCH_ID || finger!=ev->tfinger.GENESIS_SDL_FINGER_ID)return 1;
         if(ev->type!=SDL_FINGERMOTION) {
             if(ev->type==SDL_FINGERUP)owner=0;
             recomp_runtime_ui_handle_pointer(ui,width,height,(int)(ev->tfinger.x*width),
@@ -3166,7 +3182,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
                 }
                 if (ev.type != SDL_KEYDOWN) continue;
                 int mode = genesis_local_states_is_open();
-                SDL_Keycode key = ev.key.keysym.sym;
+                SDL_Keycode key = GENESIS_SDL_KEY_SYM(ev.key);
                 if (!ev.key.repeat && (key == SDLK_ESCAPE || key == SDLK_F7 || key == SDLK_F8))
                     genesis_local_states_cancel();
                 else if (key == SDLK_LEFT) genesis_local_states_move(-1);
@@ -3229,7 +3245,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
     while (*running) {
         /* The cooperative wait below updates input without entering a
          * native move/resize loop on the scheduler stack. */
-        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        const GENESIS_SDL_KEY_STATE *keys = SDL_GetKeyboardState(NULL);
         int key_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] ||
                        keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_F7] ||
                        keys[SDL_SCANCODE_F8];
@@ -3730,7 +3746,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                 if (pm_is_hotkey(pause_menu_capture_id())) {   /* Local change: hotkeys */
                     PauseMenuId hk = (PauseMenuId)pause_menu_capture_id();
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
-                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        SDL_Scancode sc = GENESIS_SDL_KEY_SCANCODE(ev.key);
                         if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
                         else if (sc == SDL_SCANCODE_DELETE) {
                             *pm_hotkey_key(hk) = 0;
@@ -3739,7 +3755,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                             pause_menu_capture_end(PM_CAPTURE_CLEARED);
                         } else { pm_bind_hotkey_key(hk, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
                     } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-                        pm_bind_hotkey_pad(hk, ev.cbutton.button);
+                        pm_bind_hotkey_pad(hk, ev.GENESIS_SDL_CBUTTON.button);
                         pause_menu_capture_end(PM_CAPTURE_BOUND);
                     }   /* sticks and triggers can't be hotkeys */
                     if (pause_menu_capture_id() < 0) {
@@ -3751,7 +3767,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                 if (pause_menu_capture_id() >= 0) {   /* binding capture */
                     int b = pause_menu_capture_id() - PM_BIND_FIRST;
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
-                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        SDL_Scancode sc = GENESIS_SDL_KEY_SCANCODE(ev.key);
                         if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
                         else if (sc == SDL_SCANCODE_DELETE) {
                             g_input_map.p[s_pm_player].key[b] = 0;
@@ -3759,13 +3775,13 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                             pause_menu_capture_end(PM_CAPTURE_CLEARED);
                         } else { pm_bind_key(b, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
                     } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-                        GamepadBind g = {GP_BIND_BUTTON, ev.cbutton.button, 0};
+                        GamepadBind g = {GP_BIND_BUTTON, ev.GENESIS_SDL_CBUTTON.button, 0};
                         pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
                     } else if (ev.type == SDL_CONTROLLERAXISMOTION &&
-                               (ev.caxis.value > 20000 || ev.caxis.value < -20000)) {
-                        int trigger = ev.caxis.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT;
-                        GamepadBind g = {GP_BIND_AXIS, ev.caxis.axis,
-                                         (trigger || ev.caxis.value > 0) ? +1 : -1};
+                               (ev.GENESIS_SDL_CAXIS.value > 20000 || ev.GENESIS_SDL_CAXIS.value < -20000)) {
+                        int trigger = ev.GENESIS_SDL_CAXIS.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT;
+                        GamepadBind g = {GP_BIND_AXIS, ev.GENESIS_SDL_CAXIS.axis,
+                                         (trigger || ev.GENESIS_SDL_CAXIS.value > 0) ? +1 : -1};
                         pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
                     }
                     if (pause_menu_capture_id() < 0) {   /* done: don't act on the held input */
@@ -3779,7 +3795,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                     continue;
                 }
                 if (ev.type != SDL_KEYDOWN) continue;
-                switch (ev.key.keysym.sym) {
+                switch (GENESIS_SDL_KEY_SYM(ev.key)) {
                 case SDLK_PAGEUP:   pause_menu_input(PM_IN_PREV_SECTION); break;
                 case SDLK_PAGEDOWN: pause_menu_input(PM_IN_NEXT_SECTION); break;
                 case SDLK_UP:     pause_menu_input(PM_IN_UP); break;
@@ -3847,7 +3863,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
     /* Do not forward a held accept/cancel key into the resumed guest. */
     while (*running && result != PM_RESULT_QUIT) {
         SDL_PumpEvents();
-        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        const GENESIS_SDL_KEY_STATE *keys = SDL_GetKeyboardState(NULL);
         int key_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] ||
                        keys[SDL_SCANCODE_ESCAPE] || keys[SDL_SCANCODE_BACKSPACE] ||
                        keys[SDL_SCANCODE_KP_ENTER];
@@ -4760,7 +4776,9 @@ int main(int argc, char *argv[])
     /* Local change: face buttons by position, as on an Xbox pad (SDL3's rule): a Nintendo controller's right-hand button is
      * button 1 like an Xbox pad's B, not button 0 for its printed A (SDL2's default). The controls and PortBox, which
      * binds by position, then agree, and a Switch Pro Controller plays the SNES layout it shares. */
+#if !GENESIS_SDL3
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+#endif
 #if GENESIS_SDL3
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
                   | SDL_INIT_GAMEPAD)) {
@@ -5442,33 +5460,33 @@ session_begin:;
                 continue;
             }
 #endif
-            if (ev.type == SDL_KEYDOWN && (ev.key.keysym.sym == SDLK_ESCAPE || ev.key.keysym.sym == SDLK_AC_BACK) && !recomp_runtime_ui_is_open(s_runtime_ui.ui)) {
+            if (ev.type == SDL_KEYDOWN && (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_ESCAPE || GENESIS_SDL_KEY_SYM(ev.key) == SDLK_AC_BACK) && !recomp_runtime_ui_is_open(s_runtime_ui.ui)) {
                 cancel_load_hold();
                 recomp_runtime_ui_open(s_runtime_ui.ui); continue;
             }
             if (recomp_runtime_ui_is_open(s_runtime_ui.ui) && (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP)) {
-                int k = runtime_ui_key(ev.key.keysym.sym); if (k >= 0) recomp_runtime_ui_handle_input(s_runtime_ui.ui, k, ev.type == SDL_KEYDOWN, ev.key.repeat);
+                int k = runtime_ui_key(GENESIS_SDL_KEY_SYM(ev.key)); if (k >= 0) recomp_runtime_ui_handle_input(s_runtime_ui.ui, k, ev.type == SDL_KEYDOWN, ev.key.repeat);
                 continue;
             }
 #endif
             if (ev.type == SDL_QUIT) { running = 0; window_close_requested = 1; break; }
             if (ev.type == SDL_KEYDOWN) {
                 /* Local change: STATE BROWSER / REWIND keys (Controls; F7 / F8). */
-                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
+                if (!ev.key.repeat && !(GENESIS_SDL_KEY_MOD(ev.key) & (KMOD_SHIFT | KMOD_CTRL)) &&
                     g_input_map.shortcuts.states_key > 0 &&
-                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.states_key) {
+                    (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.states_key) {
                     overlay_request = 2; continue;
                 }
-                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
+                if (!ev.key.repeat && !(GENESIS_SDL_KEY_MOD(ev.key) & (KMOD_SHIFT | KMOD_CTRL)) &&
                     g_input_map.shortcuts.rewind_key > 0 &&
-                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.rewind_key) {
+                    (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.rewind_key) {
                     overlay_request = 1; continue;
                 }
 #if !RECOMP_LAUNCHER
                 /* Local change: ESC opens the in-game menu (pause_menu.c)
                  * instead of quitting; Quit game is in the menu. Online the
                  * menu would stall the peers, so ESC still quits there. */
-                if ((int)ev.key.keysym.scancode == g_input_map.shortcuts.menu_key) {   /* OPEN MENU key */
+                if ((int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.menu_key) {   /* OPEN MENU key */
                     if (!ev.key.repeat && !pm_netplay()) { pause_request = 1; continue; }
                     if (pm_netplay()) { running = 0; window_close_requested = 1; break; }
                     continue;
@@ -5479,13 +5497,13 @@ session_begin:;
                  * FULLSCREEN_DESKTOP keeps the desktop resolution and lets
                  * SDL_RenderSetLogicalSize letterbox the 320Ã—224 image. */
                 {
-                    SDL_Keymod mod = ev.key.keysym.mod;
-                    int alt_enter = (ev.key.keysym.sym == SDLK_RETURN) &&
+                    SDL_Keymod mod = GENESIS_SDL_KEY_MOD(ev.key);
+                    int alt_enter = (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_RETURN) &&
                                     (mod & KMOD_ALT);
-                    int cmd_f = (ev.key.keysym.sym == SDLK_f) &&
+                    int cmd_f = (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_f) &&
                                 (mod & (KMOD_GUI | KMOD_CTRL));
                     int fs_key = g_input_map.shortcuts.fs_key > 0 &&   /* Local change: FULLSCREEN key */
-                                 (int)ev.key.keysym.scancode == g_input_map.shortcuts.fs_key;
+                                 (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.fs_key;
                     if (!ev.key.repeat && (fs_key || alt_enter || cmd_f)) {
                         /* Toggle between windowed and the CONFIGURED fullscreen
                          * mode (2 = exclusive, otherwise borderless-desktop) so
@@ -5506,10 +5524,10 @@ session_begin:;
                 /* Local change: the SAVE STATE / LOAD STATE keys bound in the
                  * pause menu use its STATE SLOT. Saving is immediate; loading
                  * is a 1.5 second hold, like F1-F9 and the controller. */
-                if (!ev.key.repeat && ev.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&
-                    ((int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key ||
-                     (int)ev.key.keysym.scancode == g_input_map.shortcuts.load_key)) {
-                    int is_save = (int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key;
+                if (!ev.key.repeat && GENESIS_SDL_KEY_SCANCODE(ev.key) != SDL_SCANCODE_UNKNOWN &&
+                    ((int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.save_key ||
+                     (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.load_key)) {
+                    int is_save = (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.save_key;
                     char slot_name[48];
                     snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", g_app_config.state_slot);
                     if (pm_netplay() || input_gameplay_blocked()) {
@@ -5521,7 +5539,7 @@ session_begin:;
                                (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
                         genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
                                                 g_app_config.state_slot, SDL_GetTicks64());
-                        s_load_key = ev.key.keysym.sym;
+                        s_load_key = GENESIS_SDL_KEY_SYM(ev.key);
                     }
                     continue;
                 }
@@ -5530,10 +5548,10 @@ session_begin:;
                  * Unmodified F7/F8 above retain their browser shortcuts. */
                 {
                     int slot = -1;
-                    if (ev.key.keysym.sym >= SDLK_F1 && ev.key.keysym.sym <= SDLK_F9)
-                        slot = ev.key.keysym.sym - SDLK_F1 + 1;
+                    if (GENESIS_SDL_KEY_SYM(ev.key) >= SDLK_F1 && GENESIS_SDL_KEY_SYM(ev.key) <= SDLK_F9)
+                        slot = GENESIS_SDL_KEY_SYM(ev.key) - SDLK_F1 + 1;
                     if (slot >= 1 && slot <= 9) {
-                        int is_save = (ev.key.keysym.mod & KMOD_SHIFT) != 0;
+                        int is_save = (GENESIS_SDL_KEY_MOD(ev.key) & KMOD_SHIFT) != 0;
                         char slot_name[48];
                         snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", slot);
 #if GENESIS_HAS_RECOMP_NET
@@ -5552,7 +5570,7 @@ session_begin:;
                                  (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
                             genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
                                                     slot, SDL_GetTicks64());
-                            s_load_key = ev.key.keysym.sym;
+                            s_load_key = GENESIS_SDL_KEY_SYM(ev.key);
                         }
                     }
                 }
@@ -5560,14 +5578,14 @@ session_begin:;
                  * the [CHIP-TRACE] FM/PSG register-write stream, coincidentally
                  * so the two snapshots line up for native-vs-oracle A/B. */
                 /* Local change: F10 switches the performance overlay. */
-                if (ev.key.keysym.sym == SDLK_F10 && !ev.key.repeat) {
+                if (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_F10 && !ev.key.repeat) {
                     g_app_config.perf_overlay = !g_app_config.perf_overlay;
                     fprintf(stderr, "[perf] overlay %s\n", g_app_config.perf_overlay ? "on" : "off");
                     if (!app_config_save(exe_relative("settings.ini")))
                         fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
                 }
-                if (ev.key.keysym.sym == SDLK_F12 && !ev.key.repeat) {
-                    if (ev.key.keysym.mod & KMOD_CTRL) {
+                if (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_F12 && !ev.key.repeat) {
+                    if (GENESIS_SDL_KEY_MOD(ev.key) & KMOD_CTRL) {
                         /* chip_ring = shared stream (both builds); snd_ring = own only. */
                         { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
                         { extern void snd_trace_dump(const char *path); snd_trace_dump("snd_ring.txt"); }
@@ -5728,7 +5746,7 @@ session_begin:;
         /* Hold for turbo: the FAST FORWARD key (default Tab) or controller
          * button (default Back on a 3-button pad). Local change: bindable in
          * the pause menu, Controls. */
-        { const Uint8 *ks = SDL_GetKeyboardState(NULL);
+        { const GENESIS_SDL_KEY_STATE *ks = SDL_GetKeyboardState(NULL);
           int ffk = g_input_map.shortcuts.ff_key;
           int held = !input_gameplay_blocked() &&
                      ((ffk > 0 && ffk < SDL_NUM_SCANCODES && ks[ffk]) || gamepad_turbo_held());
