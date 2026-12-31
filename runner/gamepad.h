@@ -60,8 +60,9 @@ enum { GAMEPAD_ID_NONE, GAMEPAD_ID_GUID, GAMEPAD_ID_GUID_NAME, GAMEPAD_ID_SERIAL
  * GUID, else none. */
 int gamepad_identity_rank(const GamepadIdentity *want, const GamepadIdentity *cand);
 /* Index in CAND (device order) of the best match, or -1. A serial match is
- * taken first; among GUID matches, the WANT->order-th (default 1), or -1 when
- * there are fewer. */
+ * taken first; else the WANT->order-th (default 1) GUID match, counted over
+ * all names, or -1 when there are fewer. When that pad's name differs from a
+ * remembered name that another GUID match carries, the first such pad. */
 int gamepad_identity_pick(const GamepadIdentity *want, const GamepadIdentity *cand, int n);
 void gamepad_shutdown(void);
 void gamepad_handle_event(const SDL_Event *ev);

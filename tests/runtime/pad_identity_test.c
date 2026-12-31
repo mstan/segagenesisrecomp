@@ -64,19 +64,32 @@ static void rank_and_pick(void)
     w = id(g2, "Pad", "", 1);
     CHECK(gamepad_identity_pick(&w, pads, 3) == -1);
     CHECK(gamepad_identity_pick(&w, pads, 0) == -1);
+
+    /* The order counts every pad of the model, also when names differ. */
+    const GamepadIdentity mixed[] = { id(g1, "Pad X", "", 0), id(g1, "Pad Y", "", 0), id(g1, "Pad Y", "", 0) };
+    w = id(g1, "Pad Y", "", 2);
+    CHECK(gamepad_identity_pick(&w, mixed, 2) == 1);
+    CHECK(gamepad_identity_pick(&w, mixed, 3) == 1);
+    /* The order-th pad has another name: the named pad. */
+    w = id(g1, "Pad X", "", 2);
+    CHECK(gamepad_identity_pick(&w, mixed, 3) == 0);
+    /* No pad has the name: the order-th pad, as without a name. */
+    w = id(g1, "Pad Z", "", 3);
+    CHECK(gamepad_identity_pick(&w, mixed, 3) == 2);
 }
 
 /* Which physical pad drives P1: press A on one pad and read P1's mask. */
-static int p1_follows(SDL_Joystick *pad)
+static int port_follows(int port, SDL_Joystick *pad)
 {
     SDL_Event e;
     CHECK(!SDL_JoystickSetVirtualButton(pad, SDL_CONTROLLER_BUTTON_A, 1));
     SDL_JoystickUpdate(); while (SDL_PollEvent(&e)) gamepad_handle_event(&e);
-    const int held = gamepad_player_mask(0) != 0;
+    const int held = gamepad_player_mask(port) != 0;
     CHECK(!SDL_JoystickSetVirtualButton(pad, SDL_CONTROLLER_BUTTON_A, 0));
     SDL_JoystickUpdate(); while (SDL_PollEvent(&e)) gamepad_handle_event(&e);
     return held;
 }
+static int p1_follows(SDL_Joystick *pad) { return port_follows(0, pad); }
 
 int main(int argc, char **argv)
 {
@@ -151,8 +164,26 @@ int main(int argc, char **argv)
     CHECK(p1->gamepad_serial[0] == 0 && !strcmp(p1->gamepad_name, SDL_JoystickName(b)));
     gamepad_shutdown();
 
+    /* P2's remembered serial is A's; P1's pad is absent, so its order-1
+     * fallback is also A. P2 keeps A and P1 takes the free pad B, by
+     * identity and by plain model/order. */
+    serial_text[0] = "SERIAL-A"; serial_text[1] = "SERIAL-B";
+    PlayerInput *p2 = &g_input_map.p[1];
+    *p2 = *p1;
+    SDL_strlcpy(p2->gamepad_serial, "SERIAL-A", sizeof p2->gamepad_serial);
+    p2->gamepad_order = 2; p2->gamepad_instance = 0;
+    for (int by_identity = 1; by_identity >= 0; --by_identity) {
+        SDL_strlcpy(p1->gamepad_serial, by_identity ? "SERIAL-C" : "", sizeof p1->gamepad_serial);
+        SDL_strlcpy(p1->gamepad_name, by_identity ? SDL_JoystickName(a) : "", sizeof p1->gamepad_name);
+        p1->gamepad_order = 1; p1->gamepad_instance = 0; p2->gamepad_instance = 0;
+        gamepad_init_assigned_players(2);
+        CHECK(port_follows(1, a) && !port_follows(1, b));
+        CHECK(port_follows(0, b) && !port_follows(0, a));
+        gamepad_shutdown();
+    }
+
     SDL_JoystickClose(a); SDL_JoystickClose(b);
     SDL_Quit(); remove(path);
-    puts("pad_identity: rank/pick tiers, remembered serial picks between identical pads, settings round-trip, model/order fallback OK");
+    puts("pad_identity: rank/pick tiers, remembered serial picks between identical pads, settings round-trip, model/order fallback, serial reserved before fallbacks OK");
     return 0;
 }
