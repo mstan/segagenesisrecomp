@@ -32,6 +32,38 @@
 #include <SDL2/SDL.h>
 #endif
 
+/*
+ * Return codes. Many SDL2 calls return 0 on success and a negative code on
+ * failure; their SDL3 versions return bool, and a few return nothing. The old
+ * names do not change that, so a check such as `SDL_Init(f) != 0` still
+ * compiles under SDL3 with the opposite meaning. Wrap a checked call so its
+ * check keeps the SDL2 meaning on both backends. Under SDL2 each macro is the
+ * call itself.
+ *   GENESIS_SDL_RC(call)       SDL3 bool: 0 on success, -1 on failure
+ *   GENESIS_SDL_RC_VOID(call)  SDL3 void: always 0
+ *
+ * Threads, environment and init: GENESIS_SDL_THREAD_ID() is the calling
+ * thread's id, GENESIS_SDL_SETENV the SDL setenv, GENESIS_SDL_INIT_TIMER the
+ * timer init flag (0 in SDL3, where timers need no init), and
+ * GENESIS_SDL_SET_MAIN_READY() a no-op in SDL3, whose SDL_main.h only main.c
+ * includes.
+ */
+#if GENESIS_SDL3
+#define GENESIS_SDL_RC(call) ((call) ? 0 : -1)
+#define GENESIS_SDL_RC_VOID(call) ((call), 0)
+#define GENESIS_SDL_THREAD_ID SDL_GetCurrentThreadID
+#define GENESIS_SDL_SETENV SDL_setenv_unsafe
+#define GENESIS_SDL_INIT_TIMER 0
+#define GENESIS_SDL_SET_MAIN_READY() ((void)0)
+#else
+#define GENESIS_SDL_RC(call) call
+#define GENESIS_SDL_RC_VOID(call) call
+#define GENESIS_SDL_THREAD_ID SDL_ThreadID
+#define GENESIS_SDL_SETENV SDL_setenv
+#define GENESIS_SDL_INIT_TIMER SDL_INIT_TIMER
+#define GENESIS_SDL_SET_MAIN_READY SDL_SetMainReady
+#endif
+
 #endif /* GENESIS_SDL_COMPAT_H */
 
 #if defined(GENESIS_SDL_WANT_SYSWM) && !defined(GENESIS_SDL_COMPAT_SYSWM_H)

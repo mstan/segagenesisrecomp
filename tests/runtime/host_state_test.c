@@ -2,6 +2,11 @@
  * stalls/failures. The tiny adapter makes guest mutation observable. */
 #define SDL_MAIN_HANDLED
 #include "../../runner/sdl_compat.h"
+#if GENESIS_SDL3
+/* SDL3 returns bool here; keep the SDL2 0-on-success checks below. */
+#undef SDL_SemWaitTimeout
+#define SDL_SemWaitTimeout(sem,ms) GENESIS_SDL_RC(SDL_WaitSemaphoreTimeout(sem,ms))
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,7 +108,11 @@ static void check_guest(uint8_t value) {
     CHECK(adapter[0]==value&&adapter[15]==value&&g_ram[0]==value&&g_ram[65535]==value&&machine==value);
 }
 int main(int argc,char **argv) {
+#if GENESIS_SDL3
+    CHECK(argc==2);CHECK(SDL_Init(0));
+#else
     CHECK(argc==2);CHECK(!SDL_Init(SDL_INIT_TIMER));
+#endif
     s_original_rom_crc=rom_crc32(g_rom,sizeof g_rom);s_original_rom_identity_valid=1;
     entered=SDL_CreateSemaphore(0);release_write=SDL_CreateSemaphore(0);CHECK(entered&&release_write);
     char path[512],temporary[640];CHECK(snprintf(path,sizeof path,"%s/host-state-writer-test.bin",argv[1])>0);
@@ -122,7 +131,11 @@ int main(int argc,char **argv) {
     /* Storage stalls cannot mutate the producer or replace the prior slot.
      * A second request is rejected, and the immutable snapshot wins later. */
     block_commit=1;set_guest(2);CHECK(host_state_save_now(path));
+#if GENESIS_SDL3
+    SDL_WaitSemaphore(entered);CHECK(host_state_writer);
+#else
     CHECK(!SDL_SemWait(entered));CHECK(host_state_writer);
+#endif
     strcpy(temporary,host_state_writer->temporary);set_guest(3);
     CHECK(!host_state_collect(0));CHECK(!host_state_save(path));CHECK(!*host_state_pending);
     CHECK(file_crc(path)==original);check_guest(3);

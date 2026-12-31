@@ -3,6 +3,11 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "../../runner/sdl_compat.h"
+#if GENESIS_SDL3
+/* SDL3 returns bool here; keep the SDL2 0-on-success checks below. */
+#undef SDL_SemWaitTimeout
+#define SDL_SemWaitTimeout(sem,ms) GENESIS_SDL_RC(SDL_WaitSemaphoreTimeout(sem,ms))
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +32,7 @@ static SDL_threadID producer;
 #define CHECK(c) do { ++checks; if (!(c)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c);exit(2); } } while(0)
 static FILE *controlled_open(const char *path, const char *mode)
 {
-    if (!strcmp(mode,"w") && SDL_ThreadID()!=producer && SDL_AtomicCAS(&block_open,1,0)) {
+    if (!strcmp(mode,"w") && GENESIS_SDL_THREAD_ID()!=producer && SDL_AtomicCAS(&block_open,1,0)) {
         SDL_SemPost(started); SDL_SemWait(allow);
     }
     return fopen(path,mode);
@@ -74,7 +79,11 @@ static void add_entry(uint32_t address,const char *note)
 }
 int main(int argc,char **argv)
 {
+#if GENESIS_SDL3
+    CHECK(argc==2);CHECK(SDL_Init(0));producer=GENESIS_SDL_THREAD_ID();
+#else
     CHECK(argc==2);CHECK(!SDL_Init(0));producer=SDL_ThreadID();
+#endif
     started=SDL_CreateSemaphore(0);allow=SDL_CreateSemaphore(0);CHECK(started&&allow);
     snprintf(test_root,sizeof test_root,"%s",argv[1]);
     runtime_evidence_request_fresh();

@@ -26,7 +26,7 @@ static FILE *gated_file;
 static SDL_atomic_t fail_flush;
 static void gate_wait(Gate *g)
 {
-    if (SDL_ThreadID() != main_thread && SDL_AtomicCAS(&g->enabled, 1, 0)) {
+    if (GENESIS_SDL_THREAD_ID() != main_thread && SDL_AtomicCAS(&g->enabled, 1, 0)) {
         SDL_SemPost(g->started);
         SDL_SemWait(g->allow);
     }
@@ -88,7 +88,11 @@ static SDL_Thread *release_thread(Gate *g)
 }
 static void wait_started(Gate *g)
 {
+#if GENESIS_SDL3
+    SDL_WaitSemaphore(g->started);
+#else
     CHECK(SDL_SemWait(g->started) == 0);
+#endif
 }
 #endif
 static void exact_file(FILE *f, const void *expected, size_t n)
@@ -253,7 +257,7 @@ static unsigned writes;
 static int fake_atomic_write(const char *path, const void *p, size_t n)
 {
     SDL_AtomicSet(&pending_byte,n?*(const unsigned char *)p:-1);
-    SDL_AtomicSet(&writer_off_main,SDL_ThreadID()!=main_thread);
+    SDL_AtomicSet(&writer_off_main,GENESIS_SDL_THREAD_ID()!=main_thread);
     gate_wait(&persist_gate);
     ++writes;
     if (SDL_AtomicGet(&fail_write)) return 0;
@@ -376,7 +380,11 @@ static void real_file_checks(const char *dir)
 }
 int main(int argc, char **argv)
 {
+#if GENESIS_SDL3
+    CHECK(SDL_Init(0)); main_thread = GENESIS_SDL_THREAD_ID();
+#else
     CHECK(SDL_Init(0) == 0); main_thread = SDL_ThreadID();
+#endif
     init_gate(&stream_gate); init_gate(&persist_gate);
     if(argc==3&&!strcmp(argv[1],"--stream-extension")) {
         stream_extension(argv[2]);

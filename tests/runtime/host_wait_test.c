@@ -5,8 +5,8 @@
 
 int main(void)
 {
-    SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_TIMER) != 0) return 1;
+    GENESIS_SDL_SET_MAIN_READY();
+    if (GENESIS_SDL_RC(SDL_Init(GENESIS_SDL_INIT_TIMER)) != 0) return 1;
     uint64_t frequency = SDL_GetPerformanceFrequency();
     if (!frequency) return 1;
     for (int i=0;i<32;++i) {

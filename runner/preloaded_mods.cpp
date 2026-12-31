@@ -135,7 +135,11 @@ bool read_ini(const std::filesystem::path &path,Ini &out,Ini *raw=nullptr)
     Sint64 size=SDL_RWsize(file);
     if(size<0||size>1024*1024){SDL_RWclose(file);return false;}
     std::string contents(size_t(size),'\0');
+#if GENESIS_SDL3
+    bool ok=SDL_ReadIO(file,contents.data(),contents.size())==contents.size();
+#else
     bool ok=SDL_RWread(file,contents.data(),1,contents.size())==contents.size();
+#endif
     SDL_RWclose(file);if(!ok)return false;
     std::string section;size_t at=0;
     while(at<contents.size()){
@@ -211,7 +215,11 @@ bool newer(const std::string &a,const std::string &b)
 
 bool manifest(const char *relative,const char *game)
 {
+#if GENESIS_SDL3
+    const char *base=SDL_GetBasePath();std::string directory=base?base:"./";
+#else
     char *base=SDL_GetBasePath();std::string directory=base?base:"./";SDL_free(base);
+#endif
     SDL_RWops *file=SDL_RWFromFile((directory+relative).c_str(),"rb");
 #ifdef __APPLE__
     if(!file)file=SDL_RWFromFile((directory+"../Resources/"+relative).c_str(),"rb");
@@ -223,7 +231,11 @@ bool manifest(const char *relative,const char *game)
     if(!file)return false;
     Sint64 size=SDL_RWsize(file);if(size<=0||size>1024*1024){SDL_RWclose(file);return false;}
     std::vector<char> bytes(size_t(size)+1);
+#if GENESIS_SDL3
+    bool ok=SDL_ReadIO(file,bytes.data(),size_t(size))==size_t(size);SDL_RWclose(file);
+#else
     bool ok=SDL_RWread(file,bytes.data(),1,size_t(size))==size_t(size);SDL_RWclose(file);
+#endif
     if(!ok)return false;
     char error[256];toml_table_t *t=toml_parse(bytes.data(),error,sizeof error);
     if(!t)return false;

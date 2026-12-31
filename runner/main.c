@@ -35,6 +35,9 @@
 #endif
 
 #include "sdl_compat.h"
+#if GENESIS_SDL3
+#include <SDL3/SDL_main.h>
+#endif
 #include "host_window_events.h"
 #ifdef __SWITCH__
 #include <recomp_platform.h>
@@ -4758,8 +4761,13 @@ int main(int argc, char *argv[])
      * button 1 like an Xbox pad's B, not button 0 for its printed A (SDL2's default). The controls and PortBox, which
      * binds by position, then agree, and a Switch Pro Controller plays the SNES layout it shares. */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+#if GENESIS_SDL3
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
+                  | SDL_INIT_GAMEPAD)) {
+#else
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
                  | SDL_INIT_GAMECONTROLLER) != 0) {
+#endif
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }

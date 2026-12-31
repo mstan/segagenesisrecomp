@@ -10,11 +10,11 @@
 
 typedef struct Job {unsigned count;SDL_threadID owner,observed;} Job;
 static void count_job(void *context)
-{Job *j=(Job *)context;++j->count;j->observed=SDL_ThreadID();}
+{Job *j=(Job *)context;++j->count;j->observed=GENESIS_SDL_THREAD_ID();}
 static void delayed_job(void *context){SDL_Delay(1);count_job(context);}
 static void worker_lifetime(void)
 {
-    Job j={0,SDL_ThreadID(),0};
+    Job j={0,GENESIS_SDL_THREAD_ID(),0};
     CHECK(!genesis_worker_start(NULL,count_job,&j)&&j.count==1&&j.observed==j.owner);
     GenesisWorker *w=genesis_worker_create();
 #if GENESIS_ENGINE_WORKERS
@@ -31,6 +31,10 @@ static void worker_lifetime(void)
 }
 int main(void)
 {
+#if GENESIS_SDL3
+    CHECK(SDL_Init(0));worker_lifetime();SDL_Quit();
+#else
     SDL_SetMainReady();CHECK(SDL_Init(SDL_INIT_TIMER)==0);worker_lifetime();SDL_Quit();
+#endif
     puts("E18 worker ownership, join, destruction and synchronous fallback checks passed");return 0;
 }
