@@ -1695,7 +1695,14 @@ static int save_state_file(const char *path)
 int runner_save_state_file(const char *path)
 {
     /* Local change: the message. host_state.h reports its own (host_state_notice). */
-    int ok = save_state_file(path);
+    int ok = 0;
+    /* A slot saved while torn would hold the part-restored machine, and loading
+     * it is a whole load that clears the mark (every format), so none is saved. */
+    if (genesis_rb_load_torn())
+        fprintf(stderr, "[SAVE] unavailable: a state load stopped part-way (episode %u); load a whole state "
+                "first\n", genesis_rb_load_torn());
+    else
+        ok = save_state_file(path);
     if (!g_game_spec.state_size) runner_state_notice(ok ? "Saved" : "Could not save", path);
     return ok;
 }
@@ -1711,6 +1718,7 @@ static int load_state_file(const char *path)
     if (g_game_spec.state_size) {
         int ok = host_state_load(resolved);
         if (ok) {
+            genesis_rb_load_whole();   /* restored outside genesis_rb_load */
             genesis_local_states_clear();
             if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
@@ -1760,6 +1768,7 @@ static int load_state_file(const char *path)
      * their existing resume path. Battery progress files are independent. */
     size_t backup_cap = genesis_rb_bound();
     uint8_t *backup = (uint8_t *)malloc(backup_cap);
+    unsigned backup_torn = genesis_rb_load_torn();
     size_t backup_len = backup ? genesis_rb_save(backup, backup_cap) : 0;
     if (!backup_len) {
         free(backup);
@@ -1791,7 +1800,7 @@ static int load_state_file(const char *path)
         }
     }
 
-    if (!ok && !genesis_rb_load(backup, backup_len)) {
+    if (!ok && !genesis_rb_load_tagged(backup, backup_len, backup_torn)) {
         fprintf(stderr, "[LOAD] fatal: could not restore pre-load state\n");
         abort();
     }
@@ -1809,6 +1818,7 @@ static int load_state_file(const char *path)
     else
         fprintf(stderr, "[LOAD] failed/truncated %s\n", resolved);
     if (ok) {
+        genesis_rb_load_whole();   /* GROWNS4 restores outside genesis_rb_load */
         genesis_local_states_clear();
         if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
@@ -2007,6 +2017,14 @@ static void runner_sram_flush(void)
     /* A guest never publishes the host's SRAM to its local progress file. */
     if (!genesis_netplay_sram_writes_allowed()) {s_sram_dirty=0;return;}
 #endif
+    /* A state load stopped part-way: SRAM and the rest of the machine may come
+     * from different states. Keep the file; s_sram_dirty stays set, so the
+     * autosave stores once a whole state has loaded. */
+    if (genesis_rb_load_torn()) {
+        fprintf(stderr, "[SRAM] held: a state load stopped part-way (episode %u); the save file is kept\n",
+                genesis_rb_load_torn());
+        return;
+    }
     size_t n=sram_size();
     if(!runner_sram_store(s_sram_path,sram_buf(),n)) {
         fprintf(stderr,"[SRAM] atomic flush failed: %s\n",s_sram_path);return;
@@ -2258,6 +2276,7 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
 #if GENESIS_HAS_RECOMP_NET
         if(!genesis_netplay_sram_writes_allowed()){s_sram_dirty=0;return;}
 #endif
+        if(genesis_rb_load_torn())return;   /* held while torn; dirty stays set */
         if(s_sram_writer) {
             s_sram_io_pending=1;
             if(genesis_persist_submit_force(s_sram_writer,sram_buf())<0)runner_sram_complete(1);

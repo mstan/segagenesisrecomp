@@ -262,6 +262,22 @@ static const char *rb_skip_section(void)
     return v;
 }
 
+/* A section loader that rejects after the framing passed leaves the machine
+ * part-restored: the sections before it are already overwritten, and the
+ * cartridge SRAM is in "machine". The session is marked torn until a whole
+ * genesis_rb_load succeeds, and the runner stores no battery save meanwhile. */
+static unsigned s_rb_torn, s_rb_torn_episodes;
+unsigned genesis_rb_load_torn(void) { return s_rb_torn; }
+void genesis_rb_load_whole(void) { s_rb_torn = 0; }
+static void rb_mark_torn(const char *section)
+{
+    if (s_rb_torn) return;   /* one line per torn episode */
+    if (!++s_rb_torn_episodes) s_rb_torn_episodes = 1;
+    s_rb_torn = s_rb_torn_episodes;
+    fprintf(stderr, "[rb_state] load: section %s rejected after the load began; the machine is "
+            "part-restored, so battery saves are held until a whole state loads\n", section);
+}
+
 int genesis_rb_load(const void *src, size_t len)
 {
     size_t off[RB_NSEC], sl[RB_NSEC];
@@ -280,15 +296,31 @@ int genesis_rb_load(const void *src, size_t len)
         if (!k_sections[i].load(b + off[i], sl[i])) {
             fprintf(stderr, "[rb_state] load: section %s rejected (%zu bytes)\n",
                     k_sections[i].name, sl[i]);
+            rb_mark_torn(k_sections[i].name);
             return 0;
         }
     }
+    s_rb_torn = 0;   /* every section was loaded: the machine is whole again */
     uint64_t token;memcpy(&token,b+8,sizeof token);
     genesis_replay_snapshot_loaded(token);
     /* Presentation history is disposable, never part of the restored digest.
      * Direct rollback/probe loads bypass the frontend's file-load callbacks. */
     if(g_game_spec.video && g_game_spec.video->presentation_reset)
         g_game_spec.video->presentation_reset();
+    return 1;
+}
+
+/* A capture taken while the session was torn holds the part-restored machine,
+ * yet it loads as a whole state. Its holder passes the mark it recorded at
+ * capture, and the session is marked torn again. */
+int genesis_rb_load_tagged(const void *src, size_t len, unsigned torn)
+{
+    if (!genesis_rb_load(src, len)) return 0;
+    if (torn) {
+        s_rb_torn = torn;
+        fprintf(stderr, "[rb_state] load: the state was captured during torn episode %u; "
+                "battery saves are held until a whole state loads\n", torn);
+    }
     return 1;
 }
 
