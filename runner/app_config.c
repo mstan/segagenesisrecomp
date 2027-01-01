@@ -5,10 +5,24 @@
 #include "input_map.h"
 #include "game_video.h"
 #include "preloaded_mods.h"
+#include "video/render_adapter.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 AppConfig g_app_config;
 static void (*s_online_diag_apply)(void);
@@ -53,6 +67,7 @@ void app_config_defaults(void)
     g_app_config.custom_widescreen = s_default_custom_widescreen;
     g_app_config.custom_aspect = s_default_custom_aspect;
     g_app_config.presentation_rate = 0;
+    strcpy(g_app_config.renderer, "auto");
     g_app_config.pacing = APP_PACING_VRR;   /* Local change */
     g_app_config.perf_overlay = 0;
     g_app_config.perf_overlay_position = 1;
@@ -178,6 +193,8 @@ int app_config_load(const char *path)
                 int scale=atoi(val);g_app_config.internal_scale=scale>=1&&scale<=64?scale:1;
             }
             else if (!strcmp(key, "integer_scale"))    g_app_config.integer_scale    = atoi(val);
+            else if (!strcmp(key, "renderer"))
+                strcpy(g_app_config.renderer, genesis_render_setting_valid(val) ? val : "auto");
             else if (!strcmp(key, "widescreen"))       g_app_config.widescreen       = atoi(val);
             else if (!strcmp(key, "widescreen_cells")) g_app_config.widescreen_cells = atoi(val);
             else if (!strcmp(key,"presentation_rate")) {
@@ -268,6 +285,10 @@ int app_config_load(const char *path)
                 pi->gamepad_guid[0] = '\0';
                 if (hex == sizeof pi->gamepad_guid - 1 && val[hex] == '\0')
                     memcpy(pi->gamepad_guid, val, sizeof pi->gamepad_guid);
+            } else if (!strcmp(key, "gamepad_serial")) {
+                snprintf(pi->gamepad_serial, sizeof pi->gamepad_serial, "%s", val);
+            } else if (!strcmp(key, "gamepad_name")) {
+                snprintf(pi->gamepad_name, sizeof pi->gamepad_name, "%s", val);
             } else if (!strcmp(key, "gamepad_order")) {
                 const unsigned long order = strtoul(val, NULL, 10);
                 pi->gamepad_order = order > 0 && order <= 255 ? (unsigned)order : 0;
@@ -300,6 +321,8 @@ static void write_player(FILE *f, int player)
     if (pi->gamepad_guid[0]) {
         fprintf(f, "gamepad_guid = %s\n", pi->gamepad_guid);
         fprintf(f, "gamepad_order = %u\n", pi->gamepad_order);
+        if (pi->gamepad_name[0]) fprintf(f, "gamepad_name = %s\n", pi->gamepad_name);
+        if (pi->gamepad_serial[0]) fprintf(f, "gamepad_serial = %s\n", pi->gamepad_serial);
     }
     for (int b = 0; b < GB_COUNT; b++)
         fprintf(f, "key.%s = %d\n", input_button_name((GenesisButton)b), pi->key[b]);
@@ -326,11 +349,153 @@ void app_config_reload_preserving_mods(const char *path)
     g_app_config.online_diagnostics=online;
     g_input_map.shortcuts=shortcuts;
 }
+/* The settings are rewritten as a whole, so the new text goes to a temporary
+ * file beside the target and replaces it only once it is complete and on disk.
+ * A failed or interrupted save then leaves the previous settings.ini intact.
+ * The temporary name is unique per save and created exclusively, the target's
+ * mode is kept, the rename is synced to its directory, and a settings.ini that is a symbolic link is written through. */
+static int config_replace(const char *tmp, const char *dst)
+{
+#ifdef _WIN32
+    return MoveFileExA(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    if (rename(tmp, dst) != 0) return 0;
+    /* Best effort: the data file was fsynced before the rename; syncing the
+     * directory only makes the rename itself durable. A directory that cannot
+     * be synced (EINVAL, ENOTSUP) never fails a save that has already replaced
+     * the file. */
+    char dir[4200];
+    const char *slash = strrchr(dst, '/');
+    if (snprintf(dir, sizeof dir, "%.*s", slash ? (slash == dst ? 1 : (int)(slash - dst)) : 1, slash ? dst : ".") < (int)sizeof dir) {
+        int d = open(dir, O_RDONLY | O_CLOEXEC);
+        if (d >= 0) { (void)fsync(d); close(d); }
+    }
+    return 1;
+#endif
+}
+static int config_save_to(FILE *f, const char *path, const char *tmp);
+#ifdef _WIN32
+/* Where a settings.ini that is a link (a reparse point) is replaced: the file at
+ * the end of every hop, as opening it would reach. Returns 1 with that file in
+ * `out`, 0 when `path` is not a link (or does not exist), 2 when the link leads
+ * to a file that does not exist yet, and -1 on any other error. */
+static int config_link_final(const char *path, char *out, size_t cap)
+{
+    /* GetFileAttributes reports the link itself, not its target, so a
+     * dangling link still shows FILE_ATTRIBUTE_REPARSE_POINT here. */
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 2 : -1;
+    }
+    char full[4096];
+    DWORD n = GetFinalPathNameByHandleA(h, full, sizeof full, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    if (n == 0 || n >= sizeof full) return -1;
+    /* \\?\C:\dir\x -> C:\dir\x; \\?\UNC\host\share\x -> \\host\share\x */
+    if (!strncmp(full, "\\\\?\\UNC\\", 8)) return snprintf(out, cap, "\\\\%s", full + 8) < (int)cap ? 1 : -1;
+    if (!strncmp(full, "\\\\?\\", 4)) return snprintf(out, cap, "%s", full + 4) < (int)cap ? 1 : -1;
+    return snprintf(out, cap, "%s", full) < (int)cap ? 1 : -1;
+}
+#else
+/* The file a link names: a relative target is taken from the link's own directory. */
+static int config_link_target(const char *link, char *out, size_t cap)
+{
+    char to[4096];
+    ssize_t n = readlink(link, to, sizeof to - 1);
+    if (n <= 0) return 0;
+    to[n] = 0;
+    if (to[0] == '/') return snprintf(out, cap, "%s", to) < (int)cap;
+    const char *slash = strrchr(link, '/');
+    int len = slash ? (int)(slash - link) + 1 : 0;
+    return snprintf(out, cap, "%.*s%s", len, link, to) < (int)cap;
+}
+/* The file at the end of a chain of links, even when it does not exist yet
+ * (realpath fails then): every hop is followed, never just the first, so an
+ * intermediate link is never replaced. A chain longer than 40 hops (a loop)
+ * or any other error fails the save. */
+static int config_link_final(const char *path, char *out, size_t cap)
+{
+    if (realpath(path, out)) return 1;
+    char cur[4096], next[4096];
+    if (snprintf(cur, sizeof cur, "%s", path) >= (int)sizeof cur) return 0;
+    for (int hop = 0; hop < 40; ++hop) {
+        struct stat st;
+        if (!config_link_target(cur, next, sizeof next)) return 0;
+        if (lstat(next, &st) != 0) return errno == ENOENT && snprintf(out, cap, "%s", next) < (int)cap;
+        if (!S_ISLNK(st.st_mode)) return snprintf(out, cap, "%s", next) < (int)cap;
+        memcpy(cur, next, strlen(next) + 1);
+    }
+    errno = ELOOP;
+    return 0;
+}
+#endif
+/* No state is shared between saves: the temporary name is built only from
+ * locals (process id, a clock reading, the retry index), and uniqueness comes
+ * from the exclusive create (O_EXCL / _O_EXCL), not from the name. A name that
+ * already exists is skipped, never reused. Two concurrent saves therefore each
+ * write a complete file of their own and the last rename wins. */
 int app_config_save(const char *path)
 {
-    FILE *f = fopen(path, "wb");
+    char tmp[4200];
+    FILE *f = NULL;
+    char real[4096];
+    const char *dst = path;
+#ifdef _WIN32
+    switch (config_link_final(path, real, sizeof real)) {
+    case 1: dst = real; break;
+    case 2:
+        /* A link to a file that does not exist yet: there is no previous file
+         * to keep, so the text is written through the link as before. */
+        if (!(f = fopen(path, "wb"))) return 0;
+        return config_save_to(f, path, NULL);
+    case -1: return 0;
+    }
+    for (int attempt = 0; attempt < 16 && !f; ++attempt) {
+        LARGE_INTEGER now;QueryPerformanceCounter(&now);
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%llx.%d", dst, (unsigned long)GetCurrentProcessId(),
+                     (unsigned long long)now.QuadPart, attempt) >= (int)sizeof tmp) return 0;
+        /* Exclusive: never an existing file. Not fopen's "x": msvcrt, which MinGW
+         * builds use, refuses that mode (EINVAL) and no save would succeed. */
+        int fd = _open(tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+        if (fd >= 0 && !(f = _fdopen(fd, "wb"))) { _close(fd); remove(tmp); return 0; }
+    }
     if (!f) return 0;
-
+    if (config_save_to(f, dst, tmp)) return 1;
+#else
+    struct stat lst, tst;
+    if (lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+        if (config_link_final(path, real, sizeof real)) dst = real;
+        else return 0;
+    }
+    /* A settings.ini the user cannot write (made read-only) stays as it is, as
+     * fopen(path, "wb") refused it; the rename below would replace it. */
+    if (access(dst, W_OK) != 0 && errno != ENOENT) return 0;
+    int fd = -1;
+    for (int attempt = 0; attempt < 16 && fd < 0; ++attempt) {
+        struct timespec now;clock_gettime(CLOCK_REALTIME, &now);
+        if (snprintf(tmp, sizeof tmp, "%s.tmp.%ld.%llx.%d", dst, (long)getpid(),
+                     (unsigned long long)now.tv_sec * 1000000000ull + (unsigned long long)now.tv_nsec,
+                     attempt) >= (int)sizeof tmp) return 0;
+        /* 0666: the kernel applies the umask; the process umask is never changed. */
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        if (fd < 0 && errno != EEXIST) return 0;
+    }
+    if (fd < 0) return 0;
+    /* Best effort: a file system without modes (exFAT, the Switch SD card)
+     * refuses fchmod, and that must not lose the settings. */
+    if (stat(dst, &tst) == 0) (void)fchmod(fd, tst.st_mode & 07777);
+    if (!(f = fdopen(fd, "wb"))) { close(fd); remove(tmp); return 0; }
+    if (config_save_to(f, dst, tmp)) return 1;
+#endif
+    remove(tmp); /* the previous settings file is untouched */
+    return 0;
+}
+static int config_save_to(FILE *f, const char *path, const char *tmp)
+{
     fprintf(f, "# segagenesisrecomp launcher settings. Edited by the launcher;\n"
                "# hand-editable. SDL scancodes are numeric (see SDL_scancode.h).\n\n");
     fprintf(f, "[video]\n");
@@ -342,6 +507,8 @@ int app_config_save(const char *path)
     fprintf(f, "widescreen = %d\n",       g_app_config.widescreen);
     fprintf(f, "widescreen_cells = %d\n", g_app_config.widescreen_cells);
     fprintf(f, "presentation_rate = %d\n", g_app_config.presentation_rate);
+    fprintf(f, "; renderer: auto, or an SDL render driver (direct3d11, direct3d, opengl, metal, software)\n");
+    fprintf(f, "renderer = %s\n", g_app_config.renderer);
     /* Local change: frame pacing and the performance overlay */
     fprintf(f, "; pacing_mode: vrr (G-Sync/FreeSync), vsync (lock to the display), timer (vsync off)\n");
     fprintf(f, "pacing_mode = %s\n",
@@ -401,8 +568,14 @@ int app_config_save(const char *path)
     genesis_preloaded_mod_write_settings(f);
 
     int ok=!ferror(f);
+    if(fflush(f)!=0)ok=0;
+#ifdef _WIN32
+    if(ok&&_commit(_fileno(f))!=0)ok=0;
+#else
+    if(ok&&fsync(fileno(f))!=0)ok=0;
+#endif
     if(fclose(f)!=0)ok=0;
-    return ok;
+    return ok&&(!tmp||config_replace(tmp,path));
 }
 
 static const char *const custom_aspects[]={"fit","16:9","21:9","32:9"};

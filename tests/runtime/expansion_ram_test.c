@@ -25,6 +25,10 @@ uint16_t gvdp_read_hv_counter(const GVDP *v) { (void)v;return 0; }
 void gvdp_write_data(GVDP *v,uint16_t x) { (void)v;(void)x; }
 void gvdp_write_control(GVDP *v,uint16_t x) { (void)v;(void)x; }
 uint32_t gvdp_consume_68k_stall(GVDP *v) { (void)v;return 0; }
+/* No line is ever marked here, as on the Sega CD and 32X machines, so the bus
+ * must not use the timed H-blank flag or the write FIFO. */
+uint16_t gvdp_read_control_hblank(GVDP *v,int h) { (void)v;(void)h;abort(); }
+void gvdp_cpu_data_write_timing(GVDP *v,uint32_t now) { (void)v;(void)now;abort(); }
 
 static void test_timer_b_acknowledge(void)
 {

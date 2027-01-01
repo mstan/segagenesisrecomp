@@ -39,7 +39,7 @@ int main(int argc,char **argv)
     for(unsigned page=0;page<PAGES;page++){
         char path[4096];
         if(snprintf(path,sizeof path,"%s/z80_page%02u.c",argv[1],page)>=(int)sizeof path)return 1;
-        FILE *out=fopen(path,"w");if(!out){perror(path);return 1;}
+        FILE *out=fopen(path,"wb");if(!out){perror(path);return 1;}
         preamble(out);
         fprintf(out,"void genesis_z80_page%02u(void) { Z80State *s=&g_z80; switch(s->pc) {\n",page);
         for(unsigned address=page*PAGE_SIZE;address<(page+1)*PAGE_SIZE;address++){
@@ -79,7 +79,7 @@ int main(int argc,char **argv)
         if(fclose(out))return 1;
     }
     char path[4096];snprintf(path,sizeof path,"%s/z80_program.c",argv[1]);
-    FILE *out=fopen(path,"w");if(!out)return 1;
+    FILE *out=fopen(path,"wb");if(!out)return 1;
     preamble(out);
     for(unsigned page=0;page<PAGES;page++)fprintf(out,"void genesis_z80_page%02u(void);\n",page);
     fputs("void genesis_z80_program_step(void) { switch(g_z80.pc >> 10) {\n",out);

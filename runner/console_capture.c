@@ -419,8 +419,11 @@ int console_capture_install(void)
     }
 #if defined(_WIN32)
     /* A pipe makes the CRT fully buffer stdout; Windows has no line
-     * buffering, so keep it unbuffered (console behaviour). */
+     * buffering, so keep it unbuffered (console behaviour). msvcrt (MinGW)
+     * buffers stderr on a pipe as well: its lines reached the ring only when
+     * the buffer filled, out of order and lost when the process died. */
     setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
 #else
     setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
 #endif
@@ -473,6 +476,7 @@ int console_capture_open_file(const char *path, const char *header)
             cc_dup2(cc_fileno(f), fd);
         }
         setvbuf(stdout, NULL, _IONBF, 0);
+        setvbuf(stderr, NULL, _IONBF, 0);
         s_fb_redirected = 1;
     }
 #endif

@@ -96,7 +96,7 @@ static bool emit_release_code_map(const GenesisRom *rom, uint32_t original_size,
     char path[1024];
     int length = snprintf(path, sizeof(path), "%s/%s_code.txt", directory, prefix);
     if (length < 0 || (size_t)length >= sizeof(path)) return false;
-    FILE *output = fopen(path, "w");
+    FILE *output = fopen(path, "wb");
     uint8_t *seen = calloc(original_size, 1);
     if (!output || !seen) {
         if (output) fclose(output);
@@ -369,7 +369,7 @@ int main(int argc, char *argv[]) {
      * the runtime interpreter / Tier-3 floor charge the SAME costs the
      * recompiled code does. See emit_insn_cost_table in code_generator.c. */
     { extern void emit_insn_cost_table(FILE *);
-      FILE *cf = fopen(out_cycles, "w");
+      FILE *cf = fopen(out_cycles, "wb");
       if (cf) { emit_insn_cost_table(cf); fclose(cf);
                 printf("[GenesisRecomp] Emitted %s\n", out_cycles); }
       else fprintf(stderr, "[GenesisRecomp] WARN: could not write %s\n", out_cycles); }

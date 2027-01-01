@@ -818,7 +818,7 @@ bool game_config_emit_layout(const GameConfig *cfg, const char *output_path) {
             output_path);
         return false;
     }
-    FILE *f = fopen(output_path, "w");
+    FILE *f = fopen(output_path, "wb");
     if (!f) {
         fprintf(stderr, "[GameConfig] cannot write '%s'\n", output_path);
         return false;

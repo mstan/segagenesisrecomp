@@ -35,11 +35,20 @@ size_t genesis_rb_save(void *dst, size_t cap)
     *(uint32_t *)dst = guest;
     return sizeof guest;
 }
+static unsigned torn; /* rb_state's torn mark: set after a load stopped part-way */
 int genesis_rb_load(const void *src, size_t len)
 {
     if (len != sizeof guest) return 0;
     guest = *(const uint32_t *)src;
     reset_presentation(); /* Actual raw RB loads invalidate caches. */
+    torn = 0; /* a whole load clears the mark */
+    return 1;
+}
+unsigned genesis_rb_load_torn(void) { return torn; }
+int genesis_rb_load_tagged(const void *src, size_t len, unsigned tag)
+{
+    if (!genesis_rb_load(src, len)) return 0;
+    if (tag) torn = tag;
     return 1;
 }
 int runner_save_state_file(const char *path)
@@ -174,6 +183,19 @@ int main(int argc, char **argv)
                  "completed save thumbnail missing");if(tf)fclose(tf);
     fails+=check(pending_thumb[29*128]==0xFFABCDEFu && pending_thumb[60*128+127]==0xFFABCDEFu,
                  "completed save used a later live thumbnail instead of the request");
+    /* A rewind snapshot captured while the session was torn (a state load
+     * stopped part-way) holds that part-restored machine: loading it marks
+     * the session torn again. One captured while whole loads as whole. */
+    genesis_local_states_cancel();genesis_local_states_clear();
+    guest=11;torn=1;genesis_local_states_note_frame(frame,4,4,4);
+    guest=12;torn=0;genesis_local_states_note_frame(frame,4,4,4);
+    guest=13;genesis_local_states_note_frame(frame,4,4,4);
+    genesis_local_states_open_rewind();genesis_local_states_move(-1);
+    fails+=check(genesis_local_states_accept() && guest==12 && torn==0,
+                 "a snapshot captured while whole did not load as whole");
+    genesis_local_states_open_rewind();genesis_local_states_move(-1);
+    fails+=check(genesis_local_states_accept() && guest==11 && torn==1,
+                 "a snapshot captured while torn loaded as whole");
     genesis_local_states_shutdown();
     return fails ? 1 : 0;
 }

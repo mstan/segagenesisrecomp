@@ -30,6 +30,7 @@ typedef struct AppConfig {
     int custom_widescreen;
     int custom_aspect;      /* 0 adaptive, 1 16:9, 2 21:9, 3 32:9 */
     int presentation_rate; /* 0 off, 120, 144, -1 display; host only */
+    char renderer[32];      /* "auto" or an SDL render driver name; applied at launch */
     /* Local change: frame pacing and the performance overlay (host only). */
     int pacing;             /* APP_PACING_VRR / _VSYNC / _TIMER */
     int perf_overlay;       /* 1 = the performance overlay (F10) */
