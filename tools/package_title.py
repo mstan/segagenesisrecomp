@@ -537,13 +537,14 @@ def appimage(stage: Path, work: Path, output: Path, program: dict, roots: dict) 
     (appdir / (slug + '.desktop')).write_text('[Desktop Entry]\nType=Application\nName=' + program['name'] +
         '\nExec=AppRun\nIcon=' + slug + '\nCategories=Game;\nTerminal=false\n', encoding='utf-8')
     (appdir / 'AppRun').write_text('#!/bin/sh\nset -eu\nHERE="$(dirname "$(readlink -f "$0")")"\n'
+        'export RECOMP_HOST_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"\n'
         'export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         'export SDL_JOYSTICK_HIDAPI_STEAM=1\nexport SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1\n'
         'cd "$(dirname "${APPIMAGE:-$0}")"\nexec "$HERE/usr/bin/' + target + '" "$@"\n', encoding='utf-8')
     (appdir / 'AppRun').chmod(0o755)
-    subprocess.run(['bash', '-c', 'set -eu; source "$1"; genesis_appimagetool "$2"; genesis_package_appimage "$3" "$4"',
-        '--', str(ENGINE / 'tools/release/appimage.sh'), str(roots['build']), str(appdir), str(output)], check=True)
-    output.chmod(0o755)
+    packer = ENGINE / 'external/shared-cores/recomp-platform-core/linux/appimage.py'
+    subprocess.run([sys.executable, packer, '--cache', roots['build'] / 'appimage-tools',
+                    'pack', appdir, output], check=True)
     verify = work / 'appimage-verify'
     verify.mkdir()
     subprocess.run([str(output.resolve()), '--appimage-extract'], cwd=verify,

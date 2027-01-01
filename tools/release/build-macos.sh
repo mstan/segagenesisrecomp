@@ -88,11 +88,9 @@ echo "[3/4] bundle $APP_NAME.app"
 mkdir -p "$OUT"
 APPDIR="$OUT/$APP_NAME.app"
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/Contents/MacOS" "$APPDIR/Contents/Resources" "$APPDIR/Contents/Frameworks"
-# The real game binary lives next to a launcher that finds the ROM in the same
-# folder as the .app and runs from there (so saves land beside the .app).
-cp "$BIN" "$APPDIR/Contents/MacOS/$CMAKE_TARGET"
-cat > "$APPDIR/Contents/MacOS/$APP_NAME" <<EOF
+# Keep the engine's ROM discovery and launcher arguments outside the packager.
+LAUNCHER="$BUILD/genesis-app-launcher.sh"
+cat > "$LAUNCHER" <<EOF
 #!/bin/sh
 DIR="\$(cd "\$(dirname "\$0")" && pwd)"
 # Folder the .app sits in (writable, user-facing).
@@ -110,47 +108,14 @@ if [ "\$#" -eq 0 ]; then
 fi
 exec "\$DIR/$CMAKE_TARGET" "\$@"
 EOF
-chmod +x "$APPDIR/Contents/MacOS/$APP_NAME"
-
-cat > "$APPDIR/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleName</key><string>$APP_NAME</string>
-  <key>CFBundleDisplayName</key><string>$APP_NAME</string>
-  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleExecutable</key><string>$APP_NAME</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>0.1.0</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-EOF
-
-# Copy + relink the SDL2 dylib (and any other non-system deps) into the bundle.
-if command -v dylibbundler >/dev/null 2>&1; then
-  dylibbundler -od -b -x "$APPDIR/Contents/MacOS/$CMAKE_TARGET" \
-      -d "$APPDIR/Contents/Frameworks" -p @executable_path/../Frameworks
-else
-  echo "      WARNING: dylibbundler not found â€” .app will need a system SDL2."
-fi
-# Ad-hoc codesign so Gatekeeper lets it run locally (no Developer ID required).
-codesign --force --deep --sign - "$APPDIR" 2>/dev/null || \
-  echo "      (codesign skipped â€” run 'xattr -dr com.apple.quarantine' if Gatekeeper blocks it)"
-echo "      BUILT: $APPDIR"
-
+PACKAGER="$ENGINE/external/shared-cores/recomp-platform-core/macos/package_app.py"
+args=(--binary "$BIN" --launcher "$LAUNCHER" --app "$APPDIR"
+      --identifier "$BUNDLE_ID" --version "${APP_VERSION:-0.1.0}")
 if [ "$DO_DMG" = "1" ]; then
-  echo "[4/4] package .dmg"
   DMG="$OUT/$APP_NAME-macos-$ARCH.dmg"
   rm -f "$DMG"
-  if command -v create-dmg >/dev/null 2>&1; then
-    create-dmg --volname "$APP_NAME" --app-drop-link 420 180 "$DMG" "$APPDIR" || \
-      hdiutil create -volname "$APP_NAME" -srcfolder "$APPDIR" -ov -format UDZO "$DMG"
-  else
-    hdiutil create -volname "$APP_NAME" -srcfolder "$APPDIR" -ov -format UDZO "$DMG"
-  fi
-  echo "      BUILT: $DMG"
-else
-  echo "[4/4] (--no-dmg) skipped"
+  args+=(--dmg "$DMG")
 fi
+python3 "$PACKAGER" "${args[@]}"
+echo "      BUILT: $APPDIR"
+if [ "$DO_DMG" = "1" ]; then echo "      BUILT: $DMG"; fi
