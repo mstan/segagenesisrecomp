@@ -33,7 +33,8 @@ SDL_Renderer *genesis_hd_create_renderer(SDL_Window *window,unsigned flags,unsig
 }
 
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
-#include <SDL2/SDL_opengl.h>
+#define GENESIS_SDL_WANT_OPENGL 1
+#include "../sdl_compat.h"
 #include "../png_write.h"
 #define HD_TEX_WIDTH 1024u
 #define HD_QUERY_SLOTS 8u

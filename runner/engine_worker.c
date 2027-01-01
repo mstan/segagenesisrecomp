@@ -5,7 +5,7 @@
 #define GENESIS_ENGINE_WORKERS 1
 #endif
 #if GENESIS_ENGINE_WORKERS
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 struct GenesisWorker {
     SDL_Thread *thread;SDL_mutex *mutex;SDL_cond *condition;
     GenesisWorkFunction task;void *context;int stop;

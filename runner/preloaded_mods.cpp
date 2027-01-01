@@ -3,7 +3,7 @@
 #if GENESIS_PRELOADED_MODS
 #include "app_config.h"
 #include "../recompiler/src/toml.h"
-#include <SDL.h>
+#include "sdl_compat.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>

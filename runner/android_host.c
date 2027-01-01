@@ -4,7 +4,7 @@
 #include <recomp_platform.h>
 #include <stdio.h>
 #include <string.h>
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 int genesis_android_import(const char *const *args,size_t count,char *error,size_t capacity)
 {
     JNIEnv *env=(JNIEnv *)SDL_AndroidGetJNIEnv();

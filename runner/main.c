@@ -34,7 +34,7 @@
 #endif
 #endif
 
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 #include "host_window_events.h"
 #ifdef __SWITCH__
 #include <recomp_platform.h>

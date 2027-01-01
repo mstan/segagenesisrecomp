@@ -143,7 +143,7 @@ static void h_publish(void *ctx, uint32_t tick, const RNetRbFrame *rows, int slo
     if (g_rb.b.publish) g_rb.b.publish(tick, g_rb.rows, slots);
 }
 
-#include <SDL2/SDL.h>
+#include "../sdl_compat.h"
 static uint64_t rb_now_us(void)
 {
     const uint64_t ticks = SDL_GetPerformanceCounter();

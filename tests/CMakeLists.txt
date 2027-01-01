@@ -15,9 +15,12 @@
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(GenesisRecompTests C)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/GenesisSDL.cmake")
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # Game projects normally supply this imported target. The documented
     # standalone test build must discover the same dependency itself.
-    find_package(SDL2 REQUIRED CONFIG)
+    genesisrecomp_find_sdl()
 endif()
 
 # This directory is consumed from game repositories rather than configured as
@@ -41,13 +44,13 @@ foreach(_shadow_variant scalar batched packed hd)
     endif()
     add_test(NAME vdp_shadow_${_shadow_variant} COMMAND vdp_shadow_${_shadow_variant}_test)
 endforeach()
-if(TARGET SDL2::SDL2)
+if(TARGET ${GENESIS_SDL_TARGET})
     add_executable(vdp_shadow_gpu_test runtime/vdp_shadow_highlight_test.c
         ../runner/video/genesis_vdp.c ../runner/video/genesis_raster_jobs.c ../runner/video/genesis_hd_gpu.c)
     target_include_directories(vdp_shadow_gpu_test PRIVATE ../runner/video ../runner ${SDL2_PARENT_INCLUDE_DIRS})
     target_compile_definitions(vdp_shadow_gpu_test PRIVATE GENESIS_HD_JOBS=1 GVDP_TEST_GPU=1 GENESIS_BATCHED_PLANES=1)
     target_compile_features(vdp_shadow_gpu_test PRIVATE c_std_11)
-    target_link_libraries(vdp_shadow_gpu_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(vdp_shadow_gpu_test)
     # Requires an actual GL device; run explicitly under the hidden GPU gate.
 endif()
 foreach(_hd_planes 0 1)
@@ -145,11 +148,11 @@ target_include_directories(audio_filter_test PRIVATE "${_ymfm}"
     "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/include")
 add_test(NAME audio_filter COMMAND audio_filter_test)
 
-if(TARGET SDL2::SDL2)
+if(TARGET ${GENESIS_SDL_TARGET})
     add_executable(replay_hash_test runtime/replay_hash_test.c)
     target_compile_features(replay_hash_test PRIVATE c_std_11)
     target_compile_definitions(replay_hash_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(replay_hash_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(replay_hash_test)
     add_test(NAME replay_hash COMMAND replay_hash_test)
     foreach(_writer_threads 1 0)
         foreach(_fixture host_writers evidence_ownership persist_callbacks)
@@ -158,7 +161,7 @@ if(TARGET SDL2::SDL2)
             target_compile_features(${_target} PRIVATE c_std_11)
             target_compile_definitions(${_target} PRIVATE
                 GENESIS_ENGINE_WORKERS=${_writer_threads} _CRT_SECURE_NO_WARNINGS)
-            target_link_libraries(${_target} PRIVATE SDL2::SDL2)
+            genesisrecomp_target_sdl(${_target})
             if(_fixture STREQUAL "host_writers" OR _fixture STREQUAL "persist_callbacks")
                 target_link_libraries(${_target} PRIVATE recomp-persistence-core::core)
             endif()
@@ -182,7 +185,7 @@ if(TARGET SDL2::SDL2)
             "${CMAKE_CURRENT_LIST_DIR}/../runner/host_wait.c")
         target_include_directories(host_wait_${_host_wait_variant}_test PRIVATE
             "${CMAKE_CURRENT_LIST_DIR}/../runner")
-        target_link_libraries(host_wait_${_host_wait_variant}_test PRIVATE SDL2::SDL2)
+        genesisrecomp_target_sdl(host_wait_${_host_wait_variant}_test)
         if(_host_wait_variant STREQUAL "portable")
             target_compile_definitions(host_wait_${_host_wait_variant}_test PRIVATE GENESIS_DISABLE_NATIVE_HOST_WAIT=1)
         endif()
@@ -194,7 +197,7 @@ if(TARGET SDL2::SDL2)
     target_include_directories(diagnostic_replay_test PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../runner"
         "${CMAKE_CURRENT_LIST_DIR}/../runner/external/superzazu")
-    target_link_libraries(diagnostic_replay_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(diagnostic_replay_test)
     if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
         target_compile_definitions(diagnostic_replay_test PRIVATE RECOMP_LAUNCHER=1)
         target_include_directories(diagnostic_replay_test PRIVATE "${CMAKE_SOURCE_DIR}/recomp-ui/src")
@@ -205,7 +208,7 @@ if(TARGET SDL2::SDL2)
         "${CMAKE_CURRENT_LIST_DIR}/../runner/engine_worker.c")
     target_include_directories(audio_extra_test PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../runner")
-    target_link_libraries(audio_extra_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(audio_extra_test)
     if(UNIX)
         target_link_libraries(audio_extra_test PRIVATE m)
     endif()
@@ -215,7 +218,7 @@ if(TARGET SDL2::SDL2)
         "${CMAKE_CURRENT_LIST_DIR}/../runner/engine_worker.c")
     target_include_directories(audio_buffer_test PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../runner")
-    target_link_libraries(audio_buffer_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(audio_buffer_test)
     if(UNIX)
         target_link_libraries(audio_buffer_test PRIVATE m)
     endif()
@@ -248,7 +251,7 @@ add_test(NAME owner_review COMMAND owner_review_test)
 
 add_executable(host_state_test runtime/host_state_test.c)
 target_include_directories(host_state_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
-target_link_libraries(host_state_test PRIVATE SDL2::SDL2)
+genesisrecomp_target_sdl(host_state_test)
 if(MSVC)
     target_compile_definitions(host_state_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
@@ -386,7 +389,7 @@ target_include_directories(fiber_snapshot_test PRIVATE "${CMAKE_CURRENT_LIST_DIR
 genesisrecomp_runner_target(fiber_snapshot_test)
 add_test(NAME fiber_snapshot COMMAND fiber_snapshot_test)
 
-if(TARGET SDL2::SDL2)
+if(TARGET ${GENESIS_SDL_TARGET})
     add_executable(load_hold_gamepad_test runtime/load_hold_gamepad_test.c
         "${CMAKE_CURRENT_LIST_DIR}/../runner/gamepad.c"
         "${CMAKE_CURRENT_LIST_DIR}/../runner/input_map.c"
@@ -398,7 +401,7 @@ if(TARGET SDL2::SDL2)
         "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon"
         ${SDL2_PARENT_INCLUDE_DIRS})
     target_compile_definitions(load_hold_gamepad_test PRIVATE OWN_BACKEND=1)
-    target_link_libraries(load_hold_gamepad_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(load_hold_gamepad_test)
     genesisrecomp_runner_target(load_hold_gamepad_test)
     add_test(NAME load_hold_gamepad COMMAND load_hold_gamepad_test)
 
@@ -406,7 +409,7 @@ if(TARGET SDL2::SDL2)
         "${CMAKE_CURRENT_LIST_DIR}/../runner/fiber_compat.c")
     target_include_directories(window_events_test PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../runner" ${SDL2_PARENT_INCLUDE_DIRS})
-    target_link_libraries(window_events_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(window_events_test)
     genesisrecomp_runner_target(window_events_test)
     add_test(NAME window_events COMMAND window_events_test)
     if(WIN32)
@@ -462,7 +465,7 @@ target_include_directories(genesis_machine_sram_state_test PRIVATE
 add_test(NAME genesis_machine_sram_state COMMAND genesis_machine_sram_state_test)
 
 if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
-    if(TARGET SDL2::SDL2)
+    if(TARGET ${GENESIS_SDL_TARGET})
         add_executable(party_input_test runtime/party_input_test.c
             "${CMAKE_CURRENT_LIST_DIR}/../runner/gamepad.c"
             "${CMAKE_CURRENT_LIST_DIR}/../runner/app_config.c"
@@ -477,10 +480,14 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/common"
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/platform"
             ${SDL2_PARENT_INCLUDE_DIRS})
-        target_link_libraries(party_input_test PRIVATE SDL2::SDL2)
-        if(WIN32)
+        genesisrecomp_target_sdl(party_input_test)
+        set(_sdl_runtime ${GENESIS_SDL_TARGET})
+        if(GENESIS_SDL_BACKEND STREQUAL "SDL3")
+            set(_sdl_runtime SDL3::SDL3-shared)
+        endif()
+        if(WIN32 AND TARGET ${_sdl_runtime})
             add_custom_command(TARGET party_input_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:SDL2::SDL2>" "$<TARGET_FILE_DIR:party_input_test>" VERBATIM)
+                "$<TARGET_FILE:${_sdl_runtime}>" "$<TARGET_FILE_DIR:party_input_test>" VERBATIM)
         endif()
         add_test(NAME party_input COMMAND party_input_test "${CMAKE_CURRENT_BINARY_DIR}/party-input-test.ini")
     endif()

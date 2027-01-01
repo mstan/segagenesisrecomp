@@ -51,7 +51,7 @@
 
 /* Cost of the rollback primitives, measured on every probe pass (the
  * capability matrix's "snapshot fast path" row). */
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 static double now_ms(void)
 {
     return (double)SDL_GetPerformanceCounter() * 1000.0 /

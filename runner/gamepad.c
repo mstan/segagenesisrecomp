@@ -20,7 +20,7 @@
 #include "input_map.h"
 #include <recomp_input.h>
 
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 #include <stdio.h>
 #include <string.h>
 

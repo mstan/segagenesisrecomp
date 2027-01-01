@@ -7,10 +7,11 @@
  */
 #ifndef GENESIS_HOST_WINDOW_EVENTS_H
 #define GENESIS_HOST_WINDOW_EVENTS_H
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 #if defined(_WIN32)
 #include <windows.h>
-#include <SDL2/SDL_syswm.h>
+#define GENESIS_SDL_WANT_SYSWM 1
+#include "sdl_compat.h"
 #include "fiber_compat.h"
 static struct {
     HWND window;WNDPROC original;

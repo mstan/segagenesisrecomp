@@ -4,7 +4,7 @@
 #include "input_map.h"
 #include "gamepad.h"
 
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 #include <string.h>
 
 InputMap g_input_map;
