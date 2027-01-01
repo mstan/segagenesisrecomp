@@ -14,6 +14,9 @@
  */
 
 #include "gamepad.h"
+#ifdef __SWITCH__
+#include <recomp_platform.h>
+#endif
 #include "input_map.h"
 #include <recomp_input.h>
 
@@ -69,6 +72,9 @@ static int shortcut_button(int configured,int original)
 static int open_pad_at(int joystick_index, unsigned slot)
 {
     if (s_pad[slot] || !SDL_IsGameController(joystick_index)) return 0;
+#ifdef __SWITCH__
+    if (!rp_controller_connected(joystick_index)) return 0;
+#endif
     const SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(joystick_index);
     if (jid < 0) return 0;
     for (int i = 0; i < INPUT_MAX_PLAYERS; ++i)
@@ -236,6 +242,22 @@ static int pad_open_for_jid(SDL_JoystickID jid)
 
 void gamepad_retry_open(void)
 {
+    /* SDL on Switch reserves slots even when their pads are disconnected.
+     * Recheck those slots because a reconnect may have no SDL device event. */
+#ifdef __SWITCH__
+    Uint32 tick = SDL_GetTicks();
+    if (s_retry_tick && tick - s_retry_tick < GP_RETRY_INTERVAL_MS) return;
+    s_retry_tick = tick;
+    int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i) {
+        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        if (id >= 0 && pad_open_for_jid(id) && !rp_controller_connected(i))
+            close_pad_by_jid(id);
+    }
+    if (s_use_assignments) open_assigned_pads();
+    else for (int i = 0; i < count; ++i) open_pad_index(i);
+    return;
+#endif
     if (s_retry_count == 0 || s_retry_gave_up) return;
 
     Uint32 now = SDL_GetTicks();
@@ -415,8 +437,14 @@ uint32_t gamepad_overlay_mask(void)
         { SDL_CONTROLLER_BUTTON_DPAD_DOWN, GP_OVERLAY_DOWN },
         { SDL_CONTROLLER_BUTTON_DPAD_LEFT, GP_OVERLAY_LEFT },
         { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, GP_OVERLAY_RIGHT },
+#ifdef __SWITCH__
+        /* SDL maps by physical position. Nintendo accepts with the right button. */
+        { SDL_CONTROLLER_BUTTON_B, GP_OVERLAY_A },
+        { SDL_CONTROLLER_BUTTON_A, GP_OVERLAY_B },
+#else
         { SDL_CONTROLLER_BUTTON_A, GP_OVERLAY_A },
         { SDL_CONTROLLER_BUTTON_B, GP_OVERLAY_B },
+#endif
         { SDL_CONTROLLER_BUTTON_X, GP_OVERLAY_X }
     };
     uint32_t mask = 0;
