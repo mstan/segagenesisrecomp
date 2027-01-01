@@ -240,6 +240,11 @@ target_compile_definitions(local_states_test PRIVATE GENESIS_LOCAL_HISTORY_LIMIT
 target_link_libraries(local_states_test PRIVATE retcomm_rbengine)
 add_test(NAME local_states COMMAND local_states_test "${CMAKE_CURRENT_BINARY_DIR}/")
 
+add_executable(render_adapter_test runtime/render_adapter_test.c
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/video/render_adapter.c")
+target_include_directories(render_adapter_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner/video")
+add_test(NAME render_adapter COMMAND render_adapter_test)
+
 add_executable(load_hold_test runtime/load_hold_test.c
     "${CMAKE_CURRENT_LIST_DIR}/../runner/load_hold.c"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/overlay_draw.c")

@@ -3,6 +3,7 @@
 #include "android_host.h"
 #include "video/genesis_frame_pixels.h"
 #include "video/genesis_hd_gpu.h"
+#include "video/render_adapter_sdl.h"
 #include "video/genesis_raster_jobs.h"
 /*
  * main.c â€” shared SDL2 frontend for native Genesis recompilation targets.
@@ -4853,6 +4854,13 @@ int main(int argc, char *argv[])
     /* Texture scaling filter (settings.ini / launcher): nearest vs bilinear. */
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, g_app_config.linear_filter ? "1" : "0");
 
+    /* settings.ini `renderer`: an SDL driver name overrides the defaults below
+     * (normal priority); SDL_RENDER_DRIVER in the environment still wins. */
+    const int renderer_explicit =
+        genesis_render_explicit(getenv("SDL_RENDER_DRIVER"), g_app_config.renderer);
+    if (genesis_render_explicit(NULL, g_app_config.renderer))
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, g_app_config.renderer, SDL_HINT_NORMAL);
+
 #ifdef _WIN32
     /* SDL's D3D9 copy presentation path produces uneven display intervals on
      * high-refresh desktops. Prefer D3D11's flip path. Default priority keeps
@@ -4875,6 +4883,9 @@ int main(int argc, char *argv[])
     if (!renderer) {
         renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
     }
+    /* A direct3d11 renderer on WARP (no 3D driver) presents slower than SDL's
+     * software renderer: switch unless the player chose a renderer. */
+    renderer = genesis_render_select(window, renderer, renderer_flags, renderer_explicit);
     if (!renderer) {
         fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
         return 1;

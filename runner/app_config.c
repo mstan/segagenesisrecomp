@@ -5,6 +5,7 @@
 #include "input_map.h"
 #include "game_video.h"
 #include "preloaded_mods.h"
+#include "video/render_adapter.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +54,7 @@ void app_config_defaults(void)
     g_app_config.custom_widescreen = s_default_custom_widescreen;
     g_app_config.custom_aspect = s_default_custom_aspect;
     g_app_config.presentation_rate = 0;
+    strcpy(g_app_config.renderer, "auto");
     g_app_config.pacing = APP_PACING_VRR;   /* Local change */
     g_app_config.perf_overlay = 0;
     g_app_config.perf_overlay_position = 1;
@@ -178,6 +180,8 @@ int app_config_load(const char *path)
                 int scale=atoi(val);g_app_config.internal_scale=scale>=1&&scale<=64?scale:1;
             }
             else if (!strcmp(key, "integer_scale"))    g_app_config.integer_scale    = atoi(val);
+            else if (!strcmp(key, "renderer"))
+                strcpy(g_app_config.renderer, genesis_render_setting_valid(val) ? val : "auto");
             else if (!strcmp(key, "widescreen"))       g_app_config.widescreen       = atoi(val);
             else if (!strcmp(key, "widescreen_cells")) g_app_config.widescreen_cells = atoi(val);
             else if (!strcmp(key,"presentation_rate")) {
@@ -342,6 +346,8 @@ int app_config_save(const char *path)
     fprintf(f, "widescreen = %d\n",       g_app_config.widescreen);
     fprintf(f, "widescreen_cells = %d\n", g_app_config.widescreen_cells);
     fprintf(f, "presentation_rate = %d\n", g_app_config.presentation_rate);
+    fprintf(f, "; renderer: auto, or an SDL render driver (direct3d11, direct3d, opengl, metal, software)\n");
+    fprintf(f, "renderer = %s\n", g_app_config.renderer);
     /* Local change: frame pacing and the performance overlay */
     fprintf(f, "; pacing_mode: vrr (G-Sync/FreeSync), vsync (lock to the display), timer (vsync off)\n");
     fprintf(f, "pacing_mode = %s\n",
