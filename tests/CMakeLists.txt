@@ -527,6 +527,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/recomp_runtime_ui.c"
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/recomp_runtime_settings.c"
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/consoles/genesis/genesis_binds.c")
+        # The runtime menu takes its colours from here in current recomp-ui.
+        if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/launcher_theme_overrides.c")
+            target_sources(party_input_test PRIVATE "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/launcher_theme_overrides.c")
+        endif()
         target_include_directories(party_input_test PRIVATE
             "${CMAKE_CURRENT_LIST_DIR}/../runner"
             "${CMAKE_CURRENT_LIST_DIR}/../runner/include"
