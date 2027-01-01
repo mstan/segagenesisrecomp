@@ -4131,7 +4131,6 @@ int main(int argc, char *argv[])
     }
 #endif
 #if defined(__ANDROID__)
-    genesis_android_set_gameplay(0);
     SDL_SetHint(SDL_HINT_ORIENTATIONS,"LandscapeLeft LandscapeRight");
 #endif
     input_map_init_defaults();   /* today's mapping; app_config_load may override */
@@ -4764,9 +4763,13 @@ int main(int argc, char *argv[])
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+#if defined(__ANDROID__) || defined(__SWITCH__)
+    RpHost platform_host;
+    RpCallbacks callbacks = {0};
 #ifdef __SWITCH__
-    RpHost switch_host;
-    rp_init(&switch_host, (RpCallbacks){ .display = switch_display });
+    callbacks.display = switch_display;
+#endif
+    rp_init(&platform_host, callbacks);
 #endif
     gamepad_init_players(g_game_spec.logical_players);
 
@@ -4826,8 +4829,8 @@ int main(int argc, char *argv[])
     win_flags |= genesis_android_fullscreen_flags(0);
 #ifdef __SWITCH__
     win_flags = rp_window_flags(win_flags);
-    win_w = switch_host.mode == RP_DOCKED ? 1920 : 1280;
-    win_h = switch_host.mode == RP_DOCKED ? 1080 : 720;
+    win_w = platform_host.mode == RP_DOCKED ? 1920 : 1280;
+    win_h = platform_host.mode == RP_DOCKED ? 1080 : 720;
 #endif
     SDL_Window *window = SDL_CreateWindow(
         window_title,
@@ -4840,8 +4843,8 @@ int main(int argc, char *argv[])
     }
     cancel_load_hold();
 #ifdef __SWITCH__
-    switch_host.callbacks.user = window;
-    rp_gameplay(&switch_host, true);
+    platform_host.callbacks.user = window;
+    rp_gameplay(&platform_host, true);
 #endif
     s_load_hold_focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     fprintf(stderr, "[VIDEO] window %dx%d (%s)\n", win_w, win_h,
@@ -5409,8 +5412,8 @@ session_begin:;
         int pause_request = 0;   /* Local change: ESC menu */
         SDL_Event ev;
         while (window_poll_event(&ev)) {
-#ifdef __SWITCH__
-            rp_event(&switch_host, &ev);
+#if defined(__ANDROID__) || defined(__SWITCH__)
+            rp_event(&platform_host, &ev);
 #endif
             if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
                 genesis_hd_gpu_destroy(hd_gpu);hd_gpu=NULL;hd_checked=0;
@@ -5567,16 +5570,17 @@ session_begin:;
             }
         }
 
+#if defined(__ANDROID__) || defined(__SWITCH__)
+        if (!rp_poll(&platform_host)) { running = 0; window_close_requested = 1; }
+#endif
         if (!running) break; /* Close must not execute another game/render tick. */
 #ifdef __SWITCH__
-        if (!rp_poll(&switch_host)) break;
-        if (switch_host.suspended) { SDL_Delay(16); continue; }
+        if (platform_host.suspended) { SDL_Delay(16); continue; }
 #endif
         gamepad_retry_open();   /* Local change: pads refused at startup */
 #if RECOMP_LAUNCHER && defined(__SWITCH__)
         runtime_ui_gamepad_poll(s_runtime_ui.ui, &s_runtime_ui_pad,
                                 gamepad_overlay_mask(), SDL_GetTicks64());
-        rp_gameplay(&switch_host, !recomp_runtime_ui_is_open(s_runtime_ui.ui) && !genesis_local_states_is_open());
 #endif
         cursor_autohide_update(window, NULL);   /* Local change */
         {
@@ -5662,7 +5666,9 @@ session_begin:;
 
 #if RECOMP_LAUNCHER
         input_set_gameplay_blocked(recomp_runtime_ui_is_open(s_runtime_ui.ui));
-        genesis_android_set_gameplay(!recomp_runtime_ui_is_open(s_runtime_ui.ui) && !genesis_local_states_is_open());
+#if defined(__ANDROID__) || defined(__SWITCH__)
+        rp_gameplay(&platform_host, !recomp_runtime_ui_is_open(s_runtime_ui.ui) && !genesis_local_states_is_open());
+#endif
 #endif
 
         /* LB saves immediately. RB starts a continuous hold to load slot 1;

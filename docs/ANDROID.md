@@ -2,11 +2,14 @@
 
 Android uses the shared SDL runner and recomp-ui launcher. A title provides
 `android/game.gradle` metadata, artwork and its own content-converter hooks.
-The engine owns Gradle, Java activities, touch controls, system Back, document
-selection, native host translators and packaging. SDL2 is a pinned submodule.
+The engine supplies the Genesis import converter, activity setup, button map
+and host translators. The pinned recomp-platform-core supplies the Android
+application module, touch overlay, system Back, document picker and SDL host.
+SDL2 is a pinned submodule.
 
 Install Java 17+, CMake 3.24+, Ninja, a host C compiler, Android platform/build
-tools 35 and NDK 27.1.12297006. Windows host tools use MinGW. Clone the title
+tools 35 and NDK 27.1.12297006. The compression library requires Rust with
+the matching target installed (aarch64-linux-android for arm64-v8a). Windows host tools use MinGW. Clone the title
 recursively. Supply its original supported BIN cartridge; no ROM is packaged.
 
 ```sh
@@ -26,7 +29,9 @@ must be stated per built artifact; declaring an ABI is not a device Pass.
 The command builds all host translators, downloads checksum-verified Gradle
 8.11.1 into its shared cache and emits an APK under
 `<build-dir>/gradle/outputs/apk`. The default quick/debug app uses a separate
-`.qa` application ID. It preserves the installed player application's data.
+`.qa` application ID. It preserves the installed player application's data. Use
+`--profile release --android-qa` for optimized device review. This keeps
+a separate .platformqa ID and uses local test signing with Release native code.
 Set build, cache and temporary directories to the desired non-system drive.
 Java, Gradle, Android, Python and compiler outputs use those task directories.
 
