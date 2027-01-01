@@ -104,10 +104,12 @@
  *     names it, PRESENTVSYNC turns vsync on at creation, and a failed
  *     SDL_HINT_RENDER_DRIVER falls back to the other drivers;
  *   - FULLSCREEN is exclusive at the display mode closest to the window
- *     size (its windowed size, when it is already fullscreen),
- *     FULLSCREEN_DESKTOP is borderless at the desktop mode, the change is
- *     complete on return, and GENESIS_SDL_GET_WINDOW_FLAGS() tells the two
- *     apart;
+ *     size (its windowed size, when it is already fullscreen). SDL3 picks
+ *     the mode and prefers the window's aspect ratio, where SDL2 took the
+ *     smallest mode that fits. FULLSCREEN_DESKTOP is borderless at the
+ *     desktop mode, a change waits until the window system has applied it
+ *     (or SDL's time limit), and GENESIS_SDL_GET_WINDOW_FLAGS() tells the
+ *     two apart;
  *   - integer rectangles for copies, fills and reads, read-back into a
  *     caller buffer, and display refresh rates in whole Hz.
  */
@@ -350,6 +352,7 @@ static inline SDL_Window *genesis_sdl3_create_window(const char *title, int x, i
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     if (window && fullscreen) {
+        /* As in SDL2, a window that cannot go fullscreen is still returned. */
         (void)genesis_sdl3_set_window_fullscreen(window, fullscreen);
         if (!(flags & SDL_WINDOW_HIDDEN)) {
             SDL_ShowWindow(window);

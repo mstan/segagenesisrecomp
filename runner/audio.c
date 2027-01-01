@@ -98,9 +98,10 @@ static void genesis_audio_callback(void *user, Uint8 *stream, int len)
 #if GENESIS_SDL3
 /* SDL3 stream callback: the device asks for `additional_amount` more bytes.
  * Render exactly that through the pull callback above, in chunks no larger
- * than the scratch buffer. With the 1024-frame hint and the stream at the
- * device rate, one request is one 1024-frame pull, as on SDL2. Underruns stay
- * counted by the bridge, because every request is answered in full. */
+ * than the scratch buffer. With the stream at the device rate, one request is
+ * one device buffer: 1024 frames where SDL3 follows the hint, as on SDL2, but
+ * the device's own period with WASAPI. Underruns stay counted by the bridge,
+ * because every request is answered in full. */
 #define STREAM_CHUNK_FRAMES 4096
 static int16_t s_stream_chunk[STREAM_CHUNK_FRAMES * 2];
 static void SDLCALL genesis_audio_stream_callback(void *user, SDL_AudioStream *stream,

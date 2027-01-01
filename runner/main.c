@@ -5,7 +5,7 @@
 #include "video/genesis_hd_gpu.h"
 #include "video/genesis_raster_jobs.h"
 /*
- * main.c â€” shared SDL2 frontend for native Genesis recompilation targets.
+ * main.c â€” shared SDL frontend (SDL2 or SDL3) for native Genesis recompilation targets.
  *
  * A game repository supplies g_game_spec, generated 68000 code, ROM identity,
  * and launcher metadata. This frontend owns the clean-room machine runtime,
