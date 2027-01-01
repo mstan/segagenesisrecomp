@@ -30,7 +30,28 @@ endforeach()
 function(genesisrecomp_windows_runtime target)
     # Do this after a legacy title's staging commands, so it cannot replace the
     # selected SDL runtime with the VC package's different version.
-    foreach(_dll SDL2.dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
+    set(_sdl_dll SDL2.dll)
+    set(_sdl_search "")
+    if(GENESIS_SDL_BACKEND STREQUAL "SDL3")
+        set(_sdl_dll SDL3.dll)
+        # An SDL3 package keeps its DLL in its own prefix, not GENESIS_MINGW_ROOT,
+        # so stage it from there. A static SDL3 (GENESIS_SDL3_FETCH) has no DLL.
+        foreach(_candidate SDL3::SDL3-shared SDL3::SDL3)
+            if(TARGET ${_candidate})
+                get_target_property(_real ${_candidate} ALIASED_TARGET)
+                if(NOT _real)
+                    set(_real ${_candidate})
+                endif()
+                get_target_property(_type ${_real} TYPE)
+                if(_type STREQUAL "SHARED_LIBRARY")
+                    set(_sdl_dll "")
+                    set(_sdl_search "-DRECOMP_RUNTIME_SEARCH_DIRS=$<TARGET_FILE_DIR:${_real}>")
+                    break()
+                endif()
+            endif()
+        endforeach()
+    endif()
+    foreach(_dll ${_sdl_dll} libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
         if(EXISTS "${GENESIS_MINGW_ROOT}/bin/${_dll}")
             add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -43,6 +64,7 @@ function(genesisrecomp_windows_runtime target)
             "-DRECOMP_RUNTIME_EXE=$<TARGET_FILE:${target}>"
             "-DRECOMP_RUNTIME_BIN=${GENESIS_MINGW_ROOT}/bin"
             "-DRECOMP_RUNTIME_OBJDUMP=${CMAKE_OBJDUMP}"
+            ${_sdl_search}
             -P "${GENESIS_RUNNER_ENGINE_ROOT}/external/shared-cores/recomp-platform-core/windows/StageRuntime.cmake"
         VERBATIM)
 endfunction()

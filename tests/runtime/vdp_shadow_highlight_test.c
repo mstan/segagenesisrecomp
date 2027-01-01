@@ -117,11 +117,15 @@ static void host_blue(void *user, const GVDP *vdp, const GVDPSpriteLayer *layer)
 int main(void)
 {
 #if GVDP_TEST_GPU
+#if GENESIS_SDL3
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+#else
     SDL_SetMainReady();CHECK(SDL_Init(SDL_INIT_VIDEO)==0);
-    SDL_Window *window=SDL_CreateWindow("Shadow highlight checks",0,0,640,448,SDL_WINDOW_HIDDEN);
+#endif
+    SDL_Window *window=GENESIS_SDL_CREATE_WINDOW("Shadow highlight checks",0,0,640,448,SDL_WINDOW_HIDDEN);
     CHECK(window);
-    SDL_Renderer *renderer=genesis_hd_create_renderer(window,SDL_RENDERER_ACCELERATED,2);CHECK(renderer);
-    SDL_Texture *texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,320,224);CHECK(texture);
+    SDL_Renderer *renderer=genesis_hd_create_renderer(window,GENESIS_SDL_RENDERER_ACCELERATED,2);CHECK(renderer);
+    SDL_Texture *texture=GENESIS_SDL_CREATE_TEXTURE(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,320,224);CHECK(texture);
     gpu=genesis_hd_gpu_create(renderer,texture);CHECK(gpu);
 #endif
     uint8_t row[GVDP_MAX_WIDTH];

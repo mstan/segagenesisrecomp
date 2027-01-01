@@ -16,6 +16,7 @@ Those retired oracle components exist only in Git history.
 | **GCC runtime libraries** (when bundled with native releases) | Compiler support and C++ standard library; includes the complete `__clz_tab` integer bit-length table | GPL-3.0 with GCC Runtime Library Exception 3.1 | <https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html> |
 | **MinGW-w64 runtime and winpthreads** (Windows releases) | C runtime startup/support linked into every Windows executable and DLL; `libwinpthread-1.dll` threading runtime | MinGW-w64 runtime terms (ZPL-2.1 and notice-preserving permissive licences); winpthreads MIT AND BSD-3-Clause-Clear | <https://www.mingw-w64.org/> |
 | **SDL2** (`runner/external/SDL2/`) | Windowing, input, rendering, and audio delivery | zlib | <https://libsdl.org> |
+| **SDL3** (only with `GENESIS_SDL_BACKEND=SDL3`; an installed package, or the 3.4.22 release, fetched and statically linked when none is found) | Same role as SDL2 | zlib; `LICENSE.txt` in the release tarball | <https://libsdl.org> |
 | **zlib 1.3.1** (`external/shared-cores/recomp-persistence-core/third_party/zlib/`) | Save-slot snapshot compression; built static when no system zlib is found | zlib | <https://zlib.net> |
 | **tomlc99** (`recompiler/src/toml.{c,h}`) | TOML parsing for game configuration and preloaded mod metadata | MIT | <https://github.com/cktan/tomlc99> |
 | **recomp-net** (`external/recomp-net/`) | Optional netplay transport and lobby support | MIT | <https://github.com/TechnicallyComputers/recomp-net> |

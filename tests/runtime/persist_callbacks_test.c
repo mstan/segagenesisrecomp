@@ -8,7 +8,11 @@ static unsigned char expected_payload[64];
 static int callback_context;
 static void completed_check(const char *path, const void *data, size_t n, void *context)
 {
+#if GENESIS_SDL3
+    CHECK(SDL_GetCurrentThreadID() == main_thread);
+#else
     CHECK(SDL_ThreadID() == main_thread);
+#endif
     CHECK(context == &callback_context);
     CHECK(n == sizeof expected_payload);
     CHECK(!strcmp(path, "immutable-progress.srm"));
@@ -24,7 +28,11 @@ static GenesisPersistWriter *observed_persist(void)
 }
 int main(void)
 {
+#if GENESIS_SDL3
+    CHECK(SDL_Init(0)); main_thread = GENESIS_SDL_THREAD_ID();
+#else
     CHECK(SDL_Init(0) == 0); main_thread = SDL_ThreadID();
+#endif
     init_gate(&persist_gate);
     unsigned char live[64], newer[64];
     GenesisPersistWriter *p = observed_persist();

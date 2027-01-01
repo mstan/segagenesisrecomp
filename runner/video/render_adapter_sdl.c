@@ -6,7 +6,6 @@
 #include <dxgi.h>
 #endif
 #include "render_adapter_sdl.h"
-#include <SDL2/SDL_system.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -16,6 +15,19 @@ static const GUID k_iid_dxgi_device =
     {0x54ec77fa, 0x1377, 0x44e6, {0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}};
 static const GUID k_iid_dxgi_adapter1 =
     {0x29038f61, 0x3839, 0x4626, {0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05}};
+
+#if GENESIS_SDL3
+/* SDL3 lends its device; SDL2 returns it with a reference for the caller. */
+static ID3D11Device *d3d11_device(SDL_Renderer *renderer)
+{
+    ID3D11Device *device = (ID3D11Device *)SDL_GetPointerProperty(
+        SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_D3D11_DEVICE_POINTER, NULL);
+    if (device) ID3D11Device_AddRef(device);
+    return device;
+}
+#else
+#define d3d11_device SDL_RenderGetD3D11Device
+#endif
 
 static void fill_description(GenesisRenderAdapter *out, const WCHAR *desc)
 {
@@ -31,12 +43,12 @@ int genesis_render_query_d3d11_adapter(SDL_Renderer *renderer, GenesisRenderAdap
 {
     memset(out, 0, sizeof *out);
 #ifdef _WIN32
-    SDL_RendererInfo info;
+    GENESIS_SDL_RENDERER_INFO info;
     memset(&info, 0, sizeof info);
-    if (!renderer || SDL_GetRendererInfo(renderer, &info) != 0 || !info.name ||
+    if (!renderer || GENESIS_SDL_GET_RENDERER_INFO(renderer, &info) != 0 || !info.name ||
         strcmp(info.name, "direct3d11") != 0)
         return 0;
-    ID3D11Device *device = SDL_RenderGetD3D11Device(renderer);   /* AddRef'd */
+    ID3D11Device *device = d3d11_device(renderer);   /* AddRef'd */
     if (!device) return 0;
     IDXGIDevice *dxgi = NULL;
     IDXGIAdapter *adapter = NULL;
@@ -75,8 +87,8 @@ static int driver_index(const char *name)
 {
     int n = SDL_GetNumRenderDrivers();
     for (int i = 0; i < n; ++i) {
-        SDL_RendererInfo info;
-        if (SDL_GetRenderDriverInfo(i, &info) == 0 && info.name && !strcmp(info.name, name)) return i;
+        GENESIS_SDL_RENDERER_INFO info;
+        if (GENESIS_SDL_GET_RENDER_DRIVER_INFO(i, &info) == 0 && info.name && !strcmp(info.name, name)) return i;
     }
     return -1;
 }
@@ -97,8 +109,8 @@ SDL_Renderer *genesis_render_select(SDL_Window *window, SDL_Renderer *renderer,
             : "direct3d11");
     if (index < 0) return renderer;
     SDL_DestroyRenderer(renderer);
-    SDL_Renderer *replacement = SDL_CreateRenderer(window, index, flags);
+    SDL_Renderer *replacement = GENESIS_SDL_CREATE_RENDERER(window, index, flags);
     if (replacement) return replacement;
     fprintf(stderr, "[VIDEO] software renderer failed (%s); recreating the default renderer\n", SDL_GetError());
-    return SDL_CreateRenderer(window, -1, flags);
+    return GENESIS_SDL_CREATE_RENDERER(window, -1, flags);
 }

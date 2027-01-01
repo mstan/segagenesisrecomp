@@ -114,6 +114,15 @@ class WindowsRuntimeNoticeTests(unittest.TestCase):
             if path.is_file():
                 package_title.safe_name(path.relative_to(self.stage).as_posix())
 
+    def test_sdl3_dll_gets_its_package_notice(self):
+        self.install("mingw-w64-x86_64-sdl3", "3.4.0-1", "mingw-w64-sdl3", "spdx:Zlib",
+                     ["bin/SDL3.dll", "share/licenses/SDL3/LICENSE.txt"])
+        (self.stage / "SDL3.dll").write_bytes(content("mingw64/bin/SDL3.dll"))
+        components = {item["component"]: item["package"] for item in self.stage_notices()}
+        self.assertEqual(components["SDL3.dll"], "mingw-w64-x86_64-sdl3")
+        self.assertEqual(package_title.stage_sdl3_notice(self.stage, {"GENESIS_SDL_BACKEND": "SDL3"}),
+                         "licenses/windows/SDL3/LICENSE.txt")
+
     def test_unmapped_dll_stops_packaging(self):
         (self.stage / "unknown.dll").write_bytes(b"not from any package")
         with self.assertRaisesRegex(ValueError, "No licence notice mapping .*unknown.dll"):
@@ -148,6 +157,97 @@ class WindowsRuntimeNoticeTests(unittest.TestCase):
         self.assertNotIn("libgme.dll", {item["component"] for item in components})
         with self.assertRaisesRegex(ValueError, "Engine-owned library differs"):
             self.stage_notices({"libgme.dll": "0" * 64})
+
+
+class SDL3NoticeTests(unittest.TestCase):
+    """SDL3's licence text reaches the package whether the program links a shared or a static SDL3."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="genesis-package-sdl3-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+
+    def write(self, relative, text):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def notice(self, **cache):
+        return package_title.stage_sdl3_notice(self.stage, {"GENESIS_SDL_BACKEND": "SDL3", **cache})
+
+    def staged(self):
+        return (self.stage / "licenses/SDL3.txt").read_text(encoding="utf-8")
+
+    def test_sdl2_build_gets_nothing(self):
+        source = self.write("sdl/LICENSE.txt", "SDL3 terms\n").parent
+        for cache in ({}, {"GENESIS_SDL_BACKEND": "SDL2", "GENESIS_SDL3_BUILT_SOURCE_DIR": str(source)}):
+            self.assertIsNone(package_title.stage_sdl3_notice(self.stage, cache))
+        self.assertEqual(list(self.stage.iterdir()), [])
+
+    def test_sdl3_built_from_source_uses_that_tree(self):
+        source = self.write("sdl/LICENSE.txt", "SDL3 terms\n").parent
+        self.write("usr/share/licenses/SDL3/LICENSE.txt", "another SDL3\n")
+        installed = str(self.root / "usr/lib/cmake/SDL3")
+        self.notice(GENESIS_SDL3_BUILT_SOURCE_DIR=str(source), SDL3_DIR=installed)
+        self.assertEqual(self.staged(), "SDL3 terms\n")
+        (source / "LICENSE.txt").unlink()
+        with self.assertRaisesRegex(ValueError, "SDL3, but its licence text was not found.*LICENSE.txt"):
+            self.notice(GENESIS_SDL3_BUILT_SOURCE_DIR=str(source), SDL3_DIR=installed)
+
+    def test_installed_sdl3_uses_the_text_under_its_prefix(self):
+        self.write("usr/share/licenses/SDL3/LICENSE.txt", "installed SDL3\n")
+        for libdir in ("lib", "lib/x86_64-linux-gnu"):
+            self.notice(GENESIS_SDL3_BUILT_SOURCE_DIR="", SDL3_DIR=str(self.root / "usr" / libdir / "cmake/SDL3"))
+            self.assertEqual(self.staged(), "installed SDL3\n")
+            (self.stage / "licenses/SDL3.txt").unlink()
+
+    def test_runtime_notices_cover_a_shared_sdl3(self):
+        installed = {"SDL3_DIR": str(self.root / "usr/lib/cmake/SDL3")}
+        # A package list or description names SDL3 but carries no terms.
+        self.write("stage/licenses/linux/sdl3.txt", "Name : sdl3\n")
+        self.write("stage/licenses/windows/packages.tsv", "SDL3.dll\n")
+        with self.assertRaisesRegex(ValueError, "licence text was not found"):
+            self.notice(**installed)
+        self.write("stage/licenses/linux/libsdl3-0.copyright", "terms\n")
+        self.assertEqual(self.notice(**installed), "licenses/linux/libsdl3-0.copyright")
+
+    def test_sdl3_without_any_text_stops_packaging(self):
+        for cache in ({}, {"SDL3_DIR": "SDL3_DIR-NOTFOUND"}, {"SDL3_DIR": str(self.root / "usr/lib/cmake/SDL3")}):
+            with self.assertRaisesRegex(ValueError, "licence text was not found"):
+                self.notice(**cache)
+
+    @unittest.skipUnless(shutil.which("cmake"), "needs cmake")
+    def test_cmake_records_the_sdl3_it_builds(self):
+        cmake = Path(__file__).resolve().parents[2] / "cmake/GenesisSDL.cmake"
+        target = "add_library(sdl3_stub INTERFACE)\nadd_library(SDL3::SDL3 ALIAS sdl3_stub)\n"
+        self.write("sdl/CMakeLists.txt", target)
+        self.write("sdl/include/SDL3/SDL_version.h", "#define SDL_MAJOR_VERSION 3\n#define SDL_MINOR_VERSION 4\n"
+                   "#define SDL_MICRO_VERSION 0\n")
+        self.write("sdl/LICENSE.txt", "SDL3 terms\n")
+        self.write("usr/lib/cmake/SDL3/SDL3Config.cmake", "add_library(SDL3::SDL3 INTERFACE IMPORTED)\n")
+        self.write("usr/lib/cmake/SDL3/SDL3ConfigVersion.cmake", "set(PACKAGE_VERSION 3.4.0)\n"
+                   "set(PACKAGE_VERSION_COMPATIBLE TRUE)\n")
+        self.write("usr/share/licenses/SDL3/LICENSE.txt", "installed SDL3\n")
+        self.write("project/CMakeLists.txt", "cmake_minimum_required(VERSION 3.19)\nproject(Synthetic LANGUAGES NONE)\n"
+                   f'include("{cmake.as_posix()}")\ngenesisrecomp_find_sdl()\n')
+        build = self.root / "build"
+
+        def configure(*options):
+            subprocess.run(["cmake", "-S", str(self.root / "project"), "-B", str(build),
+                            "-DGENESIS_SDL_BACKEND=SDL3", *options], check=True, capture_output=True, text=True)
+            return package_title.cmake_cache(build)
+        cache = configure("-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON",
+                          "-DGENESIS_SDL3_SOURCE_DIR=" + (self.root / "sdl").as_posix())
+        package_title.stage_sdl3_notice(self.stage, cache)
+        self.assertEqual(self.staged(), "SDL3 terms\n")
+        # The same build directory, now with an installed SDL3: the earlier source tree no longer counts.
+        cache = configure("-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=OFF",
+                          "-DSDL3_DIR=" + (self.root / "usr/lib/cmake/SDL3").as_posix())
+        package_title.stage_sdl3_notice(self.stage, cache)
+        self.assertEqual(self.staged(), "installed SDL3\n")
 
 
 class FeedbackAccessoryTests(unittest.TestCase):
@@ -537,7 +637,7 @@ class CheckOnlyTests(unittest.TestCase):
         self.tool = tool
         self.remote = {}
 
-    def make(self, *, manifest=None, extra_title_files=None, planted=b''):
+    def make(self, *, manifest=None, extra_title_files=None, planted=b'', cache=''):
         files = dict(self.title_files)
         if manifest is not None:
             files['title.json'] = json.dumps(manifest)
@@ -555,7 +655,7 @@ class CheckOnlyTests(unittest.TestCase):
             'GENESIS_BUILD_PROFILE:STRING=release\nGENESIS_DEBUG_RINGS:BOOL=OFF\n'
             'GENESIS_EXECUTION_PROFILE:STRING=hle\nCMAKE_BUILD_TYPE:STRING=Release\n'
             f'CMAKE_CXX_COMPILER:FILEPATH={shutil.which("g++")}\n'
-            f'CMAKE_C_COMPILER:FILEPATH={self.msys / "mingw64/bin/gcc.exe"}\n', encoding='utf-8')
+            f'CMAKE_C_COMPILER:FILEPATH={self.msys / "mingw64/bin/gcc.exe"}\n' + cache, encoding='utf-8')
         (build / 'genesis-title-build.json').write_text(json.dumps({
             'format': 1, 'programs': [{'target': 'Game', 'executable': str(executable), 'decoder': '',
                                        'code_map': str(self.input_manifest),
@@ -603,6 +703,21 @@ class CheckOnlyTests(unittest.TestCase):
         with zipfile.ZipFile(output) as archive:
             names = set(archive.namelist())
         self.assertTrue({'Game.exe', 'SOURCE.json', 'licenses/extra.txt', 'README.txt'} <= names, names)
+
+    def test_a_static_sdl3_ships_its_licence_or_stops_the_package(self):
+        source = self.root / 'sdl3-src'
+        source.mkdir()
+        self.make(cache=f'GENESIS_SDL_BACKEND:STRING=SDL3\nGENESIS_SDL3_BUILT_SOURCE_DIR:INTERNAL={source}\n')
+        status, report = self.check()
+        self.assertEqual(status, package_title.CHECK_FAILED)
+        self.assertEqual([row['check'] for row in report['failures']], ['sdl3-notice'])
+        with self.assertRaisesRegex(ValueError, 'uses SDL3, but its licence text was not found'):
+            self.run_tool('--output', str(self.root / 'out/Game.zip'))
+        (source / 'LICENSE.txt').write_text('Synthetic SDL3 terms\n', encoding='utf-8')
+        output = self.root / 'out/Game.zip'
+        self.assertEqual(self.run_tool('--output', str(output)), 0)
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(archive.read('licenses/SDL3.txt').split(), b'Synthetic SDL3 terms'.split())
 
     def test_three_independent_defects_are_all_reported(self):
         # Three unrelated defects: a missing title field, a bundled DLL with

@@ -6,7 +6,7 @@
 #include "replay_hash.h"
 #include "game_spec.h"
 #define SDL_MAIN_HANDLED
-#include <SDL2/SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
       return 2;
   }
   machine.part[0] = sram[0] + (unsigned)loaded;
-  if (SDL_Init(0))
+  if (GENESIS_SDL_RC(SDL_Init(0)))
     return 1;
 #if RECOMP_LAUNCHER
   if (play) {

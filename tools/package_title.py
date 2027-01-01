@@ -436,6 +436,42 @@ def stage_windows_notices(stage: Path, cache: dict, runtime_dirs: list[Path],
              'version': item['package']['version']} for item in components]
 
 
+def stage_sdl3_notice(stage: Path, cache: dict) -> str | None:
+    """Stage SDL3's licence text when the build uses SDL3; returns where it is in the package.
+
+    A static SDL3 leaves no library in the stage, so the build cache decides. CMake records the source
+    tree when it builds SDL3 itself. An installed SDL3 has the text under its own prefix, or, where the
+    distribution keeps it elsewhere, among the notices of the bundled shared library (run this after
+    those are staged). Anything else stops packaging.
+    """
+    if cache.get('GENESIS_SDL_BACKEND', '').upper() != 'SDL3':
+        return None
+    built = cache.get('GENESIS_SDL3_BUILT_SOURCE_DIR')
+    installed = cache.get('SDL3_DIR', '')
+    if built:
+        candidates = [Path(built) / 'LICENSE.txt']
+    elif installed and not installed.endswith('-NOTFOUND'):
+        candidates = [prefix / 'share/licenses' / name for prefix in Path(installed).parents
+                      for name in ('SDL3/LICENSE.txt', 'sdl3/LICENSE.txt', 'sdl3/LICENSE')]
+    else:
+        candidates = []
+    for source in candidates:
+        if source.is_file() and source.stat().st_size:
+            target = stage / 'licenses/SDL3.txt'
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(source, target)
+            return 'licenses/SDL3.txt'
+    if not built:
+        for folder in ('licenses/windows', 'licenses/linux'):
+            for path in sorted((stage / folder).rglob('*')):
+                name = path.relative_to(stage / folder).as_posix()
+                # linux/PACKAGE.txt is pacman's package description, not a licence.
+                if path.is_file() and 'sdl3' in name.casefold() and ('/' in name or name.endswith('.copyright')):
+                    return folder + '/' + name
+    raise ValueError('The build uses SDL3, but its licence text was not found' +
+                     (': ' + str(candidates[0]) if built else ' beside SDL3_DIR or among the runtime notices'))
+
+
 def check_feedback_accessories(payload: dict[str, Path], accessories: tuple[str, ...], engine: Path) -> None:
     """A title whose report format the Genesis diagnostic does not handle never ships its files."""
     if accessories:
@@ -1293,6 +1329,10 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
                             'exec "$HERE/' + program['target'] + '" "$@"\n', encoding='utf-8')
                         wrapper.chmod(0o755)
                 run('launch-scripts', 'Linux launch scripts', wrappers, needs=('stage',))
+        if cache.get('GENESIS_SDL_BACKEND', '').upper() == 'SDL3':
+            run('sdl3-notice', 'SDL3 licence text, for a shared or a static SDL3',
+                lambda: stage_sdl3_notice(stage, cache), needs=('stage', 'build-record', 'runtime-closure') +
+                (('runtime-notices',) if args.platform == 'windows' else ()))
         if args.platform != 'windows':
             appended = {}
         helpers = run('helper-integrity', 'Bundled helper programs intact: byte-identical to the build, archive whole, '

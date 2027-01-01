@@ -1,12 +1,12 @@
 set(_ew_root "${CMAKE_CURRENT_LIST_DIR}/../..")
-find_package(SDL2 REQUIRED CONFIG)
+genesisrecomp_find_sdl()
 foreach(_mode IN ITEMS threads fallback)
     add_executable(engine_work_${_mode}
         "${CMAKE_CURRENT_LIST_DIR}/engine_work_test.c"
         "${_ew_root}/runner/engine_worker.c")
     target_compile_features(engine_work_${_mode} PRIVATE c_std_11)
     target_include_directories(engine_work_${_mode} PRIVATE "${_ew_root}/runner")
-    target_link_libraries(engine_work_${_mode} PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(engine_work_${_mode})
     if(_mode STREQUAL "threads")
         target_compile_definitions(engine_work_${_mode} PRIVATE GENESIS_ENGINE_WORKERS=1)
     else()

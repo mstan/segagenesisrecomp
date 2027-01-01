@@ -2,7 +2,7 @@
 #ifndef GENESIS_RENDER_ADAPTER_SDL_H
 #define GENESIS_RENDER_ADAPTER_SDL_H
 
-#include <SDL2/SDL.h>
+#include "../sdl_compat.h"
 #include "render_adapter.h"
 
 #ifdef __cplusplus

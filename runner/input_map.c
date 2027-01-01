@@ -4,7 +4,7 @@
 #include "input_map.h"
 #include "gamepad.h"
 
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 #include <string.h>
 
 InputMap g_input_map;
@@ -108,7 +108,7 @@ void input_map_init_defaults(void)
 uint16_t input_map_key_mask(int player)
 {
     if (player < 0 || player >= INPUT_MAX_PLAYERS) return 0;
-    const Uint8 *ks = SDL_GetKeyboardState(NULL);
+    const GENESIS_SDL_KEY_STATE *ks = SDL_GetKeyboardState(NULL);
     if (!ks) return 0;
     const PlayerInput *pi = &g_input_map.p[player];
     uint16_t m = 0;

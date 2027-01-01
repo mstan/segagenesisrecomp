@@ -40,16 +40,30 @@ static DWORD WINAPI post_events(void *context)
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
-    SDL_SetMainReady();
+    GENESIS_SDL_SET_MAIN_READY();
 #ifndef _WIN32
-    SDL_setenv("SDL_VIDEODRIVER","dummy",1);
+    GENESIS_SDL_SETENV("SDL_VIDEODRIVER","dummy",1);
 #endif
+#if GENESIS_SDL3
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+#else
     CHECK(!SDL_Init(SDL_INIT_VIDEO));
+#endif
+#if GENESIS_SDL3
+    SDL_Window *window=SDL_CreateWindow("Window event test",64,64,SDL_WINDOW_HIDDEN);
+#else
     SDL_Window *window=SDL_CreateWindow("Window event test",0,0,64,64,SDL_WINDOW_HIDDEN);
+#endif
     CHECK(window);
 #ifdef _WIN32
+#if GENESIS_SDL3
+    CHECK(fiber_convert_thread());
+    handle=(HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window),SDL_PROP_WINDOW_WIN32_HWND_POINTER,NULL);
+    CHECK(handle);
+#else
     CHECK(fiber_convert_thread());SDL_SysWMinfo info;SDL_VERSION(&info.version);
     CHECK(SDL_GetWindowWMInfo(window,&info));handle=info.info.win.window;
+#endif
     original=(WNDPROC)SetWindowLongPtrW(handle,GWLP_WNDPROC,(LONG_PTR)modal_loop);CHECK(original);
     CHECK(window_pump_init(window));
     const ModalCase cases[]={{WM_APP+1,0},{WM_NCLBUTTONDOWN,HTMINBUTTON},

@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <SDL2/SDL.h>
+#include "../sdl_compat.h"
 #include "color_lut.h"
 
 #ifdef __cplusplus

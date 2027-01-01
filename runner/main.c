@@ -6,7 +6,7 @@
 #include "video/render_adapter_sdl.h"
 #include "video/genesis_raster_jobs.h"
 /*
- * main.c â€” shared SDL2 frontend for native Genesis recompilation targets.
+ * main.c â€” shared SDL frontend (SDL2 or SDL3) for native Genesis recompilation targets.
  *
  * A game repository supplies g_game_spec, generated 68000 code, ROM identity,
  * and launcher metadata. This frontend owns the clean-room machine runtime,
@@ -35,7 +35,10 @@
 #endif
 #endif
 
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
+#if GENESIS_SDL3
+#include <SDL3/SDL_main.h>
+#endif
 #include "host_window_events.h"
 #ifdef __SWITCH__
 #include <recomp_platform.h>
@@ -91,15 +94,25 @@ static void cancel_load_hold(void)
 static void load_hold_event(const SDL_Event *event, SDL_Window *window)
 {
     if ((event->type == SDL_KEYUP && s_load_hold.source == GENESIS_LOAD_HOLD_KEYBOARD &&
-         event->key.keysym.sym == s_load_key) ||
+         GENESIS_SDL_KEY_SYM(event->key) == s_load_key) ||
         (s_load_hold.source == GENESIS_LOAD_HOLD_PAD && gamepad_cancels_quickload(event)))
         cancel_load_hold();
+#if GENESIS_SDL3
+    if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST &&
+        event->window.windowID == SDL_GetWindowID(window)) {
+        if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+            s_load_hold_focused = 1;
+        else if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                 event->type == SDL_EVENT_WINDOW_HIDDEN ||
+                 event->type == SDL_EVENT_WINDOW_MINIMIZED) {
+#else
     if (event->type == SDL_WINDOWEVENT && event->window.windowID == SDL_GetWindowID(window)) {
         if (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
             s_load_hold_focused = 1;
         else if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
                  event->window.event == SDL_WINDOWEVENT_HIDDEN ||
                  event->window.event == SDL_WINDOWEVENT_MINIMIZED) {
+#endif
             s_load_hold_focused = 0;
             cancel_load_hold();
         }
@@ -114,7 +127,7 @@ static void draw_load_hold(SDL_Renderer *renderer)
 {
     if (!genesis_load_hold_visible(&s_load_hold)) return;
     if (!s_load_hold_texture) {
-        s_load_hold_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        s_load_hold_texture = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
             SDL_TEXTUREACCESS_STREAMING, GENESIS_LOAD_HOLD_WIDTH, GENESIS_LOAD_HOLD_HEIGHT);
         if (!s_load_hold_texture) return;
         SDL_SetTextureBlendMode(s_load_hold_texture, SDL_BLENDMODE_BLEND);
@@ -123,14 +136,14 @@ static void draw_load_hold(SDL_Renderer *renderer)
     genesis_load_hold_draw(&s_load_hold, SDL_GetTicks64(), pixels);
     SDL_UpdateTexture(s_load_hold_texture, NULL, pixels, GENESIS_LOAD_HOLD_WIDTH * 4);
     int w, h;
-    SDL_RenderGetLogicalSize(renderer, &w, &h);
+    GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer, &w, &h);
     if (w <= 0 || h <= 0) SDL_GetRendererOutputSize(renderer, &w, &h);
     int width = w - 16;
     if (width > GENESIS_LOAD_HOLD_WIDTH) width = GENESIS_LOAD_HOLD_WIDTH;
     if (width <= 0 || h <= 16) return;
     int height = width * GENESIS_LOAD_HOLD_HEIGHT / GENESIS_LOAD_HOLD_WIDTH;
     SDL_Rect dst = {(w - width) / 2, h - height - 8, width, height};
-    SDL_RenderCopy(renderer, s_load_hold_texture, NULL, &dst);
+    GENESIS_SDL_RENDER_COPY(renderer, s_load_hold_texture, NULL, &dst);
 }
 
 /* ---- Local change: a message in the bottom left corner -------------------
@@ -173,8 +186,8 @@ static void draw_notice(SDL_Renderer *renderer)
     }
     if (expired) { s_notice[0] = 0; return; }
     int lw = 0, lh = 0, ow = 0, oh = 0;
-    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
-    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer, &lw, &lh);
+    if (lw > 0 && lh > 0) GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(renderer, 0, 0);
     SDL_GetRendererOutputSize(renderer, &ow, &oh);
     if (s_notice_stale) {
         s_notice_stale = 0;
@@ -186,7 +199,7 @@ static void draw_notice(SDL_Renderer *renderer)
         uint32_t *pixels = (uint32_t *)malloc((size_t)s_notice_w * s_notice_h * 4);
         if (pixels) {
             gen_ovl_draw_notice(pixels, s_notice_w, s_notice_h, s_notice, scale);
-            s_notice_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+            s_notice_texture = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
                                                  SDL_TEXTUREACCESS_STATIC, s_notice_w, s_notice_h);
             if (s_notice_texture) {
                 SDL_UpdateTexture(s_notice_texture, NULL, pixels, s_notice_w * 4);
@@ -197,9 +210,9 @@ static void draw_notice(SDL_Renderer *renderer)
     }
     if (s_notice_texture) {
         SDL_Rect dst = {oh / 60, oh - s_notice_h - oh / 60, s_notice_w, s_notice_h};
-        SDL_RenderCopy(renderer, s_notice_texture, NULL, &dst);
+        GENESIS_SDL_RENDER_COPY(renderer, s_notice_texture, NULL, &dst);
     }
-    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, lw, lh);
+    if (lw > 0 && lh > 0) GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(renderer, lw, lh);
 }
 
 /* =========================================================================
@@ -531,7 +544,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
         app_config_apply_video(g_game_spec.video);s_ws_user_on=0;
     } else if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_FULLSCREEN)) {
         g_app_config.fullscreen = v;
-        SDL_SetWindowFullscreen(c->window, genesis_android_fullscreen_flags(v == 2 ? SDL_WINDOW_FULLSCREEN : v == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+        GENESIS_SDL_SET_WINDOW_FULLSCREEN(c->window, genesis_android_fullscreen_flags(v == 2 ? SDL_WINDOW_FULLSCREEN : v == 1 ? GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     } else if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE)) {
         g_app_config.window_scale = v;
         if (!(SDL_GetWindowFlags(c->window) & SDL_WINDOW_FULLSCREEN)) SDL_SetWindowSize(c->window, 320*v, 224*v);
@@ -548,7 +561,7 @@ static int runtime_ui_set(void *p, const RecompRuntimeUiItem *i, int v) {
     } else if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_LINEAR_FILTER)) {
         SDL_ScaleMode mode = v ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
         g_app_config.linear_filter = v;
-        if (SDL_SetTextureScaleMode(c->texture, mode) == 0)
+        if (GENESIS_SDL_RC(SDL_SetTextureScaleMode(c->texture, mode)) == 0)
             s_frame_texture_filtered = mode != SDL_ScaleModeNearest;
     } else if (!strcmp(i->key, RECOMP_RUNTIME_UI_KEY_VOLUME)) {
         g_app_config.volume = v; audio_set_master_volume(v);
@@ -583,21 +596,31 @@ static int runtime_ui_pointer_event(SDL_Renderer *renderer,const SDL_Event *ev,i
     static SDL_TouchID touch;
     static SDL_FingerID finger;
     RecompRuntimeUi *ui=s_runtime_ui.ui;
+#if GENESIS_SDL3
+    if(!recomp_runtime_ui_is_open(ui) ||
+       ev->type==SDL_EVENT_WINDOW_FOCUS_LOST || ev->type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+       ev->type==SDL_APP_WILLENTERBACKGROUND) {
+#else
     if(!recomp_runtime_ui_is_open(ui) ||
        (ev->type==SDL_WINDOWEVENT && (ev->window.event==SDL_WINDOWEVENT_FOCUS_LOST ||
         ev->window.event==SDL_WINDOWEVENT_SIZE_CHANGED)) || ev->type==SDL_APP_WILLENTERBACKGROUND) {
+#endif
         owner=0;recomp_runtime_ui_handle_pointer(ui,width,height,0,0,-1);
         return 0;
     }
     /* SDL2's renderer event watch already removes the letterbox: finger x/y
      * are normalized to the rendered viewport; mouse x/y are logical units.
      * Convert those once into the ARGB frame used by the software menu. */
+#if GENESIS_SDL3
+    SDL_Event render_event;
+    ev = genesis_sdl3_render_pointer_event(renderer, ev, &render_event);
+#endif
     if(ev->type==SDL_FINGERDOWN || ev->type==SDL_FINGERUP || ev->type==SDL_FINGERMOTION) {
-        if(ev->tfinger.touchId==SDL_MOUSE_TOUCHID)return 1;
+        if(ev->tfinger.GENESIS_SDL_TOUCH_ID==SDL_MOUSE_TOUCHID)return 1;
         if(ev->type==SDL_FINGERDOWN) {
             if(owner)return 1;
-            owner=1;touch=ev->tfinger.touchId;finger=ev->tfinger.fingerId;
-        } else if(owner!=1 || touch!=ev->tfinger.touchId || finger!=ev->tfinger.fingerId)return 1;
+            owner=1;touch=ev->tfinger.GENESIS_SDL_TOUCH_ID;finger=ev->tfinger.GENESIS_SDL_FINGER_ID;
+        } else if(owner!=1 || touch!=ev->tfinger.GENESIS_SDL_TOUCH_ID || finger!=ev->tfinger.GENESIS_SDL_FINGER_ID)return 1;
         if(ev->type!=SDL_FINGERMOTION) {
             if(ev->type==SDL_FINGERUP)owner=0;
             recomp_runtime_ui_handle_pointer(ui,width,height,(int)(ev->tfinger.x*width),
@@ -611,7 +634,7 @@ static int runtime_ui_pointer_event(SDL_Renderer *renderer,const SDL_Event *ev,i
         if(which==SDL_TOUCH_MOUSEID || ev->type==SDL_MOUSEMOTION || ev->button.button!=SDL_BUTTON_LEFT)return 1;
         if(ev->type==SDL_MOUSEBUTTONDOWN) {if(owner)return 1;owner=2;}
         else {if(owner!=2)return 1;owner=0;}
-        int logical_w=0,logical_h=0;SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+        int logical_w=0,logical_h=0;GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer,&logical_w,&logical_h);
         if(logical_w<=0)logical_w=width;if(logical_h<=0)logical_h=height;
         recomp_runtime_ui_handle_pointer(ui,width,height,
             (int)((double)ev->button.x*width/logical_w),(int)((double)ev->button.y*height/logical_h),
@@ -765,16 +788,16 @@ static void cursor_autohide_update(SDL_Window *window, const SDL_Event *ev)
         if (ev->type == SDL_MOUSEMOTION || ev->type == SDL_MOUSEBUTTONDOWN ||
             ev->type == SDL_MOUSEBUTTONUP || ev->type == SDL_MOUSEWHEEL) {
             s_last_activity = now;
-            if (s_hidden) { SDL_ShowCursor(SDL_ENABLE); s_hidden = 0; }
+            if (s_hidden) { GENESIS_SDL_SHOW_CURSOR(); s_hidden = 0; }
         }
         return;
     }
     int fullscreen = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     if (!fullscreen) {
-        if (s_hidden) { SDL_ShowCursor(SDL_ENABLE); s_hidden = 0; }
+        if (s_hidden) { GENESIS_SDL_SHOW_CURSOR(); s_hidden = 0; }
         s_last_activity = now;   /* entering fullscreen starts a fresh timeout */
     } else if (!s_hidden && (Uint32)(now - s_last_activity) >= CURSOR_AUTOHIDE_MS) {
-        SDL_ShowCursor(SDL_DISABLE);
+        GENESIS_SDL_HIDE_CURSOR();
         s_hidden = 1;
     }
 }
@@ -810,8 +833,8 @@ static void update_render_logical_size(SDL_Renderer *renderer)
          * would crop it; integer mode keeps the window at least 1x. */
         SDL_Window *window = SDL_RenderGetWindow(renderer);
         if (window) SDL_SetWindowMinimumSize(window, integer ? w : 1, integer ? h : 1);
-        SDL_RenderSetIntegerScale(renderer, integer ? SDL_TRUE : SDL_FALSE);
-        if (SDL_RenderSetLogicalSize(renderer, w, h) == 0) {
+        GENESIS_SDL_RENDER_SET_INTEGER_SCALE(renderer, integer ? SDL_TRUE : SDL_FALSE);
+        if (GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(renderer, w, h) == 0) {
             s_last_renderer = renderer;
             s_last_w = w;
             s_last_h = h;
@@ -828,7 +851,7 @@ static void update_render_logical_size(SDL_Renderer *renderer)
         fprintf(stderr,"[display] raw=%dx%d logical=%dx%d output=%dx%d viewport=%d,%d,%d,%d integer=%d minimum=%dx%d hidpi=%d\n",
             s_screen_width,s_screen_height,s_last_w,s_last_h,ow,oh,
             viewport.x,viewport.y,viewport.w,viewport.h,
-            SDL_RenderGetIntegerScale(renderer),mw,mh,
+            GENESIS_SDL_RENDER_GET_INTEGER_SCALE(renderer),mw,mh,
             traced_window && (SDL_GetWindowFlags(traced_window)&SDL_WINDOW_ALLOW_HIGHDPI)!=0);
         s_trace_w=s_screen_width;s_trace_h=s_screen_height;
     }
@@ -1001,11 +1024,11 @@ static void custom_video_prepare(void)
      * width() already published the configured simulation width above. */
     int width = s_video_frame.width;
     if (!width) return;
-    SDL_RendererInfo info;
+    GENESIS_SDL_RENDERER_INFO info;
     /* Legacy adapters may derive guest hooks from their published width.
      * Never invoke one at a smaller local width: preserve its logical request
      * and use exact native presentation when this host cannot fit it. */
-    if (SDL_GetRendererInfo(s_video_renderer, &info) == 0 && info.max_texture_width > 0 &&
+    if (GENESIS_SDL_GET_RENDERER_INFO(s_video_renderer, &info) == 0 && info.max_texture_width > 0 &&
         width > info.max_texture_width) {
         game_video_native_fallback(&s_video_frame);
         return;
@@ -1026,7 +1049,7 @@ static void custom_video_prepare(void)
         size_t count = (size_t)width * MAX_SCREEN_HEIGHT;
         uint32_t *frame = (uint32_t *)calloc(count, sizeof(uint32_t));
         uint32_t *present = (uint32_t *)calloc(count, sizeof(uint32_t));
-        SDL_Texture *next = SDL_CreateTexture(s_video_renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_Texture *next = GENESIS_SDL_CREATE_TEXTURE(s_video_renderer, SDL_PIXELFORMAT_ARGB8888,
                                               SDL_TEXTUREACCESS_STREAMING, width, MAX_SCREEN_HEIGHT);
         if (!frame || !present || !next) {
             free(frame); free(present); SDL_DestroyTexture(next);
@@ -3110,7 +3133,7 @@ static SDL_Rect panel_fit(int lw, int lh, int pw, int ph)
 static SDL_Rect states_panel_rect(SDL_Renderer *renderer, int pw, int ph)
 {
     int logical_w=0,logical_h=0;
-    SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+    GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer,&logical_w,&logical_h);
     if(logical_w<=0 || logical_h<=0) {
         logical_w=display_logical_width();logical_h=display_logical_height();
     }
@@ -3124,6 +3147,10 @@ static int states_mouse(SDL_Renderer *renderer, const SDL_Event *ev, int pw, int
 {
     static int last_x = -1, last_y = -1;
     int x, y, what;
+#if GENESIS_SDL3
+    SDL_Event render_event;
+    ev = genesis_sdl3_render_pointer_event(renderer, ev, &render_event);
+#endif
     switch (ev->type) {
     case SDL_MOUSEMOTION: x = ev->motion.x; y = ev->motion.y; what = LS_MOUSE_MOVE; break;
     case SDL_MOUSEBUTTONDOWN:
@@ -3141,7 +3168,7 @@ static int states_mouse(SDL_Renderer *renderer, const SDL_Event *ev, int pw, int
     }
     if (ev->type != SDL_MOUSEWHEEL) {
         int logical_w=0,logical_h=0;
-        SDL_RenderGetLogicalSize(renderer,&logical_w,&logical_h);
+        GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer,&logical_w,&logical_h);
         if (logical_w<=0 || logical_h<=0) {   /* (window points to output pixels: high DPI) */
             int ww=0,wh=0,ow=0,oh=0;
             SDL_GetWindowSize(SDL_RenderGetWindow(renderer),&ww,&wh);
@@ -3161,7 +3188,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
                                int *running, int turbo)
 {
     cancel_load_hold();
-    SDL_Texture *panel = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_Texture *panel = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
                                            SDL_TEXTUREACCESS_STREAMING, 640, 448);
     if (!panel) { genesis_local_states_cancel(); return; }
     SDL_SetTextureBlendMode(panel, SDL_BLENDMODE_BLEND);
@@ -3181,7 +3208,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
                 }
                 if (ev.type != SDL_KEYDOWN) continue;
                 int mode = genesis_local_states_is_open();
-                SDL_Keycode key = ev.key.keysym.sym;
+                SDL_Keycode key = GENESIS_SDL_KEY_SYM(ev.key);
                 if (!ev.key.repeat && (key == SDLK_ESCAPE || key == SDLK_F7 || key == SDLK_F8))
                     genesis_local_states_cancel();
                 else if (key == SDLK_LEFT) genesis_local_states_move(-1);
@@ -3233,8 +3260,8 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
         SDL_Rect src = {0, 0, s_screen_width, s_screen_height};
         SDL_Rect dst = states_panel_rect(renderer, pw, ph);   /* Local change: shared with the mouse */
         SDL_RenderClear(renderer);
-        SDL_RenderCopy(renderer, game, &src, NULL);
-        SDL_RenderCopy(renderer, panel, NULL, &dst);
+        GENESIS_SDL_RENDER_COPY(renderer, game, &src, NULL);
+        GENESIS_SDL_RENDER_COPY(renderer, panel, NULL, &dst);
         SDL_RenderPresent(renderer);
     }
     SDL_DestroyTexture(panel);
@@ -3244,7 +3271,7 @@ static void local_states_modal(SDL_Renderer *renderer, SDL_Texture *game,
     while (*running) {
         /* The cooperative wait below updates input without entering a
          * native move/resize loop on the scheduler stack. */
-        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        const GENESIS_SDL_KEY_STATE *keys = SDL_GetKeyboardState(NULL);
         int key_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] ||
                        keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_F7] ||
                        keys[SDL_SCANCODE_F8];
@@ -3509,8 +3536,8 @@ int pause_menu_host_get(PauseMenuId id)
     if (pm_rapid_button(id) >= 0) return g_input_map.p[s_pm_player].rapid[pm_rapid_button(id)];
     switch (id) {
     case PM_FULLSCREEN: {
-        Uint32 f = s_pm_window ? SDL_GetWindowFlags(s_pm_window) : 0;
-        if ((f & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP) return 1;
+        Uint32 f = s_pm_window ? GENESIS_SDL_GET_WINDOW_FLAGS(s_pm_window) : 0;
+        if ((f & GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP) == GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP) return 1;
         return (f & SDL_WINDOW_FULLSCREEN) ? 2 : 0;
     }
     case PM_WINDOW_SCALE:   return g_app_config.window_scale;
@@ -3562,8 +3589,8 @@ int pause_menu_host_set(PauseMenuId id, int v)
     case PM_FULLSCREEN:
         if (v < 0 || v > 2 || !s_pm_window) return 0;
         if (v) g_app_config.fullscreen = v;   /* F11 toggles back to this mode */
-        SDL_SetWindowFullscreen(s_pm_window, v == 2 ? SDL_WINDOW_FULLSCREEN
-                                           : v == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        GENESIS_SDL_SET_WINDOW_FULLSCREEN(s_pm_window, v == 2 ? SDL_WINDOW_FULLSCREEN
+                                           : v == 1 ? GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
         if (!v) { g_app_config.fullscreen = 0; pm_apply_window_size(); }
         update_render_logical_size(s_pm_renderer);
         return 1;
@@ -3591,12 +3618,12 @@ int pause_menu_host_set(PauseMenuId id, int v)
     case PM_MOUSE_HIDE:    g_app_config.mouse_hide = v < 1 ? 1 : v > 10 ? 10 : v; return 1;
     case PM_INTEGER_SCALE:
         g_app_config.integer_scale = v != 0;
-        if (s_pm_renderer) SDL_RenderSetIntegerScale(s_pm_renderer, v ? SDL_TRUE : SDL_FALSE);
+        if (s_pm_renderer) GENESIS_SDL_RENDER_SET_INTEGER_SCALE(s_pm_renderer, v ? SDL_TRUE : SDL_FALSE);
         return 1;
     case PM_LINEAR_FILTER: {
         SDL_ScaleMode mode = v ? SDL_ScaleModeLinear : SDL_ScaleModeNearest;
         g_app_config.linear_filter = v != 0;
-        if (s_pm_texture && SDL_SetTextureScaleMode(s_pm_texture, mode) == 0)
+        if (s_pm_texture && GENESIS_SDL_RC(SDL_SetTextureScaleMode(s_pm_texture, mode)) == 0)
             s_frame_texture_filtered = mode != SDL_ScaleModeNearest;
         return 1;
     }
@@ -3677,7 +3704,7 @@ void pause_menu_host_save(void)
 static SDL_Rect menu_panel_rect(SDL_Renderer *renderer, int pw, int ph)
 {
     int lw = 0, lh = 0;
-    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
+    GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer, &lw, &lh);
     if (lw <= 0 || lh <= 0) { lw = s_screen_width; lh = s_screen_height; }
     return panel_fit(lw, lh, pw, ph);
 }
@@ -3689,6 +3716,10 @@ static void menu_mouse(SDL_Renderer *renderer, const SDL_Event *ev)
     static int last_x = -1, last_y = -1;
     int x, y;
     PauseMenuMouse what;
+#if GENESIS_SDL3
+    SDL_Event render_event;
+    ev = genesis_sdl3_render_pointer_event(renderer, ev, &render_event);
+#endif
     switch (ev->type) {
     case SDL_MOUSEMOTION: x = ev->motion.x; y = ev->motion.y; what = PM_MOUSE_MOVE; break;
     case SDL_MOUSEBUTTONDOWN:
@@ -3706,7 +3737,7 @@ static void menu_mouse(SDL_Renderer *renderer, const SDL_Event *ev)
     }
     if (ev->type != SDL_MOUSEWHEEL) {
         int logical_w = 0, logical_h = 0;
-        SDL_RenderGetLogicalSize(renderer, &logical_w, &logical_h);
+        GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer, &logical_w, &logical_h);
         if (logical_w <= 0 || logical_h <= 0) {   /* (window points to output pixels: high DPI) */
             int ww = 0, wh = 0, ow = 0, oh = 0;
             SDL_GetWindowSize(SDL_RenderGetWindow(renderer), &ww, &wh);
@@ -3726,7 +3757,7 @@ static void menu_mouse(SDL_Renderer *renderer, const SDL_Event *ev)
 static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *game,
                                         int *running, int turbo)
 {
-    SDL_Texture *panel = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_Texture *panel = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
                                            SDL_TEXTUREACCESS_STREAMING, 640, 448);
     if (!panel) return PM_RESULT_RESUME;
     s_pm_texture = game;
@@ -3745,7 +3776,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                 if (pm_is_hotkey(pause_menu_capture_id())) {   /* Local change: hotkeys */
                     PauseMenuId hk = (PauseMenuId)pause_menu_capture_id();
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
-                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        SDL_Scancode sc = GENESIS_SDL_KEY_SCANCODE(ev.key);
                         if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
                         else if (sc == SDL_SCANCODE_DELETE) {
                             *pm_hotkey_key(hk) = 0;
@@ -3754,7 +3785,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                             pause_menu_capture_end(PM_CAPTURE_CLEARED);
                         } else { pm_bind_hotkey_key(hk, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
                     } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-                        pm_bind_hotkey_pad(hk, ev.cbutton.button);
+                        pm_bind_hotkey_pad(hk, ev.GENESIS_SDL_CBUTTON.button);
                         pause_menu_capture_end(PM_CAPTURE_BOUND);
                     }   /* sticks and triggers can't be hotkeys */
                     if (pause_menu_capture_id() < 0) {
@@ -3766,7 +3797,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                 if (pause_menu_capture_id() >= 0) {   /* binding capture */
                     int b = pause_menu_capture_id() - PM_BIND_FIRST;
                     if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
-                        SDL_Scancode sc = ev.key.keysym.scancode;
+                        SDL_Scancode sc = GENESIS_SDL_KEY_SCANCODE(ev.key);
                         if (sc == SDL_SCANCODE_ESCAPE) pause_menu_capture_end(PM_CAPTURE_CANCELLED);
                         else if (sc == SDL_SCANCODE_DELETE) {
                             g_input_map.p[s_pm_player].key[b] = 0;
@@ -3774,13 +3805,13 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                             pause_menu_capture_end(PM_CAPTURE_CLEARED);
                         } else { pm_bind_key(b, (int)sc); pause_menu_capture_end(PM_CAPTURE_BOUND); }
                     } else if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-                        GamepadBind g = {GP_BIND_BUTTON, ev.cbutton.button, 0};
+                        GamepadBind g = {GP_BIND_BUTTON, ev.GENESIS_SDL_CBUTTON.button, 0};
                         pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
                     } else if (ev.type == SDL_CONTROLLERAXISMOTION &&
-                               (ev.caxis.value > 20000 || ev.caxis.value < -20000)) {
-                        int trigger = ev.caxis.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT;
-                        GamepadBind g = {GP_BIND_AXIS, ev.caxis.axis,
-                                         (trigger || ev.caxis.value > 0) ? +1 : -1};
+                               (ev.GENESIS_SDL_CAXIS.value > 20000 || ev.GENESIS_SDL_CAXIS.value < -20000)) {
+                        int trigger = ev.GENESIS_SDL_CAXIS.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT;
+                        GamepadBind g = {GP_BIND_AXIS, ev.GENESIS_SDL_CAXIS.axis,
+                                         (trigger || ev.GENESIS_SDL_CAXIS.value > 0) ? +1 : -1};
                         pm_bind_pad(b, g); pause_menu_capture_end(PM_CAPTURE_BOUND);
                     }
                     if (pause_menu_capture_id() < 0) {   /* done: don't act on the held input */
@@ -3794,7 +3825,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
                     continue;
                 }
                 if (ev.type != SDL_KEYDOWN) continue;
-                switch (ev.key.keysym.sym) {
+                switch (GENESIS_SDL_KEY_SYM(ev.key)) {
                 case SDLK_PAGEUP:   pause_menu_input(PM_IN_PREV_SECTION); break;
                 case SDLK_PAGEDOWN: pause_menu_input(PM_IN_NEXT_SECTION); break;
                 case SDLK_UP:     pause_menu_input(PM_IN_UP); break;
@@ -3845,12 +3876,12 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
         SDL_Rect dst = menu_panel_rect(renderer, pw, ph);   /* Local change: shared with the mouse */
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
-        SDL_RenderCopy(renderer, game, &src, NULL);
+        GENESIS_SDL_RENDER_COPY(renderer, game, &src, NULL);
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)(g_app_config.menu_dim * 255 / 100));
-        SDL_RenderFillRect(renderer, NULL);
+        GENESIS_SDL_RENDER_FILL_RECT(renderer, NULL);
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
-        SDL_RenderCopy(renderer, panel, NULL, &dst);
+        GENESIS_SDL_RENDER_COPY(renderer, panel, NULL, &dst);
         SDL_RenderPresent(renderer);
     }
     SDL_DestroyTexture(panel);
@@ -3862,7 +3893,7 @@ static PauseMenuResult pause_menu_modal(SDL_Renderer *renderer, SDL_Texture *gam
     /* Do not forward a held accept/cancel key into the resumed guest. */
     while (*running && result != PM_RESULT_QUIT) {
         SDL_PumpEvents();
-        const Uint8 *keys = SDL_GetKeyboardState(NULL);
+        const GENESIS_SDL_KEY_STATE *keys = SDL_GetKeyboardState(NULL);
         int key_held = keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE] ||
                        keys[SDL_SCANCODE_ESCAPE] || keys[SDL_SCANCODE_BACKSPACE] ||
                        keys[SDL_SCANCODE_KP_ENTER];
@@ -3944,15 +3975,15 @@ static bool standard_review_capture(void *unused,const char *path,const char *vi
     (void)unused;(void)view;
     if(!s_review_renderer||!s_review_texture){snprintf(error,size,"No complete presented picture yet");return false;}
     SDL_Renderer *r=s_review_renderer;int width=0,height=0,lw=0,lh=0;
-    SDL_RenderClear(r);SDL_RenderCopy(r,s_review_texture,&s_review_src,NULL);draw_load_hold(r);
-    SDL_RenderGetLogicalSize(r,&lw,&lh);SDL_RenderSetLogicalSize(r,0,0);
+    SDL_RenderClear(r);GENESIS_SDL_RENDER_COPY(r,s_review_texture,&s_review_src,NULL);draw_load_hold(r);
+    GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(r,&lw,&lh);GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(r,0,0);
     SDL_GetRendererOutputSize(r,&width,&height);
     unsigned char *rgba=NULL;bool ok=false;
     if(width>0&&height>0&&(uint64_t)width*height<=16000000u)rgba=malloc((size_t)width*height*4);
-    if(rgba&&SDL_RenderReadPixels(r,NULL,SDL_PIXELFORMAT_RGBA32,rgba,width*4)==0)
+    if(rgba&&GENESIS_SDL_RENDER_READ_PIXELS(r,NULL,SDL_PIXELFORMAT_RGBA32,rgba,width*4)==0)
         ok=recomp_review_write_png_rgba(path,(unsigned)width,(unsigned)height,rgba,(size_t)width*4,error,size);
     else snprintf(error,size,"Presented client readback is unavailable");
-    free(rgba);SDL_RenderSetLogicalSize(r,lw,lh);SDL_RenderPresent(r);return ok;
+    free(rgba);GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(r,lw,lh);SDL_RenderPresent(r);return ok;
 }
 static void standard_review_quit(void *unused){(void)unused;s_review_quit=1;}
 static int standard_review_begin(uint32_t *frame) {
@@ -3991,7 +4022,7 @@ static void pacing_update(SDL_Window *window, double target_fps, int vsync_allow
     int hz = 0;
     SDL_DisplayMode dm;
     int display = SDL_GetWindowDisplayIndex(window);
-    if (display >= 0 && SDL_GetCurrentDisplayMode(display, &dm) == 0) hz = dm.refresh_rate;
+    if (display >= 0 && GENESIS_SDL_GET_CURRENT_DISPLAY_MODE(display, &dm) == 0) hz = dm.refresh_rate;
     if (mode == s_host_mode && hz == s_host_hz) return;
     if (mode != s_host_mode || hz != s_host_hz) s_host_vsync_bad = 0;
     int lock = 0;
@@ -4055,8 +4086,8 @@ static void perf_overlay_render(SDL_Renderer *renderer, int redraw)
 {
     if (!g_app_config.perf_overlay) return;
     int lw = 0, lh = 0, ow = 0, oh = 0;
-    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
-    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, 0, 0);
+    GENESIS_SDL_RENDER_GET_LOGICAL_SIZE(renderer, &lw, &lh);
+    if (lw > 0 && lh > 0) GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(renderer, 0, 0);
     SDL_GetRendererOutputSize(renderer, &ow, &oh);
     if (s_perf_renderer != renderer) { s_perf_tex = NULL; s_perf_w = s_perf_h = 0; s_perf_renderer = renderer; redraw = 1; }
     if (redraw || !s_perf_tex) {
@@ -4067,7 +4098,7 @@ static void perf_overlay_render(SDL_Renderer *renderer, int redraw)
                 if (s_perf_tex) SDL_DestroyTexture(s_perf_tex);
                 s_perf_w = w > s_perf_w ? w : s_perf_w;
                 s_perf_h = h > s_perf_h ? h : s_perf_h;
-                s_perf_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                s_perf_tex = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
                                                SDL_TEXTUREACCESS_STREAMING, s_perf_w, s_perf_h);
                 if (s_perf_tex) SDL_SetTextureBlendMode(s_perf_tex, SDL_BLENDMODE_BLEND);
             }
@@ -4086,9 +4117,9 @@ static void perf_overlay_render(SDL_Renderer *renderer, int redraw)
         int m = (int)(16 * k + 0.5f), pos = g_app_config.perf_overlay_position & 3;
         SDL_Rect src = {0, 0, s_perf_cw, s_perf_ch};
         SDL_Rect dst = {pos & 1 ? ow - m - s_perf_cw : m, pos & 2 ? oh - m - s_perf_ch : m, s_perf_cw, s_perf_ch};
-        SDL_RenderCopy(renderer, s_perf_tex, &src, &dst);
+        GENESIS_SDL_RENDER_COPY(renderer, s_perf_tex, &src, &dst);
     }
-    if (lw > 0 && lh > 0) SDL_RenderSetLogicalSize(renderer, lw, lh);
+    if (lw > 0 && lh > 0) GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(renderer, lw, lh);
 }
 
 #if defined(__ANDROID__)
@@ -4781,9 +4812,16 @@ int main(int argc, char *argv[])
     /* Local change: face buttons by position, as on an Xbox pad (SDL3's rule): a Nintendo controller's right-hand button is
      * button 1 like an Xbox pad's B, not button 0 for its printed A (SDL2's default). The controls and PortBox, which
      * binds by position, then agree, and a Switch Pro Controller plays the SNES layout it shares. */
+#if !GENESIS_SDL3
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+#endif
+#if GENESIS_SDL3
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
+                  | SDL_INIT_GAMEPAD)) {
+#else
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS
                  | SDL_INIT_GAMECONTROLLER) != 0) {
+#endif
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -4842,13 +4880,13 @@ int main(int argc, char *argv[])
     /* Scripted launcher tests must stay hidden after the handoff to gameplay. */
     int test_hidden = getenv("LNG_SCRIPT") && getenv("LNG_TEST_HIDDEN");
     if (capture_mode) { win_w = capture_w; win_h = capture_h; }
-    Uint32 win_flags = ((benchmark_frames || test_hidden || capture_mode) ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN)
+    Uint32 win_flags = ((benchmark_frames || test_hidden || capture_mode) ? SDL_WINDOW_HIDDEN : GENESIS_SDL_WINDOW_SHOWN)
                      | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
     /* Launcher tri-state: 1 = borderless (desktop resolution, letterboxed by
      * SDL_RenderSetLogicalSize), 2 = exclusive (real mode change). */
     if (!benchmark_frames && !capture_mode) {
         if (g_app_config.fullscreen == 2)      win_flags |= SDL_WINDOW_FULLSCREEN;
-        else if (g_app_config.fullscreen == 1) win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        else if (g_app_config.fullscreen == 1) win_flags |= GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
     win_flags |= genesis_android_fullscreen_flags(0);
 #ifdef __SWITCH__
@@ -4856,7 +4894,7 @@ int main(int argc, char *argv[])
     win_w = platform_host.mode == RP_DOCKED ? 1920 : 1280;
     win_h = platform_host.mode == RP_DOCKED ? 1080 : 720;
 #endif
-    SDL_Window *window = SDL_CreateWindow(
+    SDL_Window *window = GENESIS_SDL_CREATE_WINDOW(
         window_title,
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         win_w, win_h,
@@ -4875,7 +4913,7 @@ int main(int argc, char *argv[])
             (custom_video_on || ws_armed()) ? "16:9 widescreen" : "4:3");
 
     /* Texture scaling filter (settings.ini / launcher): nearest vs bilinear. */
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, g_app_config.linear_filter ? "1" : "0");
+    SDL_SetHint(GENESIS_SDL_HINT_RENDER_SCALE_QUALITY, g_app_config.linear_filter ? "1" : "0");
 
     /* settings.ini `renderer`: an SDL driver name overrides the defaults below
      * (normal priority); SDL_RENDER_DRIVER in the environment still wins. */
@@ -4899,12 +4937,12 @@ int main(int argc, char *argv[])
      * manual frame pacer still bounds the rate, so on a 60/120 Hz display the
      * two simply settle on whichever is slower. Fall back to no-vsync if the
      * driver can't provide it. */
-    Uint32 renderer_flags = SDL_RENDERER_ACCELERATED;
+    Uint32 renderer_flags = GENESIS_SDL_RENDERER_ACCELERATED;
     if (!benchmark_frames && !runtime_uncapped && !capture_mode)
-        renderer_flags |= SDL_RENDERER_PRESENTVSYNC;
+        renderer_flags |= GENESIS_SDL_RENDERER_PRESENTVSYNC;
     SDL_Renderer *renderer = genesis_hd_create_renderer(window,renderer_flags,s_hd_scale);
     if (!renderer) {
-        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        renderer = GENESIS_SDL_CREATE_RENDERER(window, -1, GENESIS_SDL_RENDERER_ACCELERATED);
     }
     /* A direct3d11 renderer on WARP (no 3D driver) presents slower than SDL's
      * software renderer: switch unless the player chose a renderer. */
@@ -4918,20 +4956,20 @@ int main(int argc, char *argv[])
     if (benchmark_frames || runtime_uncapped)
         (void)SDL_RenderSetVSync(renderer, 0);
     {
-        SDL_RendererInfo ri;
+        GENESIS_SDL_RENDERER_INFO ri;
         memset(&ri, 0, sizeof(ri));
-        SDL_GetRendererInfo(renderer, &ri);
+        GENESIS_SDL_GET_RENDERER_INFO(renderer, &ri);
         snprintf(s_stage_renderer, sizeof s_stage_renderer, "%s", ri.name ? ri.name : "");
         fprintf(stderr, "%s name=%s vsync=%d\n",
                 benchmark_frames ? "GENESISRECOMP_BENCHMARK_RENDERER" : "[VIDEO] renderer",
                 ri.name ? ri.name : "(unknown)",
-                (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0);
+                (ri.flags & GENESIS_SDL_RENDERER_PRESENTVSYNC) != 0);
     }
     update_render_logical_size(renderer);
-    if (g_app_config.integer_scale) SDL_RenderSetIntegerScale(renderer, SDL_TRUE);   /* Local change */
+    if (g_app_config.integer_scale) GENESIS_SDL_RENDER_SET_INTEGER_SCALE(renderer, SDL_TRUE);   /* Local change */
     s_pm_window = window; s_pm_renderer = renderer;   /* Local change: ESC menu */
 
-    SDL_Texture *texture = SDL_CreateTexture(
+    SDL_Texture *texture = GENESIS_SDL_CREATE_TEXTURE(
         renderer,
         SDL_PIXELFORMAT_ARGB8888,
         SDL_TEXTUREACCESS_STREAMING,
@@ -4946,7 +4984,7 @@ int main(int argc, char *argv[])
     int hd_checked=0;
     {
         SDL_ScaleMode mode = SDL_ScaleModeNearest;
-        if (SDL_GetTextureScaleMode(texture, &mode) == 0)
+        if (GENESIS_SDL_RC(SDL_GetTextureScaleMode(texture, &mode)) == 0)
             s_frame_texture_filtered = mode != SDL_ScaleModeNearest;
         else
             s_frame_texture_filtered = 1;
@@ -5365,8 +5403,8 @@ session_begin:;
     uint32_t *interpolation_image=NULL;size_t interpolation_capacity=0;
     uint64_t presentation_count=0,interpolation_count=0;
     int presentation_vsync=-1;
-    SDL_RendererInfo initial_renderer_info={0};SDL_GetRendererInfo(renderer,&initial_renderer_info);
-    int original_vsync=(initial_renderer_info.flags&SDL_RENDERER_PRESENTVSYNC)!=0;
+    GENESIS_SDL_RENDERER_INFO initial_renderer_info={0};GENESIS_SDL_GET_RENDERER_INFO(renderer,&initial_renderer_info);
+    int original_vsync=(initial_renderer_info.flags&GENESIS_SDL_RENDERER_PRESENTVSYNC)!=0;
     const char *presentation_trace_path=getenv("GENESIS_PRESENT_TRACE");
     FILE *presentation_trace=presentation_trace_path && *presentation_trace_path?fopen(presentation_trace_path,"w"):NULL;
     if(presentation_trace)fputs("guest_tick,present,phase,interpolated,counter,hash\n",presentation_trace);
@@ -5468,33 +5506,33 @@ session_begin:;
                 continue;
             }
 #endif
-            if (ev.type == SDL_KEYDOWN && (ev.key.keysym.sym == SDLK_ESCAPE || ev.key.keysym.sym == SDLK_AC_BACK) && !recomp_runtime_ui_is_open(s_runtime_ui.ui)) {
+            if (ev.type == SDL_KEYDOWN && (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_ESCAPE || GENESIS_SDL_KEY_SYM(ev.key) == SDLK_AC_BACK) && !recomp_runtime_ui_is_open(s_runtime_ui.ui)) {
                 cancel_load_hold();
                 recomp_runtime_ui_open(s_runtime_ui.ui); continue;
             }
             if (recomp_runtime_ui_is_open(s_runtime_ui.ui) && (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP)) {
-                int k = runtime_ui_key(ev.key.keysym.sym); if (k >= 0) recomp_runtime_ui_handle_input(s_runtime_ui.ui, k, ev.type == SDL_KEYDOWN, ev.key.repeat);
+                int k = runtime_ui_key(GENESIS_SDL_KEY_SYM(ev.key)); if (k >= 0) recomp_runtime_ui_handle_input(s_runtime_ui.ui, k, ev.type == SDL_KEYDOWN, ev.key.repeat);
                 continue;
             }
 #endif
             if (ev.type == SDL_QUIT) { running = 0; window_close_requested = 1; break; }
             if (ev.type == SDL_KEYDOWN) {
                 /* Local change: STATE BROWSER / REWIND keys (Controls; F7 / F8). */
-                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
+                if (!ev.key.repeat && !(GENESIS_SDL_KEY_MOD(ev.key) & (KMOD_SHIFT | KMOD_CTRL)) &&
                     g_input_map.shortcuts.states_key > 0 &&
-                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.states_key) {
+                    (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.states_key) {
                     overlay_request = 2; continue;
                 }
-                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&
+                if (!ev.key.repeat && !(GENESIS_SDL_KEY_MOD(ev.key) & (KMOD_SHIFT | KMOD_CTRL)) &&
                     g_input_map.shortcuts.rewind_key > 0 &&
-                    (int)ev.key.keysym.scancode == g_input_map.shortcuts.rewind_key) {
+                    (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.rewind_key) {
                     overlay_request = 1; continue;
                 }
 #if !RECOMP_LAUNCHER
                 /* Local change: ESC opens the in-game menu (pause_menu.c)
                  * instead of quitting; Quit game is in the menu. Online the
                  * menu would stall the peers, so ESC still quits there. */
-                if ((int)ev.key.keysym.scancode == g_input_map.shortcuts.menu_key) {   /* OPEN MENU key */
+                if ((int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.menu_key) {   /* OPEN MENU key */
                     if (!ev.key.repeat && !pm_netplay()) { pause_request = 1; continue; }
                     if (pm_netplay()) { running = 0; window_close_requested = 1; break; }
                     continue;
@@ -5505,13 +5543,13 @@ session_begin:;
                  * FULLSCREEN_DESKTOP keeps the desktop resolution and lets
                  * SDL_RenderSetLogicalSize letterbox the 320Ã—224 image. */
                 {
-                    SDL_Keymod mod = ev.key.keysym.mod;
-                    int alt_enter = (ev.key.keysym.sym == SDLK_RETURN) &&
+                    SDL_Keymod mod = GENESIS_SDL_KEY_MOD(ev.key);
+                    int alt_enter = (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_RETURN) &&
                                     (mod & KMOD_ALT);
-                    int cmd_f = (ev.key.keysym.sym == SDLK_f) &&
+                    int cmd_f = (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_f) &&
                                 (mod & (KMOD_GUI | KMOD_CTRL));
                     int fs_key = g_input_map.shortcuts.fs_key > 0 &&   /* Local change: FULLSCREEN key */
-                                 (int)ev.key.keysym.scancode == g_input_map.shortcuts.fs_key;
+                                 (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.fs_key;
                     if (!ev.key.repeat && (fs_key || alt_enter || cmd_f)) {
                         /* Toggle between windowed and the CONFIGURED fullscreen
                          * mode (2 = exclusive, otherwise borderless-desktop) so
@@ -5519,11 +5557,11 @@ session_begin:;
                          * SDL_WINDOW_FULLSCREEN_DESKTOP contains the
                          * SDL_WINDOW_FULLSCREEN bit, so one mask covers both. */
                         Uint32 is_fs = SDL_GetWindowFlags(window) &
-                                       SDL_WINDOW_FULLSCREEN_DESKTOP;
+                                       GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP;
                         Uint32 want = (g_app_config.fullscreen == 2)
                                           ? SDL_WINDOW_FULLSCREEN
-                                          : SDL_WINDOW_FULLSCREEN_DESKTOP;
-                        SDL_SetWindowFullscreen(window, genesis_android_fullscreen_flags(is_fs ? 0 : want));
+                                          : GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        GENESIS_SDL_SET_WINDOW_FULLSCREEN(window, genesis_android_fullscreen_flags(is_fs ? 0 : want));
                         update_render_logical_size(renderer);
                         continue;   /* don't also treat Enter/F-key as a save slot */
                     }
@@ -5532,10 +5570,10 @@ session_begin:;
                 /* Local change: the SAVE STATE / LOAD STATE keys bound in the
                  * pause menu use its STATE SLOT. Saving is immediate; loading
                  * is a 1.5 second hold, like F1-F9 and the controller. */
-                if (!ev.key.repeat && ev.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&
-                    ((int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key ||
-                     (int)ev.key.keysym.scancode == g_input_map.shortcuts.load_key)) {
-                    int is_save = (int)ev.key.keysym.scancode == g_input_map.shortcuts.save_key;
+                if (!ev.key.repeat && GENESIS_SDL_KEY_SCANCODE(ev.key) != SDL_SCANCODE_UNKNOWN &&
+                    ((int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.save_key ||
+                     (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.load_key)) {
+                    int is_save = (int)GENESIS_SDL_KEY_SCANCODE(ev.key) == g_input_map.shortcuts.save_key;
                     char slot_name[48];
                     snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", g_app_config.state_slot);
                     if (pm_netplay() || input_gameplay_blocked()) {
@@ -5547,7 +5585,7 @@ session_begin:;
                                (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
                         genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
                                                 g_app_config.state_slot, SDL_GetTicks64());
-                        s_load_key = ev.key.keysym.sym;
+                        s_load_key = GENESIS_SDL_KEY_SYM(ev.key);
                     }
                     continue;
                 }
@@ -5556,10 +5594,10 @@ session_begin:;
                  * Unmodified F7/F8 above retain their browser shortcuts. */
                 {
                     int slot = -1;
-                    if (ev.key.keysym.sym >= SDLK_F1 && ev.key.keysym.sym <= SDLK_F9)
-                        slot = ev.key.keysym.sym - SDLK_F1 + 1;
+                    if (GENESIS_SDL_KEY_SYM(ev.key) >= SDLK_F1 && GENESIS_SDL_KEY_SYM(ev.key) <= SDLK_F9)
+                        slot = GENESIS_SDL_KEY_SYM(ev.key) - SDLK_F1 + 1;
                     if (slot >= 1 && slot <= 9) {
-                        int is_save = (ev.key.keysym.mod & KMOD_SHIFT) != 0;
+                        int is_save = (GENESIS_SDL_KEY_MOD(ev.key) & KMOD_SHIFT) != 0;
                         char slot_name[48];
                         snprintf(slot_name, sizeof(slot_name), "native_save_%d.bin", slot);
 #if GENESIS_HAS_RECOMP_NET
@@ -5578,7 +5616,7 @@ session_begin:;
                                  (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
                             genesis_load_hold_begin(&s_load_hold, GENESIS_LOAD_HOLD_KEYBOARD,
                                                     slot, SDL_GetTicks64());
-                            s_load_key = ev.key.keysym.sym;
+                            s_load_key = GENESIS_SDL_KEY_SYM(ev.key);
                         }
                     }
                 }
@@ -5586,14 +5624,14 @@ session_begin:;
                  * the [CHIP-TRACE] FM/PSG register-write stream, coincidentally
                  * so the two snapshots line up for native-vs-oracle A/B. */
                 /* Local change: F10 switches the performance overlay. */
-                if (ev.key.keysym.sym == SDLK_F10 && !ev.key.repeat) {
+                if (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_F10 && !ev.key.repeat) {
                     g_app_config.perf_overlay = !g_app_config.perf_overlay;
                     fprintf(stderr, "[perf] overlay %s\n", g_app_config.perf_overlay ? "on" : "off");
                     if (!app_config_save(exe_relative("settings.ini")))
                         fprintf(stderr, "[NOTE] Could not save runtime settings.ini\n");
                 }
-                if (ev.key.keysym.sym == SDLK_F12 && !ev.key.repeat) {
-                    if (ev.key.keysym.mod & KMOD_CTRL) {
+                if (GENESIS_SDL_KEY_SYM(ev.key) == SDLK_F12 && !ev.key.repeat) {
+                    if (GENESIS_SDL_KEY_MOD(ev.key) & KMOD_CTRL) {
                         /* chip_ring = shared stream (both builds); snd_ring = own only. */
                         { extern void chip_trace_dump(const char *path); chip_trace_dump("chip_ring.txt"); }
                         { extern void snd_trace_dump(const char *path); snd_trace_dump("snd_ring.txt"); }
@@ -5644,10 +5682,10 @@ session_begin:;
                     if ((press & 1u) && !pm_netplay()) pause_request = 1;
                     if ((press & 2u) && !overlay_request && !input_gameplay_blocked()) overlay_request = 2;
                     if (press & 4u) {
-                        Uint32 is_fs = SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        Uint32 is_fs = SDL_GetWindowFlags(window) & GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP;
                         Uint32 want = (g_app_config.fullscreen == 2) ? SDL_WINDOW_FULLSCREEN
-                                                                     : SDL_WINDOW_FULLSCREEN_DESKTOP;
-                        SDL_SetWindowFullscreen(window, genesis_android_fullscreen_flags(is_fs ? 0 : want));
+                                                                     : GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP;
+                        GENESIS_SDL_SET_WINDOW_FULLSCREEN(window, genesis_android_fullscreen_flags(is_fs ? 0 : want));
                         update_render_logical_size(renderer);
                     }
                 }
@@ -5754,7 +5792,7 @@ session_begin:;
         /* Hold for turbo: the FAST FORWARD key (default Tab) or controller
          * button (default Back on a 3-button pad). Local change: bindable in
          * the pause menu, Controls. */
-        { const Uint8 *ks = SDL_GetKeyboardState(NULL);
+        { const GENESIS_SDL_KEY_STATE *ks = SDL_GetKeyboardState(NULL);
           int ffk = g_input_map.shortcuts.ff_key;
           int held = !input_gameplay_blocked() &&
                      ((ffk > 0 && ffk < SDL_NUM_SCANCODES && ks[ffk]) || gamepad_turbo_held());
@@ -6250,7 +6288,7 @@ session_begin:;
             if(job){if(job->width==(unsigned)s_screen_width&&job->height==(unsigned)s_screen_height){
                 SDL_Texture *enhanced=genesis_hd_gpu_render(hd_gpu,job,s_hd_scale,s_color_lut_on?&s_color_lut:NULL);
                 if(enhanced){SDL_SetTextureScaleMode(enhanced,s_frame_texture_filtered?SDL_ScaleModeLinear:SDL_ScaleModeNearest);
-                    frame_texture=enhanced;SDL_QueryTexture(enhanced,NULL,NULL,&src.w,&src.h);src.x=src.y=0;}
+                    frame_texture=enhanced;GENESIS_SDL_QUERY_TEXTURE(enhanced,NULL,NULL,&src.w,&src.h);src.x=src.y=0;}
             }gvdp_hd_release(job);}
         }
         /* Guest deadlines stay at the original tick rate. The independent
@@ -6272,7 +6310,7 @@ session_begin:;
         if(vsync_lock)high_refresh=0;
         if(high_refresh && display_rate<0) {
             SDL_DisplayMode dm;int display=SDL_GetWindowDisplayIndex(window);
-            display_rate=display>=0 && SDL_GetCurrentDisplayMode(display,&dm)==0 && dm.refresh_rate>0?dm.refresh_rate:target_fps;
+            display_rate=display>=0 && GENESIS_SDL_GET_CURRENT_DISPLAY_MODE(display,&dm)==0 && dm.refresh_rate>0?dm.refresh_rate:target_fps;
         }
         if(high_refresh) {
             size_t need=(size_t)s_frame_stride*MAX_SCREEN_HEIGHT;
@@ -6297,7 +6335,7 @@ session_begin:;
                     peer_view_texture_w != src.w ||
                     peer_view_texture_h != src.h) {
                     SDL_DestroyTexture(peer_view_texture);
-                    peer_view_texture = SDL_CreateTexture(
+                    peer_view_texture = GENESIS_SDL_CREATE_TEXTURE(
                         renderer, SDL_PIXELFORMAT_ARGB8888,
                         SDL_TEXTUREACCESS_STREAMING, src.w, src.h);
                     peer_view_texture_w = src.w;
@@ -6340,7 +6378,7 @@ session_begin:;
 #endif
         int want_vsync=(high_refresh || g_app_config.pacing==APP_PACING_TIMER)?0:original_vsync;   /* Local change */
         if(want_vsync!=presentation_vsync) {
-            if(SDL_RenderSetVSync(renderer,want_vsync)==0)presentation_vsync=want_vsync;
+            if(GENESIS_SDL_RC(SDL_RenderSetVSync(renderer,want_vsync))==0)presentation_vsync=want_vsync;
         }
         Uint64 guest_deadline=SDL_GetPerformanceCounter();
         if(turbo || runtime_uncapped || vsync_lock)frame_pacer_reset(&frame_pacer);   /* Local change: lock waits in present */
@@ -6368,7 +6406,7 @@ session_begin:;
                 }
                 SDL_Rect active={0,0,s_screen_width,s_screen_height};
                 SDL_UpdateTexture(texture,&active,pixels,s_frame_stride*(int)sizeof(uint32_t));
-                SDL_RenderClear(renderer);SDL_RenderCopy(renderer,texture,&src,NULL);
+                SDL_RenderClear(renderer);GENESIS_SDL_RENDER_COPY(renderer,texture,&src,NULL);
                 now=SDL_GetPerformanceCounter();
                 if(now<at){const GenesisStage s=gstage_enter(GSTAGE_PACER);genesis_host_wait_until(at,perf_frequency);gstage_leave(s);
                     pacer_wait_ticks+=SDL_GetPerformanceCounter()-now;}
@@ -6402,7 +6440,7 @@ session_begin:;
             SDL_RenderClear(renderer);
             if(base_upload_pending)
                 SDL_UpdateTexture(texture,base_upload_rect,present_src,s_frame_stride*(int)sizeof(uint32_t));
-            SDL_RenderCopy(renderer,frame_texture,&src,NULL);
+            GENESIS_SDL_RENDER_COPY(renderer,frame_texture,&src,NULL);
             Uint64 now=SDL_GetPerformanceCounter();
             if(!turbo && !runtime_uncapped && now<guest_deadline) {
                 const GenesisStage s = gstage_enter(GSTAGE_PACER);
@@ -6416,7 +6454,7 @@ session_begin:;
             if (idx >= capture_from && idx <= capture_to &&
                 ((idx - capture_from) % capture_every) == 0) {
                 int ow = 0, oh = 0;
-                SDL_RenderSetLogicalSize(renderer, 0, 0);   /* read physical output */
+                GENESIS_SDL_RENDER_SET_LOGICAL_SIZE(renderer, 0, 0);   /* read physical output */
                 SDL_GetRendererOutputSize(renderer, &ow, &oh);
                 uint32_t *px = ow > 0 && oh > 0
                     ? (uint32_t *)malloc((size_t)ow * oh * 4) : NULL;
@@ -6424,7 +6462,7 @@ session_begin:;
                 int len = snprintf(fp, sizeof fp, "%s/frame_%06u.png", capture_out,
                                    (unsigned)capture_written);
                 int wrote = px && len >= 0 && (size_t)len < sizeof fp &&
-                    SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_ARGB8888,
+                    GENESIS_SDL_RENDER_READ_PIXELS(renderer, NULL, SDL_PIXELFORMAT_ARGB8888,
                                          px, ow * 4) == 0 &&
                     png_write_argb(fp, px, ow, oh, ow) == 0;
                 free(px);
@@ -6450,7 +6488,7 @@ session_begin:;
          * undefined, so it is drawn again). */
         for(int extra=1;extra<vsync_lock;++extra) {
             SDL_RenderClear(renderer);
-            SDL_RenderCopy(renderer,frame_texture,&src,NULL);
+            GENESIS_SDL_RENDER_COPY(renderer,frame_texture,&src,NULL);
             draw_load_hold(renderer);
             perf_overlay_render(renderer,0);
             draw_notice(renderer);

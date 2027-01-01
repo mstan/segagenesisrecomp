@@ -10,6 +10,29 @@ GCC, `pkg-config`, SDL2 and OpenGL development packages. macOS uses Apple Clang
 and SDL2. On Windows, select a non-system drive for checkout, build and cache
 directories.
 
+### SDL backend
+
+SDL2 is the default backend. `GENESIS_SDL_BACKEND` selects it explicitly
+(`-DGENESIS_SDL_BACKEND=SDL2` or `SDL3`); Android and Switch always use SDL2.
+The runner and its tests build on both backends. SDL3 needs 3.2.0 or newer;
+with no installed package and `GENESIS_SDL3_FETCH` on (the default), CMake
+builds the pinned SDL3 release from source, or the source tree in
+`GENESIS_SDL3_SOURCE_DIR`. To fetch another release, set both
+`GENESIS_SDL3_FETCH_VERSION` and the matching `GENESIS_SDL3_FETCH_SHA256`.
+Building SDL3 from source on macOS needs CMake 3.24 or newer.
+
+Runner and test sources include SDL only through `runner/sdl_compat.h`, and
+CMake targets link it only through `genesisrecomp_target_sdl()`
+(`cmake/GenesisSDL.cmake`). With CMake 3.19 or newer, configure checks what
+each target links and stops if it finds one that links both SDL2 and SDL3. The
+check does not see imported targets defined in a subdirectory, and it ignores
+conditional generator expressions such as `$<$<CONFIG:Debug>:...>`. CMake older
+than 3.19 skips the check.
+
+`package_title.py` adds SDL3's licence text to every package of an SDL3 build,
+also when SDL3 is linked statically. It takes the text from the source tree
+CMake built or from the installed package, and stops if it finds none.
+
 ### Compressed inputs
 
 Install stable Rust and Cargo for recipes with Kosinski or Saxman Z80
