@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_project import project_data
 from recomp_build import build_command, configuration, configure_command
 from recomp_toolchain import cmake_compilers, executable
 
@@ -100,13 +101,11 @@ def main():
         run([git, 'clone', '--recursive', '--filter=blob:none', args.title, title])
     else:
         title = Path(args.title).resolve(strict=True)
-    manifest_path=title/'title.json'
-    manifest_data=json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
+    manifest_data = project_data(title, 'title.json', optional=True)
     if not args.prefix or not args.target:
-        manifest = title / 'title.json'
-        if not manifest.is_file():
+        if not manifest_data:
             ap.error('This legacy title needs --prefix and --target')
-        programs = json.loads(manifest.read_text(encoding='utf-8'))['programs']
+        programs = manifest_data['programs']
         if args.program:
             unknown = set(args.program) - {p['target'] for p in programs}
             if unknown:
