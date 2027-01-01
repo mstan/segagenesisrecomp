@@ -182,6 +182,36 @@ int main(int argc, char **argv)
         gamepad_shutdown();
     }
 
+    /* A title gives the seat of a remembered A to B in the session: B's serial
+     * replaces A's, and B keeps the seat at the next launch. */
+    g_input_map.p[1].device = INPUT_DEV_NONE;
+    SDL_strlcpy(p1->gamepad_serial, "SERIAL-A", sizeof p1->gamepad_serial);
+    SDL_strlcpy(p1->gamepad_name, SDL_JoystickName(a), sizeof p1->gamepad_name);
+    p1->gamepad_order = 1; p1->gamepad_instance = p1->gamepad_filled = 0;
+    gamepad_init_assigned_players(2);
+    CHECK(p1_follows(a) && !p1_follows(b));
+    gamepad_shutdown();
+    p1->gamepad_instance = (uint32_t)SDL_JoystickInstanceID(b) + 1u;
+    p1->gamepad_order = gamepad_order_for_instance(p1->gamepad_guid, p1->gamepad_instance);
+    gamepad_init_assigned_players(2);
+    CHECK(p1_follows(b) && !strcmp(p1->gamepad_serial, "SERIAL-B"));
+    CHECK(app_config_save(path) && app_config_load(path));
+    gamepad_shutdown();
+    p1->gamepad_instance = p1->gamepad_filled = 0;   /* a new launch */
+    gamepad_init_assigned_players(2);
+    CHECK(p1_follows(b) && !p1_follows(a));
+    gamepad_shutdown();
+
+    /* A stand-in for an absent pad never replaces it, also when the pads are
+     * opened again while it is still plugged in. */
+    SDL_strlcpy(p1->gamepad_serial, "SERIAL-C", sizeof p1->gamepad_serial);
+    p1->gamepad_order = 1; p1->gamepad_instance = p1->gamepad_filled = 0;
+    for (int i = 0; i < 2; ++i) {
+        gamepad_init_assigned_players(2);
+        CHECK(p1_follows(a) && !strcmp(p1->gamepad_serial, "SERIAL-C"));
+        gamepad_shutdown();
+    }
+
     SDL_JoystickClose(a); SDL_JoystickClose(b);
     SDL_Quit(); remove(path);
     puts("pad_identity: rank/pick tiers, remembered serial picks between identical pads, settings round-trip, model/order fallback, serial reserved before fallbacks OK");

@@ -212,12 +212,15 @@ static uint32_t instance_for_identity(const PlayerInput *player, int *exact)
 }
 
 /* The first time a port opens a pad of its remembered model, note that pad's
- * serial and name so a later launch can tell identical models apart. */
-static void remember_identity(PlayerInput *player, unsigned port)
+ * serial and name so a later launch can tell identical models apart. A pad
+ * CHOSEN in this session (the title set gamepad_instance) replaces what was
+ * remembered: the old serial would take the seat back at the next launch. A pad
+ * the engine filled in for an absent one never does. */
+static void remember_identity(PlayerInput *player, unsigned port, int chosen)
 {
     SDL_GameController *c = s_pad[port];
     char guid[33];
-    if (!c || player->gamepad_serial[0] || player->gamepad_name[0]) return;
+    if (!c || (!chosen && (player->gamepad_serial[0] || player->gamepad_name[0]))) return;
     SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(c)), guid, sizeof guid);
     if (SDL_strcasecmp(guid, player->gamepad_guid)) return;
     copy_text(player->gamepad_name, sizeof player->gamepad_name, SDL_GameControllerName(c));
@@ -228,8 +231,10 @@ static int open_instance(PlayerInput *player, unsigned port, uint32_t choice, in
 {
     for (int i = 0; choice && i < count; ++i) {
         if (instance_at(i) == choice && open_pad_at(i, port)) {
+            const int chosen = player->gamepad_instance == choice && player->gamepad_filled != choice;
             player->gamepad_instance = choice;
-            remember_identity(player, port);
+            if (!chosen) player->gamepad_filled = choice;
+            remember_identity(player, port, chosen);
             return 1;
         }
     }
@@ -277,8 +282,8 @@ static void open_assigned_pads(void)
          * assigned to the other ports in place and fill the vacancy. */
         for (int i = 0; i < count; ++i) {
             if (model_matches(i, player->gamepad_guid) && open_pad_at(i, port)) {
-                player->gamepad_instance = instance_at(i);
-                remember_identity(player, port);
+                player->gamepad_instance = player->gamepad_filled = instance_at(i);
+                remember_identity(player, port, 0);
                 break;
             }
         }
