@@ -40,9 +40,9 @@ function(genesisrecomp_windows_runtime target)
     endforeach()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}"
-            "-DGENESIS_RUNTIME_EXE=$<TARGET_FILE:${target}>"
-            "-DGENESIS_RUNTIME_BIN=${GENESIS_MINGW_ROOT}/bin"
-            "-DGENESIS_RUNTIME_OBJDUMP=${CMAKE_OBJDUMP}"
-            -P "${GENESIS_RUNNER_ENGINE_ROOT}/cmake/GenesisStageRuntime.cmake"
+            "-DRECOMP_RUNTIME_EXE=$<TARGET_FILE:${target}>"
+            "-DRECOMP_RUNTIME_BIN=${GENESIS_MINGW_ROOT}/bin"
+            "-DRECOMP_RUNTIME_OBJDUMP=${CMAKE_OBJDUMP}"
+            -P "${GENESIS_RUNNER_ENGINE_ROOT}/external/shared-cores/recomp-platform-core/windows/StageRuntime.cmake"
         VERBATIM)
 endfunction()
