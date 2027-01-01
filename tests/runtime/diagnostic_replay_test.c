@@ -186,7 +186,12 @@ int runner_load_state_file(const char *path) {
   return ok;
 }
 int runner_save_state_file(const char *path) {
-  (void)path;
+  FILE *f = fopen(path, "wb");
+  int ok = f && fwrite(&machine, 1, sizeof machine, f) == sizeof machine;
+  if (f && fclose(f))
+    ok = 0;
+  if (!ok)
+    return 0;
   machine.part[2] ^= 0x80000000u;
   genesis_replay_save_requested();
   return 1;
@@ -257,8 +262,13 @@ int main(int argc, char **argv) {
         break;
       if (i == 5)
         save(&saved);
-      if (i == 8)
-        runner_save_state_file("fixture-state.bin");
+      if (i == 8) {
+        char path[1200];
+        snprintf(path, sizeof path, "%s/save.bin", argv[2]);
+        if (!runner_save_state_file(path))
+          return 1;
+        remove(path);
+      }
       if (i == 10) {
         runner_replay_sram_flushed();
         genesis_replay_sram_flushed();
