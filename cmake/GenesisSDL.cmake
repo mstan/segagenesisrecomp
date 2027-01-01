@@ -39,6 +39,9 @@ set(GENESIS_SDL3_FETCH_SHA256
     CACHE STRING "SHA-256 of the SDL3 release tarball")
 set(GENESIS_SDL3_SOURCE_DIR "" CACHE PATH
     "Optional SDL3 source tree to build instead of downloading the release")
+# Set again below when this configure builds SDL3 from source. Packaging reads
+# it: a static SDL3 leaves no library beside the program to show it is there.
+set(GENESIS_SDL3_BUILT_SOURCE_DIR "" CACHE INTERNAL "Source tree of the SDL3 built into this tree")
 
 # recomp-ui's launcher compiles against the same SDL as the runner it is
 # linked into. Set this before recomp_ui.cmake is included.
@@ -108,6 +111,8 @@ macro(genesisrecomp_find_sdl3)
                     ${_genesis_sdl_timestamp})
             endif()
             FetchContent_MakeAvailable(SDL3)
+            set(GENESIS_SDL3_BUILT_SOURCE_DIR "${sdl3_SOURCE_DIR}" CACHE INTERNAL
+                "Source tree of the SDL3 built into this tree")
         endif()
         if(NOT TARGET SDL3::SDL3)
             message(FATAL_ERROR "SDL3 ${GENESIS_SDL3_MIN_VERSION} or newer was not found. Install an SDL3 "

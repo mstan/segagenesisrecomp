@@ -29,6 +29,10 @@ check does not see imported targets defined in a subdirectory, and it ignores
 conditional generator expressions such as `$<$<CONFIG:Debug>:...>`. CMake older
 than 3.19 skips the check.
 
+`package_title.py` adds SDL3's licence text to every package of an SDL3 build,
+also when SDL3 is linked statically. It takes the text from the source tree
+CMake built or from the installed package, and stops if it finds none.
+
 ### Compressed inputs
 
 Install stable Rust and Cargo for recipes with Kosinski or Saxman Z80
