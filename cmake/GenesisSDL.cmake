@@ -3,9 +3,8 @@
 #   cmake ...                                   # SDL2 (the default)
 #   cmake ... -DGENESIS_SDL_BACKEND=SDL3        # SDL3
 #
-# SDL3 support is not complete: the switch, discovery and link wiring are in
-# place, but the runner sources still use SDL2 APIs, so an SDL3 build is not
-# expected to compile yet. Android and Switch always use SDL2.
+# The runner and its tests build on both backends. Android and Switch always
+# use SDL2.
 #
 # Runner sources include SDL only through runner/sdl_compat.h, which selects
 # the headers from the GENESIS_SDL3 definition that genesisrecomp_target_sdl()

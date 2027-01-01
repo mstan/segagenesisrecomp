@@ -3,6 +3,7 @@
 #include "sdl_compat.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 /* Shared clock-domain bridge: persistent band-limited polyphase resampler + a
  * P-only normalized-fill controller, plus Phase-1 stall concealment (boot
@@ -32,12 +33,30 @@ void audio_set_master_volume(int pct)
 }
 
 static SDL_AudioDeviceID s_dev = 0;
+/* Device access, one spelling for both SDL backends. SDL3 has no callback
+ * device: the callback feeds an audio stream bound to the device, and the
+ * stream's lock is held while the callback runs, so it replaces the SDL2
+ * device lock. s_dev stays the open-device flag on both backends. */
+#if GENESIS_SDL3
+static SDL_AudioStream *s_stream = NULL;
+#define AUDIO_DEVICE_LOCK()   SDL_LockAudioStream(s_stream)
+#define AUDIO_DEVICE_UNLOCK() SDL_UnlockAudioStream(s_stream)
+#define AUDIO_DEVICE_PAUSE()  SDL_PauseAudioStreamDevice(s_stream)
+#define AUDIO_DEVICE_RESUME() SDL_ResumeAudioStreamDevice(s_stream)
+#define AUDIO_DEVICE_CLOSE()  (SDL_DestroyAudioStream(s_stream), s_stream = NULL)
+#else
+#define AUDIO_DEVICE_LOCK()   SDL_LockAudioDevice(s_dev)
+#define AUDIO_DEVICE_UNLOCK() SDL_UnlockAudioDevice(s_dev)
+#define AUDIO_DEVICE_PAUSE()  SDL_PauseAudioDevice(s_dev, 1)
+#define AUDIO_DEVICE_RESUME() SDL_PauseAudioDevice(s_dev, 0)
+#define AUDIO_DEVICE_CLOSE()  SDL_CloseAudioDevice(s_dev)
+#endif
 static int               s_playback_enabled = 0;
 static int s_host_modal;
 
 /* DRC bridge state. Producer (rab_push) runs on the emulation/main thread inside
- * audio_flush under SDL_LockAudioDevice; consumer (rab_pull) runs on the SDL
- * audio callback thread. SDL_LockAudioDevice gives us the SPSC guarantee. */
+ * audio_flush under the device lock; consumer (rab_pull) runs on the SDL
+ * audio callback thread. The device lock gives us the SPSC guarantee. */
 static rab_bridge s_bridge;
 static int        s_bridge_ready = 0;
 static uint64_t   s_prev_underruns = 0;
@@ -75,6 +94,29 @@ static void genesis_audio_callback(void *user, Uint8 *stream, int len)
         if (elapsed > s_trace_callback_peak_us) s_trace_callback_peak_us = elapsed;
     }
 }
+
+#if GENESIS_SDL3
+/* SDL3 stream callback: the device asks for `additional_amount` more bytes.
+ * Render exactly that through the pull callback above, in chunks no larger
+ * than the scratch buffer. With the 1024-frame hint and the stream at the
+ * device rate, one request is one 1024-frame pull, as on SDL2. Underruns stay
+ * counted by the bridge, because every request is answered in full. */
+#define STREAM_CHUNK_FRAMES 4096
+static int16_t s_stream_chunk[STREAM_CHUNK_FRAMES * 2];
+static void SDLCALL genesis_audio_stream_callback(void *user, SDL_AudioStream *stream,
+                                                  int additional_amount, int total_amount)
+{
+    const int frame_bytes = (int)(2 * sizeof(int16_t));
+    (void)total_amount;
+    int left = (additional_amount + frame_bytes - 1) / frame_bytes * frame_bytes;
+    while (left > 0) {
+        int len = left < (int)sizeof s_stream_chunk ? left : (int)sizeof s_stream_chunk;
+        genesis_audio_callback(user, (Uint8 *)s_stream_chunk, len);
+        SDL_PutAudioStreamData(stream, s_stream_chunk, len);
+        left -= len;
+    }
+}
+#endif
 
 /* Audio stats */
 static AudioStats s_stats = {0};
@@ -166,14 +208,52 @@ int audio_init(int psg_sample_rate)
     s_trace_callbacks = s_trace_callback_peak_us = s_trace_wait_peak_us = 0;
     s_trace_conceals = s_trace_repeated = s_trace_underruns = s_trace_overflows = 0;
     s_trace_final_fill_us = 0;
-    SDL_AudioSpec want, got;
-    SDL_memset(&want, 0, sizeof(want));
     /* Open at a normal host rate and let the DRC bridge own the (large)
      * downsample from the internal mix rate. Previously the device was opened
      * at the raw PSG rate (~223721 Hz) and SDL did the resample internally,
      * with our nearest-neighbor servo riding on top — both contributed to the
      * crackle. The bridge does a band-limited polyphase 223721->host downsample
      * with a P-only ratio servo at the selected host-device rate. */
+#if GENESIS_SDL3
+    /* SDL3 equivalent of the SDL2 open below. Ask for s_output_rate with a
+     * 1024-frame device buffer, then follow the rate the device chose (SDL2's
+     * ALLOW_FREQUENCY_CHANGE): the stream's input is set to the device rate,
+     * so SDL does no resampling and the bridge keys off got.freq as before.
+     * Format and channel count stay ours; SDL converts them if it must. The
+     * frames hint is set at normal priority, so the SDL_AUDIO_DEVICE_SAMPLE_FRAMES
+     * environment variable still overrides it. */
+    SDL_AudioSpec want, got, dev_spec;
+    SDL_memset(&want, 0, sizeof(want));
+    want.freq     = s_output_rate;
+    want.format   = SDL_AUDIO_S16;
+    want.channels = 2;
+    int dev_frames = 0;
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
+    s_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want,
+                                         genesis_audio_stream_callback, NULL);
+    if (s_stream == NULL) {
+        fprintf(stderr, "audio: SDL_OpenAudioDeviceStream failed: %s\n", SDL_GetError());
+        return -1;
+    }
+    s_dev = SDL_GetAudioStreamDevice(s_stream);
+    if (s_dev == 0) {
+        fprintf(stderr, "audio: SDL_GetAudioStreamDevice failed: %s\n", SDL_GetError());
+        AUDIO_DEVICE_CLOSE();
+        return -1;
+    }
+    got = want;
+    if (SDL_GetAudioDeviceFormat(s_dev, &dev_spec, &dev_frames) &&
+        dev_spec.freq > 0 && dev_spec.freq != want.freq) {
+        got.freq = dev_spec.freq;
+        if (!SDL_SetAudioStreamFormat(s_stream, &got, NULL)) got.freq = want.freq;
+    }
+    if (s_buffer_trace)
+        fprintf(stderr, "[audio device] driver=%s rate=%d samples=%u channels=%u format=%u\n",
+                SDL_GetCurrentAudioDriver(), got.freq, (unsigned)dev_frames,
+                (unsigned)got.channels, (unsigned)got.format);
+#else
+    SDL_AudioSpec want, got;
+    SDL_memset(&want, 0, sizeof(want));
     want.freq     = s_output_rate;
     want.format   = AUDIO_S16SYS;
     want.channels = 2;
@@ -191,6 +271,7 @@ int audio_init(int psg_sample_rate)
         fprintf(stderr, "[audio device] driver=%s rate=%d samples=%u channels=%u format=%u\n",
                 SDL_GetCurrentAudioDriver(), got.freq, (unsigned)got.samples,
                 (unsigned)got.channels, (unsigned)got.format);
+#endif
 
     rab_config cfg;
     rab_config_defaults(&cfg);
@@ -205,7 +286,7 @@ int audio_init(int psg_sample_rate)
     cfg.stretch_enable = 1;     /* conceal on (defaults to 1; pinned explicit) */
     if (rab_init(&s_bridge, &cfg) != 0) {
         fprintf(stderr, "audio: rab_init (DRC bridge) failed\n");
-        SDL_CloseAudioDevice(s_dev); s_dev = 0;
+        AUDIO_DEVICE_CLOSE(); s_dev = 0;
         return -1;
     }
     s_bridge_ready   = 1;
@@ -218,7 +299,7 @@ int audio_init(int psg_sample_rate)
 
     /* No manual silence prime: the bridge holds output muted until its ring
      * reaches the pre-roll fill, then fades in (clean startup, no edge click). */
-    SDL_PauseAudioDevice(s_dev, 0);
+    AUDIO_DEVICE_RESUME();
     fprintf(stderr, "[audio] DRC bridge: %d Hz internal -> %d Hz device "
             "(preroll %.0f ms, conceal %s)\n",
             psg_sample_rate, got.freq, cfg.preroll_ms,
@@ -230,7 +311,7 @@ void audio_close(void)
 {
     s_extra_source = NULL;
     if (s_dev != 0) {
-        SDL_LockAudioDevice(s_dev);
+        AUDIO_DEVICE_LOCK();
         if (s_buffer_trace) {
             s_trace_conceals = s_bridge.stats.stretch_events;
             s_trace_repeated = s_bridge.stats.stretch_frames;
@@ -239,8 +320,8 @@ void audio_close(void)
             s_trace_final_fill_us = (uint64_t)(rab_fill_ms(&s_bridge) * 1000.0);
         }
         s_bridge_ready = 0;
-        SDL_UnlockAudioDevice(s_dev);
-        SDL_CloseAudioDevice(s_dev);
+        AUDIO_DEVICE_UNLOCK();
+        AUDIO_DEVICE_CLOSE();
         s_dev = 0;
         rab_free(&s_bridge);
         s_playback_enabled = 0;
@@ -280,17 +361,17 @@ void audio_set_playback_enabled(int enabled)
      * this, the bridge's stall-concealment loop audibly repeats the final
      * normal-speed waveform for the duration of turbo. */
     if (!enabled)
-        SDL_PauseAudioDevice(s_dev, 1);
+        AUDIO_DEVICE_PAUSE();
 
-    SDL_LockAudioDevice(s_dev);
+    AUDIO_DEVICE_LOCK();
     rab_reset(&s_bridge);
     s_prev_underruns = 0;
     s_last_flush_pc = 0;
-    SDL_UnlockAudioDevice(s_dev);
+    AUDIO_DEVICE_UNLOCK();
 
     s_playback_enabled = enabled;
     if (enabled)
-        SDL_PauseAudioDevice(s_dev, 0);
+        AUDIO_DEVICE_RESUME();
 }
 void audio_set_host_modal(int active)
 {
@@ -298,17 +379,17 @@ void audio_set_host_modal(int active)
     if (!s_dev || !s_host_modal) return;
     /* A native modal window loop may stop producing frames. Allow the
      * existing buffer to play, then fade rather than repeating a waveform. */
-    SDL_LockAudioDevice(s_dev);
+    AUDIO_DEVICE_LOCK();
     s_bridge.cfg.stretch_enable = 0;
     s_bridge.concealing = 0;
-    SDL_UnlockAudioDevice(s_dev);
+    AUDIO_DEVICE_UNLOCK();
 }
 void audio_discard_playback(void)
 {
     if (!s_dev) return;
-    SDL_LockAudioDevice(s_dev);
+    AUDIO_DEVICE_LOCK();
     rab_reset(&s_bridge); s_prev_underruns=0; s_last_flush_pc=0;
-    SDL_UnlockAudioDevice(s_dev);
+    AUDIO_DEVICE_UNLOCK();
 }
 
 void audio_flush(uint32_t wall_frame, int realtime,
@@ -406,7 +487,7 @@ void audio_flush(uint32_t wall_frame, int realtime,
         if (s_buffer_trace && s_playback_enabled)
             s_prepare_ticks += SDL_GetPerformanceCounter() - prepare_begin;
         Uint64 begin = SDL_GetPerformanceCounter();
-        SDL_LockAudioDevice(s_dev);
+        AUDIO_DEVICE_LOCK();
         Uint64 locked_at = SDL_GetPerformanceCounter();
         s_host_timing.lock_us = (uint32_t)((locked_at - begin)
                                          * 1000000ull / s_perf_freq);
@@ -438,7 +519,7 @@ void audio_flush(uint32_t wall_frame, int realtime,
                 s_trace_overflows = s_bridge.stats.overflow_drops;
             }
         }
-        SDL_UnlockAudioDevice(s_dev);
+        AUDIO_DEVICE_UNLOCK();
         s_depth_ring[s_depth_head].wall_frame   = wall_frame;
         s_depth_ring[s_depth_head].queued_bytes = fill_ms;
         s_depth_ring[s_depth_head].wall_dt_us   = dt_us;
@@ -539,14 +620,25 @@ void audio_get_bridge_counts(uint64_t *pushed, uint64_t *overflow_drops)
     *pushed = *overflow_drops = 0;
     if (!s_dev || !s_bridge_ready) return;
     rab_stats stats;
-    SDL_LockAudioDevice(s_dev);
+    AUDIO_DEVICE_LOCK();
     rab_get_stats(&s_bridge, &stats);
-    SDL_UnlockAudioDevice(s_dev);
+    AUDIO_DEVICE_UNLOCK();
     *pushed = stats.pushed_frames;
     *overflow_drops = stats.overflow_drops;
 }
 void audio_get_host_timing(AudioHostTiming *out) { *out = s_host_timing; }
+#if GENESIS_SDL3
+/* SDL2's queued size is always 0 for a callback device; the SDL3 analogue is
+ * what the stream holds beyond the bridge (0 when requests are answered in
+ * full, as above). */
+uint32_t audio_queued_bytes(void)
+{
+    int queued = s_stream ? SDL_GetAudioStreamQueued(s_stream) : 0;
+    return queued > 0 ? (uint32_t)queued : 0;
+}
+#else
 uint32_t audio_queued_bytes(void) { return s_dev ? SDL_GetQueuedAudioSize(s_dev) : 0; }
+#endif
 
 size_t audio_get_delivery_events(AudioDeliveryEvent *out, size_t max)
 {

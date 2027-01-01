@@ -12,13 +12,11 @@ directories.
 
 ### SDL backend
 
-SDL2 is the default and the supported backend. `GENESIS_SDL_BACKEND` selects
-it explicitly (`-DGENESIS_SDL_BACKEND=SDL2` or `SDL3`); Android and Switch
-always use SDL2. SDL3 support is in progress: the option, package discovery
-and link wiring exist, but the runner sources still use SDL2 APIs, so an SDL3
-build configures but does not compile yet. SDL3 needs 3.2.0 or newer; with no
-installed package and `GENESIS_SDL3_FETCH` on (the default), CMake builds the
-pinned SDL3 release from source, or the source tree in
+SDL2 is the default backend. `GENESIS_SDL_BACKEND` selects it explicitly
+(`-DGENESIS_SDL_BACKEND=SDL2` or `SDL3`); Android and Switch always use SDL2.
+The runner and its tests build on both backends. SDL3 needs 3.2.0 or newer;
+with no installed package and `GENESIS_SDL3_FETCH` on (the default), CMake
+builds the pinned SDL3 release from source, or the source tree in
 `GENESIS_SDL3_SOURCE_DIR`. To fetch another release, set both
 `GENESIS_SDL3_FETCH_VERSION` and the matching `GENESIS_SDL3_FETCH_SHA256`.
 Building SDL3 from source on macOS needs CMake 3.24 or newer.

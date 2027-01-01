@@ -17,7 +17,11 @@ static void replace(int16_t *out,size_t n,double rate)
 {CHECK(rate==223721.0);calls++;for(size_t i=0;i<n*2;i++)out[i]=-1234;}
 int main(int argc,char **argv)
 {
+#if GENESIS_SDL3
+    CHECK(argc==2);CHECK(!SDL_setenv_unsafe("SDL_AUDIODRIVER","dummy",1));CHECK(SDL_Init(SDL_INIT_AUDIO));
+#else
     CHECK(argc==2);CHECK(!SDL_setenv("SDL_AUDIODRIVER","dummy",1));CHECK(!SDL_Init(SDL_INIT_AUDIO));
+#endif
     int16_t psg[64],fm[128],samples[64*2*5];
     for(unsigned i=0;i<64;i++){psg[i]=(int16_t)(i*8);fm[i*2]=100;fm[i*2+1]=-100;}
     CHECK(!audio_init(223721));audio_set_master_volume(0);audio_set_playback_enabled(0);

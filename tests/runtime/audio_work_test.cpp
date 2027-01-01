@@ -33,7 +33,7 @@ static SDL_threadID owner_thread;
 static bool expect_shadow_worker;
 static void shadow_call(uint64_t value)
 {
-    if((SDL_ThreadID()!=owner_thread)!=expect_shadow_worker)std::abort();
+    if((GENESIS_SDL_THREAD_ID()!=owner_thread)!=expect_shadow_worker)std::abort();
     shadow_trace.push_back(value);
 }
 void fm_shadow_init(void){ }
@@ -45,7 +45,7 @@ void fm_shadow_write(uint8_t p,uint8_t v){shadow_call((2ull<<60)|((uint64_t)p<<8
 void ref_fm_shadow_advance(uint32_t n){reference_shadow_trace.push_back((1ull<<60)|n);}
 void ref_fm_shadow_write(uint8_t p,uint8_t v){reference_shadow_trace.push_back((2ull<<60)|((uint64_t)p<<8)|v);}
 void fm_shadow_verify_and_substitute(int16_t *,size_t n)
-{if(SDL_ThreadID()!=owner_thread)std::abort();shadow_trace.push_back((3ull<<60)|n);}
+{if(GENESIS_SDL_THREAD_ID()!=owner_thread)std::abort();shadow_trace.push_back((3ull<<60)|n);}
 void ref_fm_shadow_verify_and_substitute(int16_t *,size_t n)
 {reference_shadow_trace.push_back((3ull<<60)|n);}
 static char *reference_trace;
@@ -91,9 +91,13 @@ int main(int argc,char **argv)
 {
     CHECK(argc==3);reference_trace=argv[1];environment("GENESIS_AUDIO_APPLIEDDUMP",argv[2]);
     environment("GENESIS_AUDIO_SHADOW","1");
+#if GENESIS_SDL3
+    CHECK(SDL_Init(0));
+#else
     SDL_SetMainReady();CHECK(SDL_Init(SDL_INIT_TIMER)==0);
+#endif
     GenesisWorker *worker=genesis_worker_create();CHECK(worker);
-    owner_thread=SDL_ThreadID();expect_shadow_worker=true;
+    owner_thread=GENESIS_SDL_THREAD_ID();expect_shadow_worker=true;
     audio_mixer_init();ref_audio_mixer_init();audio_mixer_set_shadow_executor(execute,worker);
     constexpr uint32_t end=895780u;
     /* Realistic large deferred DAC burst, including an address/data pair near
