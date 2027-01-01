@@ -1,14 +1,14 @@
 """Build the native translators once for cross-compilation."""
 import os
 import shutil
+from recomp_toolchain import cmake_compilers
 
 
 def build_host_tools(engine, build, cmake, jobs, run):
     host = build / 'host-tools'
     common = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF']
     if os.name == 'nt':
-        common += ['-DCMAKE_C_COMPILER=' + shutil.which('gcc'),
-                   '-DCMAKE_CXX_COMPILER=' + shutil.which('g++')]
+        common += cmake_compilers()
     run([cmake, '-S', engine / 'recompiler', '-B', host / 'm68k', *common])
     run([cmake, '--build', host / 'm68k', '--target', 'GenesisRecomp', 'M68kStepRecomp',
          'M68kSpanRecomp', '--parallel', jobs])

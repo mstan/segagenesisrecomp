@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from build_host_tools import build_host_tools
+from recomp_toolchain import switch_toolchain
 
 
 def build_switch(args, title, build, roms, cmake, run):
@@ -16,34 +17,14 @@ def build_switch(args, title, build, roms, cmake, run):
     platform = engine / 'external/shared-cores/recomp-platform-core'
     if not (platform / 'switch/stage.py').is_file():
         raise ValueError('Initialize the platform core submodule')
-    sdk = Path(os.environ.get('DEVKITPRO', '/opt/devkitpro'))
     windows = os.name == 'nt'
-    if windows and not sdk.is_absolute():
-        sdk = Path('C:/devkitPro')
-    if not (sdk / 'cmake/Switch.cmake').is_file():
-        raise ValueError('Install devkitPro and set DEVKITPRO to its SDK directory')
+    cross_cmake, toolchain, env, host_path = switch_toolchain(cmake, build)
     tools = build_host_tools(engine, build, cmake, args.jobs, run)
     native = build / 'switch-native'
     target = args.target[0]
-    env = os.environ.copy()
-    if windows:
-        msys = sdk / 'msys2/usr/bin'
-        cmake = msys / 'cmake.exe'
-        env['PATH'] = os.pathsep.join(map(str, [msys, sdk / 'devkitA64/bin',
-                                               sdk / 'tools/bin', env['PATH']]))
-        env['DEVKITPRO'] = '/opt/devkitpro'
-
-    def host_path(path):
-        if windows:
-            return subprocess.check_output([msys / 'cygpath.exe', '-u', str(path)],
-                                           text=True, env=env).strip()
-        return str(path)
-
-    if windows:
-        for key in ('TMP', 'TEMP', 'TMPDIR'):
-            env[key] = host_path(build / 'tmp')
+    cmake = cross_cmake
     command = [cmake, '-S', host_path(title), '-B', host_path(native), '-G', 'Ninja',
-               '-DCMAKE_TOOLCHAIN_FILE=' + env.get('DEVKITPRO', str(sdk)) + '/cmake/Switch.cmake',
+               '-DCMAKE_TOOLCHAIN_FILE=' + toolchain,
                '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
                '-DGENESIS_RECOMP_ROOT=' + host_path(engine),
                '-DGENESIS_BUILD_PROFILE=' + args.profile,

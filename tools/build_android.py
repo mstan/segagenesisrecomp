@@ -1,12 +1,10 @@
 """Android backend of build_title.py; titles supply android/game.gradle data."""
-import hashlib
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
-import urllib.request
-import zipfile
+from recomp_toolchain import android_sdk, gradle_distribution
 
 GRADLE_VERSION = '8.11.1'
 GRADLE_SHA256 = 'f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6'
@@ -17,39 +15,13 @@ def run(argv):
     subprocess.run([str(a) for a in argv], check=True)
 
 
-def gradle_distribution(cache):
-    directory = cache / ('gradle-' + GRADLE_VERSION)
-    if directory.is_dir():
-        return directory
-    archive = cache / ('gradle-' + GRADLE_VERSION + '-bin.zip')
-    if not archive.is_file():
-        temporary = archive.with_suffix('.download')
-        with urllib.request.urlopen('https://services.gradle.org/distributions/' + archive.name) as source:
-            with temporary.open('wb') as target:
-                shutil.copyfileobj(source, target, 1024 * 1024)
-        temporary.replace(archive)
-    with archive.open('rb') as source:
-        digest = hashlib.file_digest(source, 'sha256').hexdigest()
-    if digest != GRADLE_SHA256:
-        raise RuntimeError('Gradle archive checksum mismatch: ' + str(archive))
-    with zipfile.ZipFile(archive) as bundle:
-        for item in bundle.infolist():
-            if not (cache / item.filename).resolve().is_relative_to(cache):
-                raise RuntimeError('Invalid Gradle archive path')
-        bundle.extractall(cache)
-    archive.unlink()
-    return directory
-
-
 def build_android(args, title, build, cache, roms):
     if len(roms) != 1 or len(args.target) != 1:
         raise ValueError('An Android app selects one original ROM, prefix and program')
     engine = (args.engine or title / 'segagenesisrecomp').resolve(strict=True)
     if not (title / 'android/game.gradle').is_file():
         raise ValueError('This title does not declare Android application data')
-    sdk = (args.android_sdk or Path(os.environ.get('ANDROID_HOME', ''))).resolve(strict=True)
-    if not (sdk / 'ndk/27.1.12297006').is_dir():
-        raise ValueError('Install Android NDK 27.1.12297006 in the selected SDK')
+    sdk = android_sdk(args.android_sdk, '27.1.12297006')
     for variable, value in {
         'ANDROID_HOME': sdk, 'ANDROID_SDK_ROOT': sdk,
         'GRADLE_USER_HOME': cache / 'gradle-user', 'ANDROID_USER_HOME': cache / 'android-user',
@@ -67,7 +39,7 @@ def build_android(args, title, build, cache, roms):
         raise ValueError('The shared runtime needs host CMake 3.24 or later')
     from build_host_tools import build_host_tools
     binaries = build_host_tools(engine, build, cmake, args.jobs, run)
-    gradle = gradle_distribution(cache)
+    gradle = gradle_distribution(cache, GRADLE_VERSION, GRADLE_SHA256)
     home = cache / 'java-home'
     home.mkdir(exist_ok=True)
     tmp = build / 'tmp'
