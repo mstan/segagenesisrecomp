@@ -20,7 +20,10 @@ import sys
 import tarfile
 import time
 import uuid
-import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_windows import windows_closure
+from recomp_archive import write_zip
 
 from title_resources import (GENESIS_FEEDBACK_ACCESSORIES, digest, feedback_accessories, safe_name,
                              is_link, resources, resource_path)
@@ -147,53 +150,6 @@ def reject_source_overrides(info, cache):
     for key, canonical in expected.items():
         if cache.get(key) and Path(cache[key]).resolve() != canonical:
             raise ValueError('Release packaging refuses development source override: ' + key)
-
-
-def pe_machine(path: Path) -> int:
-    with path.open('rb') as stream:
-        header = stream.read(64)
-        if header[:2] != b'MZ' or len(header) < 64:
-            raise ValueError(f'Invalid PE runtime image: {path.name}')
-        offset = struct.unpack_from('<I', header, 0x3C)[0]
-        stream.seek(offset)
-        pe = stream.read(6)
-    if pe[:4] != b'PE\0\0':
-        raise ValueError(f'Invalid PE runtime image: {path.name}')
-    return struct.unpack_from('<H', pe, 4)[0]
-
-
-def windows_closure(stage: Path, cache: dict, runtime_dirs: list[Path]) -> None:
-    objdump = cache.get('CMAKE_OBJDUMP')
-    if not objdump or objdump.endswith('-NOTFOUND'):
-        objdump = shutil.which('x86_64-w64-mingw32-objdump') or shutil.which('objdump')
-    if not objdump:
-        raise ValueError('The Windows runtime closure requires MinGW objdump')
-    compiler = cache.get('CMAKE_C_COMPILER')
-    if compiler:
-        runtime_dirs.append(Path(compiler).parent)
-    queue = sorted(p for p in stage.rglob('*') if p.suffix.lower() in ('.exe', '.dll'))
-    expected = pe_machine(next(p for p in queue if p.suffix.lower() == '.exe'))
-    if expected not in (0x8664, 0xAA64):
-        raise ValueError('Windows release target must be a supported 64-bit native image')
-    visited = set()
-    while queue:
-        path = queue.pop(0)
-        if path in visited:
-            continue
-        visited.add(path)
-        if pe_machine(path) != expected:
-            raise ValueError(f'Runtime architecture mismatch: {path.name}')
-        command = ['cmake', '-DGENESIS_RUNTIME_EXE=' + str(path),
-                   '-DGENESIS_RUNTIME_OBJDUMP=' + objdump,
-                   '-DGENESIS_RUNTIME_SEARCH_DIRS=' + ';'.join(str(p) for p in runtime_dirs)]
-        if path.suffix.lower() == '.dll':
-            command.append('-DGENESIS_RUNTIME_LIBRARY=' + str(path))
-        command += ['-P', str(ENGINE / 'cmake/GenesisStageRuntime.cmake')]
-        subprocess.run(command, check=True)
-        queue += [p for p in stage.rglob('*.dll') if p not in visited and p not in queue]
-    for path in stage.rglob('*'):
-        if path.suffix.lower() in ('.exe', '.dll') and pe_machine(path) != expected:
-            raise ValueError(f'Runtime architecture mismatch: {path.name}')
 
 
 def linux_closure(stage: Path, runtime_dirs: list[Path], owned_libraries: dict[str, str]) -> list[Path]:
@@ -499,11 +455,8 @@ def write_archive(stage: Path, output: Path, kind: str) -> None:
         raise ValueError('Package stage contains a link or reparse point')
     expected = {safe_name(p.relative_to(stage).as_posix()): digest(p) for p in files}
     if kind == 'zip':
-        with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            for path in files:
-                archive.write(path, path.relative_to(stage).as_posix())
-        with zipfile.ZipFile(output) as archive:
-            actual = {entry.filename: hashlib.sha256(archive.read(entry)).hexdigest() for entry in archive.infolist()}
+        write_zip(stage, output, hashes=expected, level=9, exclusive=False)
+        return
     else:
         with tarfile.open(output, 'w:gz', compresslevel=9) as archive:
             for path in files:
