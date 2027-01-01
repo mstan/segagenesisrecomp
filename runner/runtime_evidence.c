@@ -137,6 +137,12 @@ static int exe_module_path(char *out, size_t n)
 #elif defined(__APPLE__)
     uint32_t size = (uint32_t)n;
     return _NSGetExecutablePath(out, &size) == 0;
+#elif defined(__SWITCH__)
+    extern const char *genesis_switch_nro_path(void);
+    const char *path = genesis_switch_nro_path();
+    if (!path || !*path || strlen(path) >= n) return 0;
+    memcpy(out, path, strlen(path) + 1);
+    return 1;
 #elif defined(__ANDROID__)
     Dl_info info;
     if (!dladdr((void *)&genesis_build_exe_fingerprint, &info) || !info.dli_fname)

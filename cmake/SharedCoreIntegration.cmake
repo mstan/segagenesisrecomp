@@ -17,6 +17,10 @@ if(NOT TARGET recomp-audio::core)
 endif()
 if(NOT TARGET recomp-persistence-core::core)
   genesis_shared_core(recomp-persistence-core)
+  if(NINTENDO_SWITCH)
+    # devkitA64 newlib omits SSIZE_MAX. ssize_t and ptrdiff_t are signed LP64.
+    target_compile_definitions(recomp_persistence_core PRIVATE SSIZE_MAX=__PTRDIFF_MAX__)
+  endif()
 endif()
 
 if(NOT TARGET recomp-input::core)

@@ -53,7 +53,7 @@ def main():
     ap.add_argument('--program', action='append', help='Select target(s) from title.json; default all programs')
     ap.add_argument('--cmake-arg', action='append', default=[], help='Additional title data, as --cmake-arg=-DNAME=value')
     ap.add_argument('--build-dir', required=True, type=Path)
-    ap.add_argument('--platform', choices=('desktop','android'), default='desktop')
+    ap.add_argument('--platform', choices=('desktop','android','switch'), default='desktop')
     ap.add_argument('--android-sdk', type=Path)
     ap.add_argument('--android-qa', action='store_true',
                     help='Install a locally signed Android candidate beside the player app')
@@ -77,7 +77,7 @@ def main():
         except (OSError, RuntimeError) as error:
             ap.exit(2, f'{ap.prog}: input {name}: {error}\n')
         named_inputs.append((name.upper(), resolved))
-    if args.platform == 'android' and named_inputs:
+    if args.platform != 'desktop' and named_inputs:
         ap.exit(2, f'{ap.prog}: --input is supported by desktop machine providers only\n')
     try:
         roms = [p.resolve(strict=True) for p in args.rom]
@@ -140,6 +140,10 @@ def main():
         os.environ['CCACHE_BASEDIR'] = os.path.commonpath(roots)
     except ValueError:  # separate drives cannot have a common relative root
         os.environ['CCACHE_BASEDIR'] = str(title)
+    if args.platform == 'switch':
+        from build_switch import build_switch
+        build_switch(args, title, build, roms, cmake, run)
+        return
     if args.platform == 'android':
         from build_android import build_android
         build_android(args, title, build, cache, roms)

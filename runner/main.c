@@ -36,6 +36,16 @@
 
 #include <SDL2/SDL.h>
 #include "host_window_events.h"
+#ifdef __SWITCH__
+#include <recomp_platform.h>
+
+static void switch_display(void *context, RpDisplay mode)
+{
+    SDL_Window *window = context;
+    if (window) SDL_SetWindowSize(window, mode == RP_DOCKED ? 1920 : 1280,
+                                  mode == RP_DOCKED ? 1080 : 720);
+}
+#endif
 
 #include "backend_decls.h"   /* own decls â€” native builds have no clownmdemu paths */
 #include "genesis_clocks.h"
@@ -198,6 +208,10 @@ static void draw_notice(SDL_Renderer *renderer)
 
 static char s_exe_dir[512] = "";
 static char s_data_dir[512] = "";
+#ifdef __SWITCH__
+static char s_nro_path[sizeof s_exe_dir];
+const char *genesis_switch_nro_path(void) { return s_nro_path; }
+#endif
 
 static double benchmark_process_cpu_seconds(void)
 {
@@ -235,6 +249,10 @@ static void init_exe_dir(const char *argv0)
     /* Try platform API first */
 #ifdef _WIN32
     GetModuleFileNameA(NULL, s_exe_dir, sizeof(s_exe_dir) - 1);
+#elif defined(__SWITCH__)
+    /* hbmenu supplies the SD path of the running NRO. */
+    snprintf(s_exe_dir, sizeof s_exe_dir, "%s", argv0 ? argv0 : "");
+    snprintf(s_nro_path, sizeof s_nro_path, "%s", s_exe_dir);
 #else
     /* Inside an AppImage /proc/self/exe is the read-only squashfs mount and
      * argv0 may be relative; $APPIMAGE (exported by the AppImage runtime) is
@@ -275,6 +293,10 @@ static void init_exe_dir(const char *argv0)
     if (last_bsep > last_sep) last_sep = last_bsep;
     if (last_sep) last_sep[1] = '\0';
     else strcpy(s_exe_dir, "./");
+#ifdef __SWITCH__
+    if (strncmp(s_exe_dir, "sdmc:/", 6) == 0 && chdir(s_exe_dir) != 0)
+        fprintf(stderr, "Cannot enter the NRO directory: %s\n", s_exe_dir);
+#endif
 }
 
 /* Build a full path: exe_dir + filename */
@@ -303,7 +325,7 @@ static int rom_has_sega_header(const char *path)
 }
 #endif
 
-#if !defined(_WIN32) && !defined(__ANDROID__)
+#if !defined(_WIN32) && !defined(__ANDROID__) && !defined(__SWITCH__)
 /* Run one shell-wrapped native file chooser; read the selected path from its
  * stdout. Each command is gated on `command -v <tool>` so an absent tool
  * prints nothing and we fall through. Returns 1 and fills `out` only on a
@@ -440,6 +462,10 @@ typedef struct RuntimeUiContext {
     int view_mode;
 } RuntimeUiContext;
 static RuntimeUiContext s_runtime_ui;
+#ifdef __SWITCH__
+#include "runtime_ui_gamepad.h"
+static RuntimeUiPad s_runtime_ui_pad;
+#endif
 int runner_save_state_file(const char *path);
 int runner_load_state_file(const char *path);
 static const char *const s_presentation_rates[]={"Off (original rate)","120 Hz","144 Hz","Display refresh rate"};
@@ -1500,6 +1526,9 @@ static int path_is_absolute(const char *path)
 {
     if (!path || !path[0])
         return 0;
+#ifdef __SWITCH__
+    if (!strncmp(path, "sdmc:/", 6)) return 1;
+#endif
     if (path[0] == '/' || path[0] == '\\')
         return 1;
     return ((path[0] >= 'A' && path[0] <= 'Z') ||
@@ -4551,6 +4580,10 @@ int main(int argc, char *argv[])
             if (GetOpenFileNameA(&ofn))
                 rom_path = picked_path;
         }
+#elif defined(__SWITCH__)
+        /* The launcher owns the SD picker. There is no desktop fallback. */
+        static char switch_rom[1024];
+        if (rom_cfg_read(rom_cfg_path, switch_rom, sizeof switch_rom)) rom_path = switch_rom;
 #elif defined(__ANDROID__)
         /* No file-picker processes on Android. Boot the ROM cached in
          * rom-<short_name>.cfg when it still exists, else the first Genesis
@@ -4730,9 +4763,13 @@ int main(int argc, char *argv[])
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__SWITCH__)
     RpHost platform_host;
-    rp_init(&platform_host, (RpCallbacks){0});
+    RpCallbacks callbacks = {0};
+#ifdef __SWITCH__
+    callbacks.display = switch_display;
+#endif
+    rp_init(&platform_host, callbacks);
 #endif
     gamepad_init_players(g_game_spec.logical_players);
 
@@ -4790,6 +4827,11 @@ int main(int argc, char *argv[])
         else if (g_app_config.fullscreen == 1) win_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
     win_flags |= genesis_android_fullscreen_flags(0);
+#ifdef __SWITCH__
+    win_flags = rp_window_flags(win_flags);
+    win_w = platform_host.mode == RP_DOCKED ? 1920 : 1280;
+    win_h = platform_host.mode == RP_DOCKED ? 1080 : 720;
+#endif
     SDL_Window *window = SDL_CreateWindow(
         window_title,
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -4800,6 +4842,10 @@ int main(int argc, char *argv[])
         return 1;
     }
     cancel_load_hold();
+#ifdef __SWITCH__
+    platform_host.callbacks.user = window;
+    rp_gameplay(&platform_host, true);
+#endif
     s_load_hold_focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     fprintf(stderr, "[VIDEO] window %dx%d (%s)\n", win_w, win_h,
             (custom_video_on || ws_armed()) ? "16:9 widescreen" : "4:3");
@@ -5366,7 +5412,7 @@ session_begin:;
         int pause_request = 0;   /* Local change: ESC menu */
         SDL_Event ev;
         while (window_poll_event(&ev)) {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__SWITCH__)
             rp_event(&platform_host, &ev);
 #endif
             if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
@@ -5381,6 +5427,13 @@ session_begin:;
 #if RECOMP_LAUNCHER
             if (recomp_runtime_ui_is_open(s_runtime_ui.ui))
                 (void)gamepad_consume_quickload();
+#ifdef __SWITCH__
+            if (ev.type == SDL_CONTROLLERBUTTONDOWN && ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK) {
+                cancel_load_hold();
+                recomp_runtime_ui_handle_input(s_runtime_ui.ui, RECOMP_RUNTIME_UI_INPUT_TOGGLE, 1, 0);
+                continue;
+            }
+#endif
             if (ev.type == SDL_KEYDOWN && (ev.key.keysym.sym == SDLK_ESCAPE || ev.key.keysym.sym == SDLK_AC_BACK) && !recomp_runtime_ui_is_open(s_runtime_ui.ui)) {
                 cancel_load_hold();
                 recomp_runtime_ui_open(s_runtime_ui.ui); continue;
@@ -5517,11 +5570,18 @@ session_begin:;
             }
         }
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__SWITCH__)
         if (!rp_poll(&platform_host)) { running = 0; window_close_requested = 1; }
 #endif
         if (!running) break; /* Close must not execute another game/render tick. */
+#ifdef __SWITCH__
+        if (platform_host.suspended) { SDL_Delay(16); continue; }
+#endif
         gamepad_retry_open();   /* Local change: pads refused at startup */
+#if RECOMP_LAUNCHER && defined(__SWITCH__)
+        runtime_ui_gamepad_poll(s_runtime_ui.ui, &s_runtime_ui_pad,
+                                gamepad_overlay_mask(), SDL_GetTicks64());
+#endif
         cursor_autohide_update(window, NULL);   /* Local change */
         {
             uint32_t pad = gamepad_overlay_mask();
@@ -5606,7 +5666,7 @@ session_begin:;
 
 #if RECOMP_LAUNCHER
         input_set_gameplay_blocked(recomp_runtime_ui_is_open(s_runtime_ui.ui));
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__SWITCH__)
         rp_gameplay(&platform_host, !recomp_runtime_ui_is_open(s_runtime_ui.ui) && !genesis_local_states_is_open());
 #endif
 #endif
