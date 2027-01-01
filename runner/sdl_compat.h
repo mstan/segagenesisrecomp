@@ -100,17 +100,21 @@
  *   - a logical size letterboxes, or scales by whole numbers once integer
  *     scaling is on, and reads back as 0x0 when none is set;
  *   - renderer flags pick a driver as SDL2 did: SOFTWARE asks for the
- *     software renderer, ACCELERATED refuses it, PRESENTVSYNC turns vsync on
- *     at creation, and a failed SDL_HINT_RENDER_DRIVER falls back to the
- *     other drivers;
+ *     software renderer, ACCELERATED refuses it unless SDL_HINT_RENDER_DRIVER
+ *     names it, PRESENTVSYNC turns vsync on at creation, and a failed
+ *     SDL_HINT_RENDER_DRIVER falls back to the other drivers;
  *   - FULLSCREEN is exclusive at the display mode closest to the window
- *     size, FULLSCREEN_DESKTOP is borderless at the desktop mode, and
- *     GENESIS_SDL_GET_WINDOW_FLAGS() tells the two apart;
+ *     size (its windowed size, when it is already fullscreen),
+ *     FULLSCREEN_DESKTOP is borderless at the desktop mode, the change is
+ *     complete on return, and GENESIS_SDL_GET_WINDOW_FLAGS() tells the two
+ *     apart;
  *   - integer rectangles for copies, fills and reads, read-back into a
  *     caller buffer, and display refresh rates in whole Hz.
  */
 #if GENESIS_SDL3
 #define GENESIS_SDL3_INTEGER_SCALE_PROPERTY "genesis.render.integer_scale"
+#define GENESIS_SDL3_WINDOWED_W_PROPERTY "genesis.window.windowed_w"
+#define GENESIS_SDL3_WINDOWED_H_PROPERTY "genesis.window.windowed_h"
 #define GENESIS_SDL3_WINDOW_DESKTOP_MODE SDL_UINT64_C(0x0000000008000000)
 #define GENESIS_SDL_WINDOW_SHOWN 0
 #define GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP (SDL_WINDOW_FULLSCREEN | GENESIS_SDL3_WINDOW_DESKTOP_MODE)
@@ -189,7 +193,10 @@ static inline SDL_Renderer *genesis_sdl3_create_renderer(SDL_Window *window, int
     (void)index;
     if (flags & GENESIS_SDL_RENDERER_SOFTWARE)
         return genesis_sdl3_create_renderer_named(window, SDL_SOFTWARE_RENDERER, flags);
-    renderer = genesis_sdl3_create_renderer_named(window, NULL, flags);
+    /* With the hint set, SDL3 tries only the drivers it names, and SDL2 took a
+     * named driver whatever the flags said. */
+    renderer = genesis_sdl3_create_renderer_named(window, NULL,
+        hint && *hint ? flags & ~GENESIS_SDL_RENDERER_ACCELERATED : flags);
     for (i = 0; !renderer && hint && *hint && i < SDL_GetNumRenderDrivers(); ++i) {
         const char *name = SDL_GetRenderDriver(i);
         if (name && !((flags & GENESIS_SDL_RENDERER_ACCELERATED) && !SDL_strcmp(name, SDL_SOFTWARE_RENDERER)))
@@ -296,19 +303,33 @@ static inline SDL_WindowFlags genesis_sdl3_get_window_flags(SDL_Window *window)
 
 static inline int genesis_sdl3_set_window_fullscreen(SDL_Window *window, SDL_WindowFlags flags)
 {
+    SDL_PropertiesID props = SDL_GetWindowProperties(window);
     SDL_DisplayMode closest;
     const SDL_DisplayMode *mode = NULL;
-    if (!(flags & SDL_WINDOW_FULLSCREEN))
-        return SDL_SetWindowFullscreen(window, false) ? 0 : -1;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(window, &w, &h);
+    if (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) {
+        w = (int)SDL_GetNumberProperty(props, GENESIS_SDL3_WINDOWED_W_PROPERTY, w);
+        h = (int)SDL_GetNumberProperty(props, GENESIS_SDL3_WINDOWED_H_PROPERTY, h);
+    } else {
+        SDL_SetNumberProperty(props, GENESIS_SDL3_WINDOWED_W_PROPERTY, w);
+        SDL_SetNumberProperty(props, GENESIS_SDL3_WINDOWED_H_PROPERTY, h);
+    }
+    if (!(flags & SDL_WINDOW_FULLSCREEN)) {
+        if (!SDL_SetWindowFullscreen(window, false)) return -1;
+        /* SDL3 may still be leaving fullscreen here, and callers read the
+         * window flags and set the window size next. */
+        (void)SDL_SyncWindow(window);
+        return 0;
+    }
     if (!(flags & GENESIS_SDL3_WINDOW_DESKTOP_MODE)) {
-        int w = 0, h = 0;
-        SDL_GetWindowSize(window, &w, &h);
         if (!SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(window), w, h, 0.0f, false, &closest))
             return -1;
         mode = &closest;
     }
-    if (!SDL_SetWindowFullscreenMode(window, mode)) return -1;
-    return SDL_SetWindowFullscreen(window, true) ? 0 : -1;
+    if (!SDL_SetWindowFullscreenMode(window, mode) || !SDL_SetWindowFullscreen(window, true)) return -1;
+    (void)SDL_SyncWindow(window);
+    return 0;
 }
 
 static inline SDL_Window *genesis_sdl3_create_window(const char *title, int x, int y, int w, int h,
@@ -330,12 +351,30 @@ static inline SDL_Window *genesis_sdl3_create_window(const char *title, int x, i
     SDL_DestroyProperties(props);
     if (window && fullscreen) {
         (void)genesis_sdl3_set_window_fullscreen(window, fullscreen);
-        if (!(flags & SDL_WINDOW_HIDDEN)) SDL_ShowWindow(window);
+        if (!(flags & SDL_WINDOW_HIDDEN)) {
+            SDL_ShowWindow(window);
+            (void)SDL_SyncWindow(window);
+        }
     }
     return window;
 }
 
+/* SDL2 summed fractional scrolling (trackpads, high-resolution wheels) and
+ * reported whole steps; SDL3 reports the fractions. Its integer_y needs 3.2.12. */
+static inline float genesis_sdl3_wheel_steps(float y)
+{
+    static float rest;
+    float steps;
+    if ((y > 0.0f && rest < 0.0f) || (y < 0.0f && rest > 0.0f)) rest = 0.0f;
+    rest += y;
+    steps = SDL_truncf(rest);
+    rest -= steps;
+    return steps;
+}
+
 /*
+ * Gives a pointer event its SDL2 form; call it once per event. Wheel events
+ * get whole steps, and a cancelled touch is a finger up, as in SDL2.
  * While a logical size is set, SDL2 reported mouse positions in logical units
  * and touch positions normalised to the logical viewport (clamped to 0..1).
  * SDL3 leaves events in window coordinates. Returns ev, or its converted copy
@@ -345,6 +384,12 @@ static inline const SDL_Event *genesis_sdl3_render_pointer_event(SDL_Renderer *r
                                                                  SDL_Event *copy)
 {
     int w = 0, h = 0;
+    if (ev->type == SDL_EVENT_MOUSE_WHEEL || ev->type == SDL_EVENT_FINGER_CANCELED) {
+        *copy = *ev;
+        if (ev->type == SDL_EVENT_MOUSE_WHEEL) copy->wheel.y = genesis_sdl3_wheel_steps(ev->wheel.y);
+        else copy->type = SDL_EVENT_FINGER_UP;
+        ev = copy;
+    }
     genesis_sdl3_render_get_logical_size(renderer, &w, &h);
     if (!w || !h) return ev;
     switch (ev->type) {
