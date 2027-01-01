@@ -12,12 +12,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from recomp_toolchain import cmake_compilers
+from recomp_toolchain import cmake_compilers, executable
 
 
 def run(args):
@@ -83,10 +82,11 @@ def main():
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     os.environ['XDG_CACHE_HOME'] = str(cache)
     os.environ['CCACHE_DIR'] = str(cache / 'ccache')
-    git = shutil.which('git')
-    cmake = shutil.which('cmake')
-    if not git or not cmake:
-        ap.error('Git and CMake must be installed')
+    try:
+        git = str(executable('git'))
+        cmake = str(executable('cmake'))
+    except ValueError as error:
+        ap.error(str(error))
     if args.title.startswith(('https://', 'git@')):
         if not args.checkout_dir:
             ap.error('--checkout-dir is required when cloning a title')

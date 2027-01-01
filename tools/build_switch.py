@@ -2,12 +2,12 @@
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 
 from build_host_tools import build_host_tools
 from recomp_toolchain import switch_toolchain
+from switch.build import build_nro
 
 
 def build_switch(args, title, build, roms, cmake, run):
@@ -22,27 +22,19 @@ def build_switch(args, title, build, roms, cmake, run):
     tools = build_host_tools(engine, build, cmake, args.jobs, run)
     native = build / 'switch-native'
     target = args.target[0]
-    cmake = cross_cmake
-    command = [cmake, '-S', host_path(title), '-B', host_path(native), '-G', 'Ninja',
-               '-DCMAKE_TOOLCHAIN_FILE=' + toolchain,
-               '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
+    definitions = [
                '-DGENESIS_RECOMP_ROOT=' + host_path(engine),
                '-DGENESIS_BUILD_PROFILE=' + args.profile,
                '-DGENESIS_EXECUTION_PROFILE=' + args.execution,
                '-DGENESIS_BUILD_TARGETS=' + target,
                '-DGENESIS_BUILD_ROM_' + args.prefix[0] + '=' + host_path(roms[0])]
-    if windows:
-        # The host decoder is a Windows DLL. MSYS Python expects an ELF-style .so.
-        command.extend(['-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja',
-                        '-DPython3_EXECUTABLE=' + host_path(sys.executable)])
     for variable, name in [('RECOMPILER', 'GenesisRecomp'), ('Z80_RECOMPILER', 'GenesisZ80Recomp'),
                            ('M68K_STEP_RECOMPILER', 'M68kStepRecomp'),
                            ('M68K_SPAN_RECOMPILER', 'M68kSpanRecomp')]:
         binary = tools / (name + ('.exe' if windows else ''))
-        command.append('-DGENESIS_' + variable + '_EXE=' + host_path(binary))
-    subprocess.run(command + args.cmake_arg, env=env, check=True)
-    subprocess.run([cmake, '--build', host_path(native), '--target', target + '_nro',
-                    '--parallel', str(args.jobs)], env=env, check=True)
+        definitions.append('-DGENESIS_' + variable + '_EXE=' + host_path(binary))
+    build_nro(cross_cmake, toolchain, env, host_path, title, native, target, args.jobs,
+              definitions, args.cmake_arg)
 
     from package_title import common_notices
     with tempfile.TemporaryDirectory(dir=build / 'tmp') as temp:
