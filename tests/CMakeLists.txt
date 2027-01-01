@@ -136,6 +136,13 @@ target_include_directories(fm_block_test PRIVATE "${_ymfm}"
 target_compile_definitions(fm_block_test PRIVATE GENESIS_FM_BLOCK_SAMPLES=1)
 add_test(NAME fm_block COMMAND fm_block_test)
 
+add_executable(fm_reset_test runtime/fm_reset_test.cpp "${_fm_wrapper}"
+    "${_ymfm}/ymfm_opn.cpp" "${_ymfm}/ymfm_ssg.cpp"
+    "${_ymfm}/ymfm_adpcm.cpp" "${_ymfm}/ymfm_pcm.cpp")
+target_include_directories(fm_reset_test PRIVATE "${_ymfm}"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner")
+add_test(NAME fm_reset COMMAND fm_reset_test)
+
 add_executable(audio_filter_test runtime/audio_filter_test.cpp
     "${_fm_wrapper}" "${_psg_wrapper}"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/audio/mixer.c"
@@ -233,6 +240,11 @@ target_compile_definitions(local_states_test PRIVATE GENESIS_LOCAL_HISTORY_LIMIT
 target_link_libraries(local_states_test PRIVATE retcomm_rbengine)
 add_test(NAME local_states COMMAND local_states_test "${CMAKE_CURRENT_BINARY_DIR}/")
 
+add_executable(render_adapter_test runtime/render_adapter_test.c
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/video/render_adapter.c")
+target_include_directories(render_adapter_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner/video")
+add_test(NAME render_adapter COMMAND render_adapter_test)
+
 add_executable(load_hold_test runtime/load_hold_test.c
     "${CMAKE_CURRENT_LIST_DIR}/../runner/load_hold.c"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/overlay_draw.c")
@@ -241,6 +253,8 @@ add_test(NAME load_hold COMMAND load_hold_test)
 
 add_executable(owner_review_test runtime/owner_review_test.c)
 target_include_directories(owner_review_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+# The bridge is compiled only into review builds (cmd_server_stub.c).
+target_compile_definitions(owner_review_test PRIVATE GENESIS_REVIEW_INTERFACE=1)
 if(WIN32)
     target_link_libraries(owner_review_test PRIVATE ws2_32)
 endif()
@@ -253,6 +267,12 @@ if(MSVC)
     target_compile_definitions(host_state_test PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME host_state COMMAND host_state_test "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_executable(host_state_link_test runtime/host_state_link_test.c)
+target_include_directories(host_state_link_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+target_link_libraries(host_state_link_test PRIVATE SDL2::SDL2)
+add_test(NAME host_state_link COMMAND host_state_link_test "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(host_state_link PROPERTIES SKIP_RETURN_CODE 77)
 
 # Both fixtures include production sources directly for allocator interception.
 # Do not also link retcomm_rbengine or compile rb_capture.c into these targets.
@@ -324,6 +344,17 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME cli_strict COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_cli_strict.py"
             --recompiler "$<TARGET_FILE:GenesisRecomp>")
+        set(_binary_outputs_tools)
+        if(TARGET M68kModuleRecomp)
+            list(APPEND _binary_outputs_tools --module-recompiler "$<TARGET_FILE:M68kModuleRecomp>")
+        endif()
+        if(TARGET GenesisZ80Recomp)
+            list(APPEND _binary_outputs_tools --z80-recompiler "$<TARGET_FILE:GenesisZ80Recomp>")
+        endif()
+        add_test(NAME binary_outputs COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_binary_outputs.py"
+            --recompiler "$<TARGET_FILE:GenesisRecomp>" --cc "${CMAKE_C_COMPILER}"
+            ${_binary_outputs_tools})
     endif()
     add_test(NAME mem_trace_sites COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_mem_trace_sites.py")
@@ -336,6 +367,10 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_sram_link.py"
             --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
         set_tests_properties(sram_link PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME state_save_kept COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_state_save_kept.py"
+            --cc "${CMAKE_C_COMPILER}")
+        set_tests_properties(state_save_kept PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_test(NAME generated_input_paths COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_generated_paths.py"
@@ -345,6 +380,10 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_sram_autosave.py"
             --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
         set_tests_properties(sram_autosave PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME rb_load_torn COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_rb_load_torn.py"
+            --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
+        set_tests_properties(rb_load_torn PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()
 
@@ -356,6 +395,12 @@ add_test(NAME input_script_party COMMAND input_script_party_test
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_party.input"
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_invalid_a7.input"
     "${CMAKE_CURRENT_LIST_DIR}/runtime/input_script_invalid_restart.input")
+add_executable(input_script_parse_test runtime/input_script_parse_test.c
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/input_script.c")
+target_include_directories(input_script_parse_test PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../runner" "${CMAKE_CURRENT_LIST_DIR}/../runner/include")
+add_test(NAME input_script_parse COMMAND input_script_parse_test
+    "${CMAKE_CURRENT_BINARY_DIR}/input_script_parse.input")
 
 # Shared GameVideo behavior is covered by game_video_frame_test's neutral
 # synthetic adapter. Title renderers and their tests belong to their titles.
@@ -401,6 +446,19 @@ if(TARGET SDL2::SDL2)
     target_link_libraries(load_hold_gamepad_test PRIVATE SDL2::SDL2)
     genesisrecomp_runner_target(load_hold_gamepad_test)
     add_test(NAME load_hold_gamepad COMMAND load_hold_gamepad_test)
+
+    add_executable(pad_identity_test runtime/pad_identity_test.c
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/input_map.c"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/app_config.c")
+    target_include_directories(pad_identity_test PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../runner"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/include"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon"
+        ${SDL2_PARENT_INCLUDE_DIRS})
+    target_compile_definitions(pad_identity_test PRIVATE OWN_BACKEND=1)
+    target_link_libraries(pad_identity_test PRIVATE SDL2::SDL2)
+    genesisrecomp_runner_target(pad_identity_test)
+    add_test(NAME pad_identity COMMAND pad_identity_test "${CMAKE_CURRENT_BINARY_DIR}/pad-identity-test.ini")
 
     add_executable(window_events_test runtime/window_events_test.c
         "${CMAKE_CURRENT_LIST_DIR}/../runner/fiber_compat.c")
@@ -469,6 +527,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/recomp_runtime_ui.c"
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/recomp_runtime_settings.c"
             "${CMAKE_SOURCE_DIR}/recomp-ui/src/consoles/genesis/genesis_binds.c")
+        # The runtime menu takes its colours from here in current recomp-ui.
+        if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/launcher_theme_overrides.c")
+            target_sources(party_input_test PRIVATE "${CMAKE_SOURCE_DIR}/recomp-ui/src/common/launcher_theme_overrides.c")
+        endif()
         target_include_directories(party_input_test PRIVATE
             "${CMAKE_CURRENT_LIST_DIR}/../runner"
             "${CMAKE_CURRENT_LIST_DIR}/../runner/include"
@@ -507,6 +569,27 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
     add_test(NAME video_mod COMMAND video_mod_test "${CMAKE_CURRENT_BINARY_DIR}/video-mod-test.ini")
 endif()
 
+# A failed settings save keeps the previous file. RLIMIT_FSIZE injects the
+# mid-write failure, so this is POSIX only.
+if(NOT WIN32)
+    add_executable(app_config_save_test runtime/app_config_save_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/app_config.c")
+    target_compile_definitions(app_config_save_test PRIVATE GENESIS_PRELOADED_MODS_STUBS=1)
+    target_include_directories(app_config_save_test PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../runner"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon")
+    add_test(NAME app_config_save COMMAND app_config_save_test "${CMAKE_CURRENT_BINARY_DIR}/app-config-save-test.ini")
+endif()
+
+add_executable(app_config_store_test runtime/app_config_store_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/app_config.c")
+target_compile_definitions(app_config_store_test PRIVATE GENESIS_PRELOADED_MODS_STUBS=1)
+if(NOT WIN32)
+    target_compile_definitions(app_config_store_test PRIVATE fchmod=app_config_test_fchmod)
+endif()
+target_include_directories(app_config_store_test PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../runner"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon")
+add_test(NAME app_config_store COMMAND app_config_store_test "${CMAKE_CURRENT_BINARY_DIR}/app-config-store-test.ini")
+
 add_executable(console_capture_test runtime/console_capture_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/console_capture.c")
 target_include_directories(console_capture_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
 if(NOT WIN32)
@@ -514,6 +597,23 @@ if(NOT WIN32)
     target_link_libraries(console_capture_test PRIVATE Threads::Threads)
 endif()
 add_test(NAME console_capture COMMAND console_capture_test "${CMAKE_CURRENT_BINARY_DIR}/console-capture-test.txt")
+
+# POSIX only: the failed save is injected with RLIMIT_FSIZE.
+if(NOT WIN32)
+    add_executable(cheats_save_test runtime/cheats_save_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/cheats.c"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/host_atomic_file.c")
+    target_include_directories(cheats_save_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+    # Fault hooks (fgets, ferror, fclose, realpath) for cheats.c; see the header.
+    target_compile_options(cheats_save_test PRIVATE
+        -include "${CMAKE_CURRENT_LIST_DIR}/runtime/cheats_save_faults.h")
+    add_test(NAME cheats_save COMMAND cheats_save_test "${CMAKE_CURRENT_BINARY_DIR}/cheats-save-test")
+endif()
+# A cheat file in a folder with a non-ASCII name (ANSI code page on Windows).
+add_executable(cheats_save_path_test runtime/cheats_save_path_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/cheats.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/host_atomic_file.c")
+target_include_directories(cheats_save_path_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+add_test(NAME cheats_save_path COMMAND cheats_save_path_test "${CMAKE_CURRENT_BINARY_DIR}/cheats-save-path-test")
+set_tests_properties(cheats_save_path PROPERTIES SKIP_RETURN_CODE 77)
 
 set(RECOMP_SRC "${CMAKE_CURRENT_LIST_DIR}/../recompiler/src")
 add_executable(main_cpu_clock_test runtime/main_cpu_clock_test.c)

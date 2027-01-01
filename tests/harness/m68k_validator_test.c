@@ -47,13 +47,13 @@ static M68KValidity validate_one(const uint8_t *bytes, size_t n,
 }
 
 int main(void) {
-    /* MOVEA.B is illegal — MOVEA only takes word/long.
-     * 0x1040 = MOVE.B D0,A0 → decoded as MOVEA.B (per current decoder).
-     * Validator must flag illegal-size. */
+    /* MOVE.B to An ($1x4x) is illegal: MOVEA only takes word/long.
+     * 0x1040 = MOVE.B D0,A0 → decoded as MN_OTHER (no MOVEA.B).
+     * Validator must flag illegal-opcode. */
     {
         uint8_t b[] = { 0x10, 0x40 };
-        CHECK(validate_one(b, sizeof(b), false) == M68K_ILLEGAL_SIZE,
-              "MOVEA.B → ILLEGAL_SIZE");
+        CHECK(validate_one(b, sizeof(b), false) == M68K_ILLEGAL_OPCODE,
+              "MOVE.B D0,A0 → ILLEGAL_OPCODE");
     }
 
     /* MOVE.W D0,D1 — perfectly legal. */

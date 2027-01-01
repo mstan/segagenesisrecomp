@@ -44,6 +44,26 @@ void gamepad_init_players(unsigned logical_players);
 void gamepad_init_assigned_players(unsigned logical_players);
 uint32_t gamepad_instance_for_order(const char *guid, unsigned order);
 unsigned gamepad_order_for_instance(const char *guid, uint32_t instance);
+
+/* A remembered controller: model GUID string, name, serial (empty when SDL
+ * reports none) and one-based order among pads of that model. A port that
+ * remembers a serial or name picks its controller by gamepad_identity_pick;
+ * one with only a GUID keeps the model/order choice above. */
+typedef struct GamepadIdentity {
+    char guid[33];
+    char name[64];
+    char serial[65];
+    unsigned order;
+} GamepadIdentity;
+enum { GAMEPAD_ID_NONE, GAMEPAD_ID_GUID, GAMEPAD_ID_GUID_NAME, GAMEPAD_ID_SERIAL };
+/* How well CAND matches WANT: same serial, else same GUID and name, else same
+ * GUID, else none. */
+int gamepad_identity_rank(const GamepadIdentity *want, const GamepadIdentity *cand);
+/* Index in CAND (device order) of the best match, or -1. A serial match is
+ * taken first; else the WANT->order-th (default 1) GUID match, counted over
+ * all names, or -1 when there are fewer. When that pad's name differs from a
+ * remembered name that another GUID match carries, the first such pad. */
+int gamepad_identity_pick(const GamepadIdentity *want, const GamepadIdentity *cand, int n);
 void gamepad_shutdown(void);
 void gamepad_handle_event(const SDL_Event *ev);
 

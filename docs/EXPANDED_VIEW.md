@@ -45,6 +45,11 @@ devices before filling automatic seats. Keyboard-only seats take no pad.
 the saved choice and the current device list. Hotplug uses the same assignment
 logic. The existing `gamepad_init_players` plug-order API remains available.
 
+The port also remembers the opened controller's serial and name. Setting
+`gamepad_instance` to another live controller is an explicit choice: when the
+port opens it, its serial and name replace the remembered ones. A controller
+the engine fills in for an absent one does not replace them.
+
 These interfaces reconcile reusable device behavior from a consumer's retired
 snapshot into the shared components. There is no title-specific policy here;
 board runners and title hooks supply the projection and seat choices.

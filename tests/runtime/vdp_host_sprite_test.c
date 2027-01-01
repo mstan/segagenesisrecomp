@@ -3,6 +3,7 @@
 #include "genesis_vdp.h"
 #include "genesis_dac.h"
 #include "genesis_machine.h"
+#include "game_spec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,11 +14,14 @@ static int calls, high, color = 2, opacity=1, unregister_callback;
 int g_snd_trace;
 unsigned long g_snd_frame;
 unsigned g_snd_line;
+uint8_t g_rom[0x400000];
+const GameSpec g_game_spec={0};
 /* The real scheduler/VDP run below without a ROM, CPU program or sound bus. */
 void gbus_init(GenesisBus *b,GVDP *p){memset(b,0,sizeof *b);b->vdp=p;}
 uint16_t gbus_read16(GenesisBus *b,uint32_t a){(void)b;(void)a;return 0;}
 uint8_t gbus_z80_read(GenesisBus *b,uint16_t a){(void)b;(void)a;return 0;}
 void gbus_z80_write(GenesisBus *b,uint16_t a,uint8_t x){(void)b;(void)a;(void)x;}
+void gbus_hblank_mark_line(uint32_t cycles){(void)cycles;}
 void glue_run_game_chunk(uint32_t cycles){(void)cycles;}
 int glue_own_vint_service_latched(GVDP *p){(void)p;return 0;}
 int glue_own_hint_service_latched(GVDP *p){(void)p;return 0;}
