@@ -324,6 +324,17 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME cli_strict COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/tools/test_cli_strict.py"
             --recompiler "$<TARGET_FILE:GenesisRecomp>")
+        set(_binary_outputs_tools)
+        if(TARGET M68kModuleRecomp)
+            list(APPEND _binary_outputs_tools --module-recompiler "$<TARGET_FILE:M68kModuleRecomp>")
+        endif()
+        if(TARGET GenesisZ80Recomp)
+            list(APPEND _binary_outputs_tools --z80-recompiler "$<TARGET_FILE:GenesisZ80Recomp>")
+        endif()
+        add_test(NAME binary_outputs COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_LIST_DIR}/tools/test_binary_outputs.py"
+            --recompiler "$<TARGET_FILE:GenesisRecomp>" --cc "${CMAKE_C_COMPILER}"
+            ${_binary_outputs_tools})
     endif()
     add_test(NAME mem_trace_sites COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_LIST_DIR}/tools/test_mem_trace_sites.py")
