@@ -62,6 +62,8 @@ typedef struct PlayerInput {
     char        gamepad_guid[33];  /* Empty selects an available controller. */
     unsigned    gamepad_order;     /* One-based among pads of this model. */
     uint32_t    gamepad_instance;  /* Live SDL instance plus one. Never saved. */
+    char        gamepad_serial[65]; /* Serial of the remembered controller; empty if none. */
+    char        gamepad_name[64];  /* Name of the remembered controller; empty if none. */
 } PlayerInput;
 
 enum { INPUT_MAX_PLAYERS = 6 };

@@ -272,6 +272,10 @@ int app_config_load(const char *path)
                 pi->gamepad_guid[0] = '\0';
                 if (hex == sizeof pi->gamepad_guid - 1 && val[hex] == '\0')
                     memcpy(pi->gamepad_guid, val, sizeof pi->gamepad_guid);
+            } else if (!strcmp(key, "gamepad_serial")) {
+                snprintf(pi->gamepad_serial, sizeof pi->gamepad_serial, "%s", val);
+            } else if (!strcmp(key, "gamepad_name")) {
+                snprintf(pi->gamepad_name, sizeof pi->gamepad_name, "%s", val);
             } else if (!strcmp(key, "gamepad_order")) {
                 const unsigned long order = strtoul(val, NULL, 10);
                 pi->gamepad_order = order > 0 && order <= 255 ? (unsigned)order : 0;
@@ -304,6 +308,8 @@ static void write_player(FILE *f, int player)
     if (pi->gamepad_guid[0]) {
         fprintf(f, "gamepad_guid = %s\n", pi->gamepad_guid);
         fprintf(f, "gamepad_order = %u\n", pi->gamepad_order);
+        if (pi->gamepad_name[0]) fprintf(f, "gamepad_name = %s\n", pi->gamepad_name);
+        if (pi->gamepad_serial[0]) fprintf(f, "gamepad_serial = %s\n", pi->gamepad_serial);
     }
     for (int b = 0; b < GB_COUNT; b++)
         fprintf(f, "key.%s = %d\n", input_button_name((GenesisButton)b), pi->key[b]);
