@@ -1,10 +1,8 @@
 """Android backend of build_title.py; titles supply android/game.gradle data."""
 import os
-import re
 from pathlib import Path
-import shutil
 import subprocess
-from recomp_toolchain import android_sdk, gradle_distribution
+from recomp_toolchain import android_sdk, executable, gradle_distribution, host_cmake
 
 GRADLE_VERSION = '8.11.1'
 GRADLE_SHA256 = 'f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6'
@@ -29,14 +27,9 @@ def build_android(args, title, build, cache, roms):
     }.items():
         Path(value).mkdir(parents=True, exist_ok=True)
         os.environ[variable] = str(value)
-    java = shutil.which('java')
-    cmake = shutil.which('cmake')
-    if not java or not cmake:
-        raise ValueError('Java 17+, CMake, Ninja and a host C/C++ compiler are required')
-    cmake_version = re.search(r'cmake version ([0-9.]+)',
-        subprocess.check_output([cmake, '--version'], text=True)).group(1)
-    if tuple(map(int, cmake_version.split('.'))) < (3, 24):
-        raise ValueError('The shared runtime needs host CMake 3.24 or later')
+    java = executable('java')
+    tool, cmake_version = host_cmake()
+    cmake = str(tool)
     from build_host_tools import build_host_tools
     binaries = build_host_tools(engine, build, cmake, args.jobs, run)
     gradle = gradle_distribution(cache, GRADLE_VERSION, GRADLE_SHA256)
