@@ -1,4 +1,5 @@
 #include "genesis_machine.h"
+#include "game_spec.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,8 @@
 
 unsigned long g_snd_frame;
 unsigned g_snd_line;
+uint8_t g_rom[0x400000];
+const GameSpec g_game_spec = {0};
 
 void gbus_init(GenesisBus *b, GVDP *vdp)
 {
@@ -25,6 +28,11 @@ uint16_t gbus_read16(GenesisBus *b, uint32_t addr)
     (void)b;
     (void)addr;
     return 0;
+}
+
+void gbus_hblank_mark_line(uint32_t cycles_into_line)
+{
+    (void)cycles_into_line;
 }
 
 uint8_t gbus_z80_read(GenesisBus *b, uint16_t addr)
@@ -114,6 +122,20 @@ uint32_t gvdp_rb_pending_stall(void)
 void gvdp_rb_set_pending_stall(uint32_t v)
 {
     (void)v;
+}
+
+static uint32_t s_fifo_backlog, s_fifo_time;
+
+void gvdp_rb_fifo(uint32_t *backlog, uint32_t *time)
+{
+    *backlog = s_fifo_backlog;
+    *time = s_fifo_time;
+}
+
+void gvdp_rb_set_fifo(uint32_t backlog, uint32_t time)
+{
+    s_fifo_backlog = backlog;
+    s_fifo_time = time;
 }
 
 int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
@@ -225,6 +247,7 @@ static void test_rollback_state_load(void)
 {
     set_saved_state(&g_machine);
     g_snd_frame = 91u;
+    gvdp_rb_set_fifo(54u, 123456u);
     size_t state_size = machine_rb_save(NULL, 0);
     void *state = malloc(state_size);
     CHECK(state != NULL);
@@ -233,8 +256,10 @@ static void test_rollback_state_load(void)
     memset(&g_machine, 0, sizeof(g_machine));
     set_current_geometry(&g_machine.bus);
     g_snd_frame = 0;
+    gvdp_rb_set_fifo(0, 0);
     CHECK(machine_rb_load(state, state_size));
     CHECK(g_snd_frame == 91u);
+    CHECK(s_fifo_backlog == 54u && s_fifo_time == 123456u);
     check_loaded_state();
     free(state);
 }
