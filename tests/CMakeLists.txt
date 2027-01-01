@@ -273,7 +273,7 @@ add_test(NAME host_state COMMAND host_state_test "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_executable(host_state_link_test runtime/host_state_link_test.c)
 target_include_directories(host_state_link_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
-target_link_libraries(host_state_link_test PRIVATE SDL2::SDL2)
+genesisrecomp_target_sdl(host_state_link_test)
 add_test(NAME host_state_link COMMAND host_state_link_test "${CMAKE_CURRENT_BINARY_DIR}")
 set_tests_properties(host_state_link PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -459,7 +459,7 @@ if(TARGET ${GENESIS_SDL_TARGET})
         "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon"
         ${SDL2_PARENT_INCLUDE_DIRS})
     target_compile_definitions(pad_identity_test PRIVATE OWN_BACKEND=1)
-    target_link_libraries(pad_identity_test PRIVATE SDL2::SDL2)
+    genesisrecomp_target_sdl(pad_identity_test)
     genesisrecomp_runner_target(pad_identity_test)
     add_test(NAME pad_identity COMMAND pad_identity_test "${CMAKE_CURRENT_BINARY_DIR}/pad-identity-test.ini")
 

@@ -1,5 +1,5 @@
 #define SDL_MAIN_HANDLED 1
-#include <SDL2/SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
