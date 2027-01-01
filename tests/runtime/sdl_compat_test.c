@@ -34,6 +34,21 @@ static SDL_Renderer *hinted_software_renderer(SDL_Window *window)
     return renderer;
 }
 
+/* A driver taken by index is used whatever the hint and the flags say. */
+static void indexed_software_renderer(SDL_Window *window)
+{
+    GENESIS_SDL_RENDERER_INFO info;
+    int index = SDL_GetNumRenderDrivers() - 1;
+    while (index >= 0 && (GENESIS_SDL_GET_RENDER_DRIVER_INFO(index, &info) || strcmp(info.name, "software"))) --index;
+    CHECK(index >= 0);
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11");
+    SDL_Renderer *renderer = GENESIS_SDL_CREATE_RENDERER(window, index,
+        GENESIS_SDL_RENDERER_ACCELERATED | GENESIS_SDL_RENDERER_PRESENTVSYNC);
+    CHECK(renderer);
+    CHECK(!GENESIS_SDL_GET_RENDERER_INFO(renderer, &info) && !strcmp(info.name, "software"));
+    SDL_DestroyRenderer(renderer);
+}
+
 #if GENESIS_SDL3
 static float wheel(SDL_Renderer *renderer, float y)
 {
@@ -94,6 +109,7 @@ int main(void)
     CHECK(!GENESIS_SDL_RC(SDL_Init(SDL_INIT_VIDEO)));
     SDL_Window *window = GENESIS_SDL_CREATE_WINDOW("SDL compat test", 0, 0, 640, 480, GENESIS_SDL_WINDOW_SHOWN);
     CHECK(window);
+    indexed_software_renderer(window);
     SDL_Renderer *renderer = hinted_software_renderer(window);
 #if GENESIS_SDL3
     pointer_events(window, renderer);
@@ -102,6 +118,6 @@ int main(void)
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    puts("sdl_compat: renderer hint, pointer events and fullscreen changes keep the SDL2 behaviour");
+    puts("sdl_compat: renderer hint and index, pointer events and fullscreen changes keep the SDL2 behaviour");
     return 0;
 }

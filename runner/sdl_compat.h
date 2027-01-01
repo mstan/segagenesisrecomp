@@ -102,7 +102,8 @@
  *   - renderer flags pick a driver as SDL2 did: SOFTWARE asks for the
  *     software renderer, ACCELERATED refuses it unless SDL_HINT_RENDER_DRIVER
  *     names it, PRESENTVSYNC turns vsync on at creation, and a failed
- *     SDL_HINT_RENDER_DRIVER falls back to the other drivers;
+ *     SDL_HINT_RENDER_DRIVER falls back to the other drivers. A driver index
+ *     other than -1 takes that driver, whatever the hint and flags say;
  *   - FULLSCREEN is exclusive at the display mode closest to the window
  *     size (its windowed size, when it is already fullscreen). SDL3 picks
  *     the mode and prefers the window's aspect ratio, where SDL2 took the
@@ -127,6 +128,7 @@
 #define GENESIS_SDL_HINT_RENDER_SCALE_QUALITY "SDL_RENDER_SCALE_QUALITY"
 #define GENESIS_SDL_RENDERER_INFO GenesisSdlRendererInfo
 #define GENESIS_SDL_GET_RENDERER_INFO genesis_sdl3_get_renderer_info
+#define GENESIS_SDL_GET_RENDER_DRIVER_INFO genesis_sdl3_get_render_driver_info
 #define GENESIS_SDL_CREATE_WINDOW genesis_sdl3_create_window
 #define GENESIS_SDL_GET_WINDOW_FLAGS genesis_sdl3_get_window_flags
 #define GENESIS_SDL_SET_WINDOW_FULLSCREEN genesis_sdl3_set_window_fullscreen
@@ -166,6 +168,16 @@ static inline int genesis_sdl3_get_renderer_info(SDL_Renderer *renderer, Genesis
     return 0;
 }
 
+/* SDL3 tells only the name of a driver that has no renderer yet. */
+static inline int genesis_sdl3_get_render_driver_info(int index, GenesisSdlRendererInfo *info)
+{
+    const char *name = SDL_GetRenderDriver(index);
+    if (!name) return -1;
+    SDL_zerop(info);
+    info->name = name;
+    return 0;
+}
+
 static inline SDL_Renderer *genesis_sdl3_create_renderer_named(SDL_Window *window, const char *name, Uint32 flags)
 {
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -186,13 +198,15 @@ static inline SDL_Renderer *genesis_sdl3_create_renderer_named(SDL_Window *windo
     return renderer;
 }
 
-/* The driver index must be -1, as everywhere in the runner. */
 static inline SDL_Renderer *genesis_sdl3_create_renderer(SDL_Window *window, int index, Uint32 flags)
 {
     SDL_Renderer *renderer;
     const char *hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
     int i;
-    (void)index;
+    if (index >= 0) {
+        const char *name = SDL_GetRenderDriver(index);
+        return name ? genesis_sdl3_create_renderer_named(window, name, flags & ~GENESIS_SDL_RENDERER_ACCELERATED) : NULL;
+    }
     if (flags & GENESIS_SDL_RENDERER_SOFTWARE)
         return genesis_sdl3_create_renderer_named(window, SDL_SOFTWARE_RENDERER, flags);
     /* With the hint set, SDL3 tries only the drivers it names, and SDL2 took a
@@ -432,6 +446,7 @@ static inline int genesis_sdl3_get_current_display_mode(SDL_DisplayID display, S
 #define GENESIS_SDL_HINT_RENDER_SCALE_QUALITY SDL_HINT_RENDER_SCALE_QUALITY
 #define GENESIS_SDL_RENDERER_INFO SDL_RendererInfo
 #define GENESIS_SDL_GET_RENDERER_INFO SDL_GetRendererInfo
+#define GENESIS_SDL_GET_RENDER_DRIVER_INFO SDL_GetRenderDriverInfo
 #define GENESIS_SDL_CREATE_WINDOW SDL_CreateWindow
 #define GENESIS_SDL_GET_WINDOW_FLAGS SDL_GetWindowFlags
 #define GENESIS_SDL_SET_WINDOW_FULLSCREEN SDL_SetWindowFullscreen
