@@ -6,8 +6,9 @@ translators used for Android. The Switch runs the compiled program.
 
 Install devkitPro with devkitA64, libnx, switch-sdl2, switch-glad and
 switch-mesa, plus CMake, Ninja, Python and a native C/C++ toolchain.
-On Windows use the devkitPro MSYS2 CMake, Ninja and Python packages for
-the target build. Set DEVKITPRO to the SDK directory for nonstandard installs.
+Use Rust with the aarch64-unknown-none target for games that use shared
+compression. On Windows use devkitPro MSYS2 CMake and Ninja with a native
+Windows Python interpreter for host tools. Set DEVKITPRO to the SDK directory for nonstandard installs.
 Initialize the engine submodules and use a title with Switch-capable recomp-ui.
 
 From the engine checkout, substitute the desired title, program, ROM and build

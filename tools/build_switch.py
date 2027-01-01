@@ -51,7 +51,9 @@ def build_switch(args, title, build, roms, cmake, run):
                '-DGENESIS_BUILD_TARGETS=' + target,
                '-DGENESIS_BUILD_ROM_' + args.prefix[0] + '=' + host_path(roms[0])]
     if windows:
-        command.append('-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja')
+        # The host decoder is a Windows DLL. MSYS Python expects an ELF-style .so.
+        command.extend(['-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja',
+                        '-DPython3_EXECUTABLE=' + host_path(sys.executable)])
     for variable, name in [('RECOMPILER', 'GenesisRecomp'), ('Z80_RECOMPILER', 'GenesisZ80Recomp'),
                            ('M68K_STEP_RECOMPILER', 'M68kStepRecomp'),
                            ('M68K_SPAN_RECOMPILER', 'M68kSpanRecomp')]:
@@ -72,5 +74,5 @@ def build_switch(args, title, build, roms, cmake, run):
             shutil.copyfile(source, stage / 'licenses' / (name + '.txt'))
         output = Path(tempfile.mkdtemp(prefix='sd-', dir=build))
         run([sys.executable, platform / 'switch/stage.py', '--nro', native / (target + '.nro'),
-             '--output', output, '--assets', native / 'assets', '--licenses', stage / 'licenses',
-             '--docs', native / 'docs'])
+             '--output', output, '--assets', native / 'bin/assets', '--licenses', stage / 'licenses',
+             '--docs', native / 'bin/docs'])
