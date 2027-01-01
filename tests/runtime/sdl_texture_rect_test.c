@@ -58,9 +58,9 @@ static int read_render(SDL_Renderer *renderer, SDL_Texture *texture,
                        const SDL_Rect *src, uint32_t *out)
 {
     SDL_SetRenderDrawColor(renderer, 3, 5, 7, 255);
-    if (SDL_RenderClear(renderer) != 0) return -1;
-    if (SDL_RenderCopy(renderer, texture, src, NULL) != 0) return -1;
-    if (SDL_RenderReadPixels(renderer, NULL, SDL_PIXELFORMAT_ARGB8888,
+    if (GENESIS_SDL_RC(SDL_RenderClear(renderer)) != 0) return -1;
+    if (GENESIS_SDL_RENDER_COPY(renderer, texture, src, NULL) != 0) return -1;
+    if (GENESIS_SDL_RENDER_READ_PIXELS(renderer, NULL, SDL_PIXELFORMAT_ARGB8888,
                              out, OUT_W * (int)sizeof(uint32_t)) != 0) {
         return -1;
     }
@@ -107,13 +107,15 @@ int main(int argc, char **argv)
     if (driver_hint && driver_hint[0])
         SDL_SetHint(SDL_HINT_RENDER_DRIVER, driver_hint);
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+#if !GENESIS_SDL3
     SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+#endif
+    if (GENESIS_SDL_RC(SDL_Init(SDL_INIT_VIDEO)) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 2;
     }
 
-    SDL_Window *window = SDL_CreateWindow("texture-rect-test",
+    SDL_Window *window = GENESIS_SDL_CREATE_WINDOW("texture-rect-test",
         SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
         OUT_W, OUT_H, SDL_WINDOW_HIDDEN);
     if (!window) {
@@ -122,11 +124,11 @@ int main(int argc, char **argv)
         return 2;
     }
     Uint32 renderer_flags = (software && software[0] && software[0] != '0')
-        ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED;
-    SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, renderer_flags);
+        ? GENESIS_SDL_RENDERER_SOFTWARE : GENESIS_SDL_RENDERER_ACCELERATED;
+    SDL_Renderer *renderer = GENESIS_SDL_CREATE_RENDERER(window, -1, renderer_flags);
     if (!renderer) {
         if (renderer_flags != 0)
-            renderer = SDL_CreateRenderer(window, -1, 0);
+            renderer = GENESIS_SDL_CREATE_RENDERER(window, -1, 0);
         if (!renderer) {
             fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
             SDL_DestroyWindow(window);
@@ -134,9 +136,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    SDL_RendererInfo info;
+    GENESIS_SDL_RENDERER_INFO info;
     SDL_memset(&info, 0, sizeof(info));
-    SDL_GetRendererInfo(renderer, &info);
+    GENESIS_SDL_GET_RENDERER_INFO(renderer, &info);
     printf("SDL_RECT_RENDERER name=%s flags=0x%x\n",
            info.name ? info.name : "(unknown)", (unsigned)info.flags);
 
@@ -159,10 +161,10 @@ int main(int argc, char **argv)
     int failures = 0;
 
     for (int q = 0; q < 2; q++) {
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, qualities[q]);
-        SDL_Texture *full = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_SetHint(GENESIS_SDL_HINT_RENDER_SCALE_QUALITY, qualities[q]);
+        SDL_Texture *full = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
             SDL_TEXTUREACCESS_STREAMING, MAX_W, MAX_H);
-        SDL_Texture *rect = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_Texture *rect = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
             SDL_TEXTUREACCESS_STREAMING, MAX_W, MAX_H);
         if (!full || !rect) {
             fprintf(stderr, "SDL_CreateTexture failed: %s\n", SDL_GetError());
@@ -179,16 +181,16 @@ int main(int argc, char **argv)
             SDL_Rect src = { 0, c->crop_y, c->w, c->crop_h };
             char label[128];
             fill_frame(i + q * 100, c->w, c->h);
-            if (SDL_UpdateTexture(full, NULL, framebuf,
-                                  MAX_W * (int)sizeof(uint32_t)) != 0) {
+            if (GENESIS_SDL_RC(SDL_UpdateTexture(full, NULL, framebuf,
+                                  MAX_W * (int)sizeof(uint32_t))) != 0) {
                 fprintf(stderr, "full update failed: %s\n", SDL_GetError());
                 return 2;
             }
             const SDL_Rect *candidate_rect =
                 (q == 1 && !(raw_linear_rect && raw_linear_rect[0] &&
                               raw_linear_rect[0] != '0')) ? NULL : &active;
-            if (SDL_UpdateTexture(rect, candidate_rect, framebuf,
-                                  MAX_W * (int)sizeof(uint32_t)) != 0) {
+            if (GENESIS_SDL_RC(SDL_UpdateTexture(rect, candidate_rect, framebuf,
+                                  MAX_W * (int)sizeof(uint32_t))) != 0) {
                 fprintf(stderr, "rect update failed: %s\n", SDL_GetError());
                 return 2;
             }
@@ -209,7 +211,7 @@ int main(int argc, char **argv)
     }
 
     if (timing && timing[0] && timing[0] != '0') {
-        SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_Texture *tex = GENESIS_SDL_CREATE_TEXTURE(renderer, SDL_PIXELFORMAT_ARGB8888,
             SDL_TEXTUREACCESS_STREAMING, MAX_W, MAX_H);
         const int iters = 20000;
         SDL_Rect active = { 0, 0, 320, 224 };
@@ -217,16 +219,16 @@ int main(int argc, char **argv)
         fill_frame(777, 320, 224);
         uint64_t t0 = perf_counter();
         for (int i = 0; i < iters; i++) {
-            if (SDL_UpdateTexture(tex, NULL, framebuf,
-                                  MAX_W * (int)sizeof(uint32_t)) != 0) {
+            if (GENESIS_SDL_RC(SDL_UpdateTexture(tex, NULL, framebuf,
+                                  MAX_W * (int)sizeof(uint32_t))) != 0) {
                 update_failed = 1;
                 break;
             }
         }
         uint64_t t1 = perf_counter();
         for (int i = 0; i < iters && !update_failed; i++) {
-            if (SDL_UpdateTexture(tex, &active, framebuf,
-                                  MAX_W * (int)sizeof(uint32_t)) != 0) {
+            if (GENESIS_SDL_RC(SDL_UpdateTexture(tex, &active, framebuf,
+                                  MAX_W * (int)sizeof(uint32_t))) != 0) {
                 update_failed = 1;
                 break;
             }

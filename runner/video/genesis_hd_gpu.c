@@ -26,9 +26,9 @@ SDL_Renderer *genesis_hd_create_renderer(SDL_Window *window,unsigned flags,unsig
     if(prior){size_t n=strlen(prior)+1;saved=(char*)malloc(n);if(saved)memcpy(saved,prior,n);}
     /* Allocation failure leaves caller policy alone instead of losing it. */
     int preferred=(!prior||saved)&&genesis_hd_prefer_renderer(scale);
-    SDL_Renderer *renderer=SDL_CreateRenderer(window,-1,flags);
+    SDL_Renderer *renderer=GENESIS_SDL_CREATE_RENDERER(window,-1,flags);
     if(preferred){if(saved)SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER,saved,SDL_HINT_DEFAULT);else SDL_ResetHint(SDL_HINT_RENDER_DRIVER);
-        if(!renderer)renderer=SDL_CreateRenderer(window,-1,flags);}
+        if(!renderer)renderer=GENESIS_SDL_CREATE_RENDERER(window,-1,flags);}
     free(saved);return renderer;
 }
 
@@ -220,9 +220,21 @@ static void collect_query(GenesisHdGpu *s,unsigned slot)
 }
 GenesisHdGpu *genesis_hd_gpu_create(SDL_Renderer *renderer,SDL_Texture *activation)
 {
-    SDL_RendererInfo info={0};if(!renderer||!activation||SDL_GetRendererInfo(renderer,&info)||!info.name||strcmp(info.name,"opengl")||!(info.flags&SDL_RENDERER_TARGETTEXTURE))return NULL;
+    GENESIS_SDL_RENDERER_INFO info={0};if(!renderer||!activation||GENESIS_SDL_GET_RENDERER_INFO(renderer,&info)||!info.name||strcmp(info.name,"opengl")||!(info.flags&GENESIS_SDL_RENDERER_TARGETTEXTURE))return NULL;
+#if GENESIS_SDL3
+    {   /* SDL3 has no SDL_GL_BindTexture. Switching the target to a scratch
+         * texture and back makes the renderer's context current. */
+        SDL_Texture *probe=SDL_GetNumberProperty(SDL_GetTextureProperties(activation),SDL_PROP_TEXTURE_OPENGL_TEXTURE_NUMBER,0)?
+            SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,1,1):NULL;
+        SDL_Texture *old=SDL_GetRenderTarget(renderer);
+        int active=probe&&SDL_SetRenderTarget(renderer,probe)&&SDL_SetRenderTarget(renderer,old);
+        if(probe)SDL_DestroyTexture(probe);
+        if(!active)return NULL;
+    }
+#else
     if(SDL_GL_BindTexture(activation,NULL,NULL))return NULL;
     SDL_GL_UnbindTexture(activation);
+#endif
     GenesisHdGpu *s=(GenesisHdGpu*)calloc(1,sizeof *s);if(!s)return NULL;s->renderer=renderer;
     if(!load_gl(&s->gl)){free(s);return NULL;}s->context=SDL_GL_GetCurrentContext();
     const char *version=(const char*)s->gl.GetString(GL_VERSION);int major=0,minor=0;if(!version||sscanf(version,"%d.%d",&major,&minor)!=2||major<3){free(s);return NULL;}
@@ -270,8 +282,8 @@ void genesis_hd_gpu_destroy(GenesisHdGpu *s)
 int genesis_hd_gpu_readback(GenesisHdGpu *s,void *pixels,size_t pitch)
 {
     if(!s||!s->output||!pixels||pitch<(size_t)s->width*4||pitch>INT_MAX)return 0;
-    SDL_Texture *old=SDL_GetRenderTarget(s->renderer);if(SDL_SetRenderTarget(s->renderer,s->output))return 0;
-    int good=!SDL_RenderReadPixels(s->renderer,NULL,SDL_PIXELFORMAT_ARGB8888,pixels,(int)pitch);if(SDL_SetRenderTarget(s->renderer,old))good=0;return good;
+    SDL_Texture *old=SDL_GetRenderTarget(s->renderer);if(GENESIS_SDL_RC(SDL_SetRenderTarget(s->renderer,s->output)))return 0;
+    int good=!GENESIS_SDL_RENDER_READ_PIXELS(s->renderer,NULL,SDL_PIXELFORMAT_ARGB8888,pixels,(int)pitch);if(GENESIS_SDL_RC(SDL_SetRenderTarget(s->renderer,old)))good=0;return good;
 }
 
 static int upload_sources(GenesisHdGpu *s,const GVDPRasterFrame *f,const ColorLut *lut)
@@ -311,7 +323,7 @@ static int ensure_target(GenesisHdGpu *s,const GVDPRasterFrame *f,unsigned scale
     unsigned w=requested_w,h=requested_h;
     while(w>s->max_texture||h>s->max_texture||(uint64_t)w*h*4>HD_MAX_TARGET_BYTES){w=(w+1)/2;h=(h+1)/2;}
     SDL_Texture *next=NULL;
-    while(!next){next=SDL_CreateTexture(s->renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,(int)w,(int)h);
+    while(!next){next=GENESIS_SDL_CREATE_TEXTURE(s->renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_TARGET,(int)w,(int)h);
         if(next)break;
         if(w==1&&h==1)return 0;
         w=(w+1)/2;h=(h+1)/2;}
@@ -359,8 +371,8 @@ SDL_Texture *genesis_hd_gpu_render(GenesisHdGpu *s,const GVDPRasterFrame *f,unsi
     int graded=lut&&!color_lut_is_passthrough(lut);
     if(s->last_valid&&s->last_serial==f->serial&&s->last_graded==graded&&
        (!graded||!memcmp(&s->last_lut,lut,sizeof *lut)))return s->output;
-    SDL_Texture *old=SDL_GetRenderTarget(s->renderer);if(SDL_SetRenderTarget(s->renderer,s->output))return NULL;
-    if(SDL_RenderFlush(s->renderer)){SDL_SetRenderTarget(s->renderer,old);return NULL;}
+    SDL_Texture *old=SDL_GetRenderTarget(s->renderer);if(GENESIS_SDL_RC(SDL_SetRenderTarget(s->renderer,s->output)))return NULL;
+    if(GENESIS_SDL_RC(SDL_RenderFlush(s->renderer))){SDL_SetRenderTarget(s->renderer,old);return NULL;}
     unsigned slot=s->query_cursor++%HD_QUERY_SLOTS;int timed=0;
     if(s->timers){collect_query(s,slot);timed=!s->pending[slot];}
     HdState state;state_begin(&s->gl,&state);
@@ -380,7 +392,7 @@ SDL_Texture *genesis_hd_gpu_render(GenesisHdGpu *s,const GVDPRasterFrame *f,unsi
         if(timed)s->gl.QueryCounter(s->query[slot][2],GL_TIMESTAMP);
         GLenum error=s->gl.GetError();if(error!=GL_NO_ERROR){fprintf(stderr,"[HD_GPU] draw error=0x%x; native fallback\n",(unsigned)error);ok=0;}
     }
-    state_end(&s->gl,&state);if(SDL_SetRenderTarget(s->renderer,old))ok=0;
+    state_end(&s->gl,&state);if(GENESIS_SDL_RC(SDL_SetRenderTarget(s->renderer,old)))ok=0;
     uint64_t ticks=SDL_GetPerformanceCounter()-start;s->metrics.cpu_prepare_ticks+=ticks;
     if(ok){s->last_valid=1;s->last_serial=f->serial;s->last_graded=graded;if(graded)s->last_lut=*lut;
         ++s->metrics.frames;if(timed){s->pending[slot]=1;s->query_serial[slot]=f->serial;s->query_bytes[slot]=s->metrics.uploaded_bytes-before;s->query_cpu[slot]=ticks;s->query_scale[slot]=scale;s->query_width[slot]=s->width;s->query_height[slot]=s->height;}verify_output(s,f,lut);return s->output;}

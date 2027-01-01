@@ -90,6 +90,318 @@
 #define GENESIS_SDL_KEY_STATE Uint8
 #endif
 
+/*
+ * Video. Each GENESIS_SDL_* name below is the SDL2 call or constant itself
+ * under SDL2. Under SDL3 it keeps the SDL2 behaviour the runner relies on:
+ *   - textures start with no blending and with the scale mode named by
+ *     GENESIS_SDL_HINT_RENDER_SCALE_QUALITY at creation ("0"/"nearest" or
+ *     "1"/"linear"; SDL2's "2"/"best" is linear), where SDL3 would default
+ *     to linear filtering and to blending for formats with alpha;
+ *   - a logical size letterboxes, or scales by whole numbers once integer
+ *     scaling is on, and reads back as 0x0 when none is set;
+ *   - renderer flags pick a driver as SDL2 did: SOFTWARE asks for the
+ *     software renderer, ACCELERATED refuses it, PRESENTVSYNC turns vsync on
+ *     at creation, and a failed SDL_HINT_RENDER_DRIVER falls back to the
+ *     other drivers;
+ *   - FULLSCREEN is exclusive at the display mode closest to the window
+ *     size, FULLSCREEN_DESKTOP is borderless at the desktop mode, and
+ *     GENESIS_SDL_GET_WINDOW_FLAGS() tells the two apart;
+ *   - integer rectangles for copies, fills and reads, read-back into a
+ *     caller buffer, and display refresh rates in whole Hz.
+ */
+#if GENESIS_SDL3
+#define GENESIS_SDL3_INTEGER_SCALE_PROPERTY "genesis.render.integer_scale"
+#define GENESIS_SDL3_WINDOW_DESKTOP_MODE SDL_UINT64_C(0x0000000008000000)
+#define GENESIS_SDL_WINDOW_SHOWN 0
+#define GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP (SDL_WINDOW_FULLSCREEN | GENESIS_SDL3_WINDOW_DESKTOP_MODE)
+#define GENESIS_SDL_RENDERER_SOFTWARE 0x00000001u
+#define GENESIS_SDL_RENDERER_ACCELERATED 0x00000002u
+#define GENESIS_SDL_RENDERER_PRESENTVSYNC 0x00000004u
+#define GENESIS_SDL_RENDERER_TARGETTEXTURE 0x00000008u
+#define GENESIS_SDL_HINT_RENDER_SCALE_QUALITY "SDL_RENDER_SCALE_QUALITY"
+#define GENESIS_SDL_RENDERER_INFO GenesisSdlRendererInfo
+#define GENESIS_SDL_GET_RENDERER_INFO genesis_sdl3_get_renderer_info
+#define GENESIS_SDL_CREATE_WINDOW genesis_sdl3_create_window
+#define GENESIS_SDL_GET_WINDOW_FLAGS genesis_sdl3_get_window_flags
+#define GENESIS_SDL_SET_WINDOW_FULLSCREEN genesis_sdl3_set_window_fullscreen
+#define GENESIS_SDL_GET_CURRENT_DISPLAY_MODE genesis_sdl3_get_current_display_mode
+#define GENESIS_SDL_SHOW_CURSOR() SDL_ShowCursor()
+#define GENESIS_SDL_HIDE_CURSOR() SDL_HideCursor()
+#define GENESIS_SDL_CREATE_RENDERER genesis_sdl3_create_renderer
+#define GENESIS_SDL_CREATE_TEXTURE genesis_sdl3_create_texture
+#define GENESIS_SDL_QUERY_TEXTURE genesis_sdl3_query_texture
+#define GENESIS_SDL_RENDER_COPY genesis_sdl3_render_copy
+#define GENESIS_SDL_RENDER_FILL_RECT genesis_sdl3_render_fill_rect
+#define GENESIS_SDL_RENDER_READ_PIXELS genesis_sdl3_render_read_pixels
+#define GENESIS_SDL_RENDER_SET_LOGICAL_SIZE genesis_sdl3_render_set_logical_size
+#define GENESIS_SDL_RENDER_GET_LOGICAL_SIZE genesis_sdl3_render_get_logical_size
+#define GENESIS_SDL_RENDER_SET_INTEGER_SCALE genesis_sdl3_render_set_integer_scale
+#define GENESIS_SDL_RENDER_GET_INTEGER_SCALE genesis_sdl3_render_get_integer_scale
+
+typedef struct GenesisSdlRendererInfo {
+    const char *name;
+    Uint32 flags;
+    int max_texture_width;
+    int max_texture_height;
+} GenesisSdlRendererInfo;
+
+static inline int genesis_sdl3_get_renderer_info(SDL_Renderer *renderer, GenesisSdlRendererInfo *info)
+{
+    const char *name = SDL_GetRendererName(renderer);
+    int vsync = 0;
+    if (!name) return -1;
+    SDL_zerop(info);
+    info->name = name;
+    info->flags = GENESIS_SDL_RENDERER_TARGETTEXTURE |
+        (SDL_strcmp(name, SDL_SOFTWARE_RENDERER) ? GENESIS_SDL_RENDERER_ACCELERATED : GENESIS_SDL_RENDERER_SOFTWARE);
+    if (SDL_GetRenderVSync(renderer, &vsync) && vsync) info->flags |= GENESIS_SDL_RENDERER_PRESENTVSYNC;
+    info->max_texture_width = info->max_texture_height = (int)SDL_GetNumberProperty(
+        SDL_GetRendererProperties(renderer), SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+    return 0;
+}
+
+static inline SDL_Renderer *genesis_sdl3_create_renderer_named(SDL_Window *window, const char *name, Uint32 flags)
+{
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Renderer *renderer;
+    if (!props) return NULL;
+    SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+    if (name) SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, name);
+    if (flags & GENESIS_SDL_RENDERER_PRESENTVSYNC)
+        SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 1);
+    renderer = SDL_CreateRendererWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (renderer && (flags & GENESIS_SDL_RENDERER_ACCELERATED) &&
+        !SDL_strcmp(SDL_GetRendererName(renderer), SDL_SOFTWARE_RENDERER)) {
+        SDL_DestroyRenderer(renderer);
+        SDL_SetError("Couldn't find matching render driver");
+        renderer = NULL;
+    }
+    return renderer;
+}
+
+/* The driver index must be -1, as everywhere in the runner. */
+static inline SDL_Renderer *genesis_sdl3_create_renderer(SDL_Window *window, int index, Uint32 flags)
+{
+    SDL_Renderer *renderer;
+    const char *hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+    int i;
+    (void)index;
+    if (flags & GENESIS_SDL_RENDERER_SOFTWARE)
+        return genesis_sdl3_create_renderer_named(window, SDL_SOFTWARE_RENDERER, flags);
+    renderer = genesis_sdl3_create_renderer_named(window, NULL, flags);
+    for (i = 0; !renderer && hint && *hint && i < SDL_GetNumRenderDrivers(); ++i) {
+        const char *name = SDL_GetRenderDriver(i);
+        if (name && !((flags & GENESIS_SDL_RENDERER_ACCELERATED) && !SDL_strcmp(name, SDL_SOFTWARE_RENDERER)))
+            renderer = genesis_sdl3_create_renderer_named(window, name, flags);
+    }
+    return renderer;
+}
+
+static inline SDL_Texture *genesis_sdl3_create_texture(SDL_Renderer *renderer, SDL_PixelFormat format,
+                                                       SDL_TextureAccess access, int w, int h)
+{
+    SDL_Texture *texture = SDL_CreateTexture(renderer, format, access, w, h);
+    const char *quality = SDL_GetHint(GENESIS_SDL_HINT_RENDER_SCALE_QUALITY);
+    int linear = quality && (*quality == '1' || *quality == '2' ||
+                             !SDL_strcasecmp(quality, "linear") || !SDL_strcasecmp(quality, "best"));
+    if (texture) {
+        SDL_SetTextureScaleMode(texture, linear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
+    }
+    return texture;
+}
+
+static inline int genesis_sdl3_query_texture(SDL_Texture *texture, Uint32 *format, int *access, int *w, int *h)
+{
+    SDL_PropertiesID props = SDL_GetTextureProperties(texture);
+    float fw = 0.0f, fh = 0.0f;
+    if (!props || !SDL_GetTextureSize(texture, &fw, &fh)) return -1;
+    if (format) *format = (Uint32)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, 0);
+    if (access) *access = (int)SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_ACCESS_NUMBER, 0);
+    if (w) *w = (int)fw;
+    if (h) *h = (int)fh;
+    return 0;
+}
+
+static inline int genesis_sdl3_render_copy(SDL_Renderer *renderer, SDL_Texture *texture,
+                                           const SDL_Rect *src, const SDL_Rect *dst)
+{
+    SDL_FRect fsrc, fdst;
+    if (src) SDL_RectToFRect(src, &fsrc);
+    if (dst) SDL_RectToFRect(dst, &fdst);
+    return SDL_RenderTexture(renderer, texture, src ? &fsrc : NULL, dst ? &fdst : NULL) ? 0 : -1;
+}
+
+static inline int genesis_sdl3_render_fill_rect(SDL_Renderer *renderer, const SDL_Rect *rect)
+{
+    SDL_FRect frect;
+    if (rect) SDL_RectToFRect(rect, &frect);
+    return SDL_RenderFillRect(renderer, rect ? &frect : NULL) ? 0 : -1;
+}
+
+/* Reads the viewport (or rect within it) into pixels, as SDL2 did. */
+static inline int genesis_sdl3_render_read_pixels(SDL_Renderer *renderer, const SDL_Rect *rect,
+                                                  SDL_PixelFormat format, void *pixels, int pitch)
+{
+    SDL_Surface *surface = SDL_RenderReadPixels(renderer, rect);
+    bool ok;
+    if (!surface) return -1;
+    ok = SDL_ConvertPixels(surface->w, surface->h, surface->format, surface->pixels, surface->pitch,
+                           format, pixels, pitch);
+    SDL_DestroySurface(surface);
+    return ok ? 0 : -1;
+}
+
+static inline int genesis_sdl3_render_get_integer_scale(SDL_Renderer *renderer)
+{
+    return SDL_GetBooleanProperty(SDL_GetRendererProperties(renderer), GENESIS_SDL3_INTEGER_SCALE_PROPERTY, false);
+}
+
+static inline int genesis_sdl3_render_set_logical_size(SDL_Renderer *renderer, int w, int h)
+{
+    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+    if (w && h)
+        mode = genesis_sdl3_render_get_integer_scale(renderer) ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE
+                                                               : SDL_LOGICAL_PRESENTATION_LETTERBOX;
+    return SDL_SetRenderLogicalPresentation(renderer, w, h, mode) ? 0 : -1;
+}
+
+static inline void genesis_sdl3_render_get_logical_size(SDL_Renderer *renderer, int *w, int *h)
+{
+    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
+    int lw = 0, lh = 0;
+    SDL_GetRenderLogicalPresentation(renderer, &lw, &lh, &mode);
+    if (mode == SDL_LOGICAL_PRESENTATION_DISABLED) lw = lh = 0;
+    if (w) *w = lw;
+    if (h) *h = lh;
+}
+
+static inline int genesis_sdl3_render_set_integer_scale(SDL_Renderer *renderer, bool enable)
+{
+    int w = 0, h = 0;
+    if (!SDL_SetBooleanProperty(SDL_GetRendererProperties(renderer), GENESIS_SDL3_INTEGER_SCALE_PROPERTY, enable))
+        return -1;
+    genesis_sdl3_render_get_logical_size(renderer, &w, &h);
+    return w && h ? genesis_sdl3_render_set_logical_size(renderer, w, h) : 0;
+}
+
+static inline SDL_WindowFlags genesis_sdl3_get_window_flags(SDL_Window *window)
+{
+    SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+    if ((flags & SDL_WINDOW_FULLSCREEN) && !SDL_GetWindowFullscreenMode(window))
+        flags |= GENESIS_SDL3_WINDOW_DESKTOP_MODE;
+    return flags;
+}
+
+static inline int genesis_sdl3_set_window_fullscreen(SDL_Window *window, SDL_WindowFlags flags)
+{
+    SDL_DisplayMode closest;
+    const SDL_DisplayMode *mode = NULL;
+    if (!(flags & SDL_WINDOW_FULLSCREEN))
+        return SDL_SetWindowFullscreen(window, false) ? 0 : -1;
+    if (!(flags & GENESIS_SDL3_WINDOW_DESKTOP_MODE)) {
+        int w = 0, h = 0;
+        SDL_GetWindowSize(window, &w, &h);
+        if (!SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(window), w, h, 0.0f, false, &closest))
+            return -1;
+        mode = &closest;
+    }
+    if (!SDL_SetWindowFullscreenMode(window, mode)) return -1;
+    return SDL_SetWindowFullscreen(window, true) ? 0 : -1;
+}
+
+static inline SDL_Window *genesis_sdl3_create_window(const char *title, int x, int y, int w, int h,
+                                                     SDL_WindowFlags flags)
+{
+    SDL_WindowFlags fullscreen = flags & GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_Window *window;
+    if (!props) return NULL;
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
+    /* Fullscreen is entered once the mode is chosen, then the window is shown. */
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
+                          (Sint64)((flags & ~fullscreen) | (fullscreen ? SDL_WINDOW_HIDDEN : 0)));
+    window = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
+    if (window && fullscreen) {
+        (void)genesis_sdl3_set_window_fullscreen(window, fullscreen);
+        if (!(flags & SDL_WINDOW_HIDDEN)) SDL_ShowWindow(window);
+    }
+    return window;
+}
+
+/*
+ * While a logical size is set, SDL2 reported mouse positions in logical units
+ * and touch positions normalised to the logical viewport (clamped to 0..1).
+ * SDL3 leaves events in window coordinates. Returns ev, or its converted copy
+ * in *copy.
+ */
+static inline const SDL_Event *genesis_sdl3_render_pointer_event(SDL_Renderer *renderer, const SDL_Event *ev,
+                                                                 SDL_Event *copy)
+{
+    int w = 0, h = 0;
+    genesis_sdl3_render_get_logical_size(renderer, &w, &h);
+    if (!w || !h) return ev;
+    switch (ev->type) {
+    case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
+    case SDL_EVENT_MOUSE_WHEEL:
+        *copy = *ev;
+        SDL_ConvertEventToRenderCoordinates(renderer, copy);
+        return copy;
+    case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_MOTION:
+        *copy = *ev;
+        SDL_ConvertEventToRenderCoordinates(renderer, copy);
+        copy->tfinger.x = SDL_clamp(copy->tfinger.x / (float)w, 0.0f, 1.0f);
+        copy->tfinger.y = SDL_clamp(copy->tfinger.y / (float)h, 0.0f, 1.0f);
+        copy->tfinger.dx = ev->tfinger.dx;
+        copy->tfinger.dy = ev->tfinger.dy;
+        return copy;
+    default:
+        return ev;
+    }
+}
+
+static inline int genesis_sdl3_get_current_display_mode(SDL_DisplayID display, SDL_DisplayMode *mode)
+{
+    const SDL_DisplayMode *current = SDL_GetCurrentDisplayMode(display);
+    if (!current) return -1;
+    *mode = *current;
+    mode->refresh_rate = SDL_floorf(current->refresh_rate + 0.5f);
+    return 0;
+}
+#else
+#define GENESIS_SDL_WINDOW_SHOWN SDL_WINDOW_SHOWN
+#define GENESIS_SDL_WINDOW_FULLSCREEN_DESKTOP SDL_WINDOW_FULLSCREEN_DESKTOP
+#define GENESIS_SDL_RENDERER_SOFTWARE SDL_RENDERER_SOFTWARE
+#define GENESIS_SDL_RENDERER_ACCELERATED SDL_RENDERER_ACCELERATED
+#define GENESIS_SDL_RENDERER_PRESENTVSYNC SDL_RENDERER_PRESENTVSYNC
+#define GENESIS_SDL_RENDERER_TARGETTEXTURE SDL_RENDERER_TARGETTEXTURE
+#define GENESIS_SDL_HINT_RENDER_SCALE_QUALITY SDL_HINT_RENDER_SCALE_QUALITY
+#define GENESIS_SDL_RENDERER_INFO SDL_RendererInfo
+#define GENESIS_SDL_GET_RENDERER_INFO SDL_GetRendererInfo
+#define GENESIS_SDL_CREATE_WINDOW SDL_CreateWindow
+#define GENESIS_SDL_GET_WINDOW_FLAGS SDL_GetWindowFlags
+#define GENESIS_SDL_SET_WINDOW_FULLSCREEN SDL_SetWindowFullscreen
+#define GENESIS_SDL_GET_CURRENT_DISPLAY_MODE SDL_GetCurrentDisplayMode
+#define GENESIS_SDL_SHOW_CURSOR() SDL_ShowCursor(SDL_ENABLE)
+#define GENESIS_SDL_HIDE_CURSOR() SDL_ShowCursor(SDL_DISABLE)
+#define GENESIS_SDL_CREATE_RENDERER SDL_CreateRenderer
+#define GENESIS_SDL_CREATE_TEXTURE SDL_CreateTexture
+#define GENESIS_SDL_QUERY_TEXTURE SDL_QueryTexture
+#define GENESIS_SDL_RENDER_COPY SDL_RenderCopy
+#define GENESIS_SDL_RENDER_FILL_RECT SDL_RenderFillRect
+#define GENESIS_SDL_RENDER_READ_PIXELS SDL_RenderReadPixels
+#define GENESIS_SDL_RENDER_SET_LOGICAL_SIZE SDL_RenderSetLogicalSize
+#define GENESIS_SDL_RENDER_GET_LOGICAL_SIZE SDL_RenderGetLogicalSize
+#define GENESIS_SDL_RENDER_SET_INTEGER_SCALE SDL_RenderSetIntegerScale
+#define GENESIS_SDL_RENDER_GET_INTEGER_SCALE SDL_RenderGetIntegerScale
+#endif
+
 #endif /* GENESIS_SDL_COMPAT_H */
 
 #if defined(GENESIS_SDL_WANT_SYSWM) && !defined(GENESIS_SDL_COMPAT_SYSWM_H)
