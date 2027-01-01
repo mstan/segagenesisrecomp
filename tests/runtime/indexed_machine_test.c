@@ -1,7 +1,9 @@
-/* Actual scheduler/VDP/Z80 code versus frozen426. Only guest glue and bus I/O
+/* Actual scheduler/VDP/Z80 code versus the direct ARGB row path in
+ * pixel_reference/genesis_machine.c. Only guest glue and bus I/O
  * are fixture stubs: this is adapter/raster qualification, not game execution. */
 #include "genesis_machine.h"
 #include "genesis_frame_pixels.h"
+#include "game_spec.h"
 #include "chip_trace.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,11 +16,14 @@ size_t original_machine_rb_save(void *,size_t);
 unsigned long g_snd_frame,g_snd_vint,g_snd_mc;
 unsigned g_snd_line,g_snd_pcz;
 int g_snd_trace;
+uint8_t g_rom[0x400000];
+const GameSpec g_game_spec={0};
 
 enum { STRIDE=1024, ROWS=480 };
 typedef struct Result {
     uint32_t frame[ROWS][STRIDE];
     unsigned widths[ROWS],argb,indexed,accepts,producer,host,guest,interrupts;
+    unsigned marks,vints,line_cycles; /* line starts told to the bus, V-ints, 68K cycles run in this line */
     uint64_t status_trace;
     uint8_t state[sizeof(GenesisMachine)+128];size_t state_size;
 } Result;
@@ -32,15 +37,25 @@ uint8_t gbus_z80_read(GenesisBus *b,uint16_t a){(void)b;(void)a;return 0;}
 void gbus_z80_write(GenesisBus *b,uint16_t a,uint8_t v){(void)b;(void)a;(void)v;}
 void glue_run_game_chunk(uint32_t cycles)
 {
-    CHECK(cycles==488);GVDP *v=&active_machine->vdp;unsigned line=v->scanline;
-    ++active_context->result->guest;
+    GVDP *v=&active_machine->vdp;unsigned line=v->scanline;Result *r=active_context->result;
+    /* 488 cycles a line; the first vblank line takes its V-int 112 cycles in. */
+    unsigned first_vblank=line==(unsigned)gvdp_screen_height(v);
+    if(!first_vblank)CHECK(cycles==488 && !r->line_cycles);
+    else if(!r->line_cycles)CHECK(cycles==112 && !r->vints);
+    else CHECK(r->line_cycles==112 && cycles==376 && r->vints==1);
+    r->line_cycles+=cycles;
+    if(r->line_cycles==488){r->line_cycles=0;++r->guest;}
     unsigned entry=line%64;uint16_t color=(uint16_t)((line*39u)&0xeeeu);
     v->cram[entry]=color;v->colour_updated(v->colour_updated_user,entry,color);
     if(line%11==0)active_context->result->status_trace=active_context->result->status_trace*131u+gvdp_read_control(v);
 }
+/* The bus is told where the 68K stands at each line start and at the V-int. */
+void gbus_hblank_mark_line(uint32_t cycles)
+{CHECK(cycles==active_context->result->line_cycles);++active_context->result->marks;}
 void glue_own_interrupt(int level,GVDP *v)
 {
     CHECK(v==&active_machine->vdp && (level==4 || level==6));
+    if(level==6){CHECK(active_context->result->line_cycles==112);++active_context->result->vints;}
     ++active_context->result->interrupts;
 }
 int glue_own_vint_service_latched(GVDP *v){CHECK(v==&active_machine->vdp);return 0;}
@@ -119,7 +134,8 @@ static void run(Result *result,int reference,int route,int mode)
     else if(!reference && route){sink=genesis_indexed_sink_adapter;user=&adapter;}
     if(reference)original_machine_run_frame_ex(sink,user,route==5||route==6||route==7||route==10?&producer:NULL);
     else machine_run_frame_ex(sink,user,route==5||route==6||route==7||route==10?&producer:NULL);
-    CHECK(result->guest==262 && active_machine->master_cycle==262u*3420u && g_snd_frame==1);
+    CHECK(result->guest==262 && result->marks==263 && result->vints==1 && !result->line_cycles);
+    CHECK(active_machine->master_cycle==262u*3420u && g_snd_frame==1);
     CHECK(result->producer==(route==5||route==6||route==10?(mode==2?448u:mode==4?240u:224u):0));
     if(!reference && route==1){
 #if GENESIS_FINAL_PIXEL_PIPELINE
@@ -139,7 +155,7 @@ int main(void)
         run(a,1,route,mode);run(b,0,route,mode);
         CHECK(a->state_size==b->state_size && !memcmp(a->state,b->state,a->state_size));
         CHECK(!memcmp(a->frame,b->frame,sizeof a->frame) && !memcmp(a->widths,b->widths,sizeof a->widths));
-        CHECK(a->status_trace==b->status_trace && a->host==b->host && a->guest==b->guest && a->interrupts==b->interrupts);
+        CHECK(a->status_trace==b->status_trace && a->host==b->host && a->guest==b->guest && a->marks==b->marks && a->interrupts==b->interrupts);
     }
-    free(a);free(b);puts("66 frozen-machine adapter/context/status/palette/interlace/producer cases exact, including presented capture memoization");return 0;
+    free(a);free(b);puts("66 reference-machine adapter/context/status/palette/interlace/producer cases exact, including presented capture memoization");return 0;
 }

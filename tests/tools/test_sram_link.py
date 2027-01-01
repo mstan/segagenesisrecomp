@@ -74,6 +74,7 @@ HARNESS = r'''
 #include <unistd.h>
 #endif
 #include "host_atomic_file.h"
+#include "host_link.h"
 #include "persist_writer.h"
 
 #define GENESIS_HAS_RECOMP_NET 0
@@ -104,6 +105,7 @@ static struct {
 static struct { int replay_diagnostics; } g_app_config;
 static int genesis_replay_playing(void) { return 0; }
 static void genesis_replay_sram_flushed(void) {}
+static unsigned genesis_rb_load_torn(void) { return 0; }   /* rb_state.c: the machine is whole */
 static int genesis_replay_boot_sram(const char *p, void *d, size_t n, int *l)
 { (void)p; (void)d; (void)n; (void)l; return 1; }
 

@@ -71,10 +71,14 @@ int main(void)
     for(unsigned c=0;c<sizeof cases/sizeof cases[0];c++) {
         HANDLE worker=CreateThread(NULL,0,post_events,(void *)&cases[c],0,NULL);CHECK(worker);
         unsigned modal_ticks=0,received=0,before=window_pump.yields;Uint32 start=SDL_GetTicks();
-        while(SDL_GetTicks()-start<220) {
+        /* A busy host stretches the worker's sleeps: count from its end, not from its start. */
+        Uint32 posted=0;
+        while(SDL_GetTicks()-start<220 || !posted ||
+              ((received<10 || in_loop || window_pump.modal) && SDL_GetTicks()-posted<1000)) {
             SDL_Event event;while(window_poll_event(&event))if(event.type==SDL_USEREVENT && event.user.code==42)received++;
             if(in_loop)modal_ticks++;
             SDL_Delay(1);
+            if(!posted && WaitForSingleObject(worker,0)==WAIT_OBJECT_0){posted=SDL_GetTicks();if(!posted)posted=1;}
         }
         CHECK(WaitForSingleObject(worker,1000)==WAIT_OBJECT_0);CloseHandle(worker);
         printf("Modal entry %u/%llu: ticks=%u events=%u yields=%u\n",cases[c].message,

@@ -91,6 +91,9 @@ static int release_commit(void *unused) {
 #else
 #define rename(from,to) (test_commit(from,to)?0:-1)
 #endif
+/* main.c shows the message on the picture; here the last one is kept. */
+static const char *last_notice="";
+static void runner_notice(const char *message) { last_notice=message; }
 #include "../../runner/host_state.h"
 #undef SDL_CreateThread
 #ifdef _WIN32
@@ -138,6 +141,7 @@ int main(int argc,char **argv) {
 #endif
     strcpy(temporary,host_state_writer->temporary);set_guest(3);
     CHECK(!host_state_collect(0));CHECK(!host_state_save(path));CHECK(!*host_state_pending);
+    CHECK(!strcmp(last_notice,"Save already in progress"));
     CHECK(file_crc(path)==original);check_guest(3);
     SDL_SemPost(release_write);CHECK(host_state_collect(1));block_commit=0;
     CHECK(!fopen(temporary,"rb"));CHECK(host_state_load(path));check_guest(2);
@@ -149,6 +153,7 @@ int main(int argc,char **argv) {
      * without a resumable boundary times out while retaining that slot. */
     set_guest(3);boundary=0;CHECK(host_state_save(path));CHECK(requested);
     CHECK(!host_state_load(path));check_guest(3);
+    CHECK(!strcmp(last_notice,"Save capture pending: load after confirmation"));
     for(int i=0;i<120;++i)host_state_tick();
     CHECK(!requested&&!*host_state_pending&&file_crc(path)==second);
 

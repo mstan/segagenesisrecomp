@@ -94,6 +94,16 @@ void emit_one_sample() {
     s_scratch_write++;
 }
 
+/* Reset like the canon wrapper (ym2612_ymfm.cpp): ymfm keeps the DAC enable,
+ * latch and address register outside the FM engine reset, so clear them too. */
+void reset_chip() {
+    s_chip->reset();
+    s_chip->write(0, 0x2b); s_chip->write(1, 0x00);
+    s_chip->write(0, 0x2a); s_chip->write(1, 0x80);
+    s_chip->write(0, 0x2c); s_chip->write(1, 0x00);
+    s_chip->write(0, 0x00);
+}
+
 void lazy_init() {
     if (!s_chip) {
         if (s_ladder_correct) {
@@ -103,7 +113,7 @@ void lazy_init() {
             s_chip = new ymfm::ym2612(s_iface);
         }
     }
-    s_chip->reset();
+    reset_chip();
     s_scratch_write = s_scratch_read = 0;
     s_master_accum = 0;
     s_lpf_prev[0] = s_lpf_prev[1] = 0;
@@ -139,7 +149,7 @@ extern "C" void fm_shadow_write(uint8_t port, uint8_t value) {
     if (!s_enabled) return;
     if (!s_inited) lazy_init();
     if (port <= 3) s_chip->write(port, value);
-    else if (port == 5) s_chip->reset();   /* AUDIO_PORT_FM_RESET */
+    else if (port == 5) reset_chip();      /* AUDIO_PORT_FM_RESET */
 }
 
 extern "C" void fm_shadow_advance(uint32_t cycles_master) {

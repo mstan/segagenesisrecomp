@@ -1,5 +1,6 @@
 #include "genesis_raster_jobs.h"
 #include "genesis_machine.h"
+#include "game_spec.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -8,10 +9,13 @@
  * execution are outside this restore-owner test and must never be invoked. */
 unsigned long g_snd_frame;
 unsigned g_snd_line;
+uint8_t g_rom[0x400000];
+const GameSpec g_game_spec={0};
 uint16_t gbus_read16(GenesisBus *b,uint32_t a){(void)b;(void)a;abort();}
 uint8_t gbus_z80_read(GenesisBus *b,uint16_t a){(void)b;(void)a;abort();}
 void gbus_z80_write(GenesisBus *b,uint16_t a,uint8_t v){(void)b;(void)a;(void)v;abort();}
 void gbus_init(GenesisBus *b,GVDP *v){(void)b;(void)v;abort();}
+void gbus_hblank_mark_line(uint32_t c){(void)c;abort();}
 void z80_init(z80 *z){(void)z;abort();}
 void z80_step(z80 *z){(void)z;abort();}
 void glue_run_game_chunk(uint32_t c){(void)c;abort();}

@@ -3,6 +3,7 @@
 #include "android_host.h"
 #include "video/genesis_frame_pixels.h"
 #include "video/genesis_hd_gpu.h"
+#include "video/render_adapter_sdl.h"
 #include "video/genesis_raster_jobs.h"
 /*
  * main.c â€” shared SDL frontend (SDL2 or SDL3) for native Genesis recompilation targets.
@@ -58,6 +59,7 @@ static void switch_display(void *context, RpDisplay mode)
 #include "host_stream.h"
 #include "persist_writer.h"
 #include "host_atomic_file.h"
+#include "host_link.h"        /* a linked save file or state slot */
 #include "audio.h"
 #include "host_timing.h"
 #include "cosim.h"
@@ -1612,34 +1614,39 @@ static uint64_t state_session_token(void)
     return token;
 }
 
+/* The two state formats below are built in memory and then stored with the battery save's atomic store
+ * (runner_sram_store, below): a temporary file beside the real file, then a rename. A save that fails part-way
+ * (a full disk, a removed card) keeps the slot's previous state, and a slot that is a symbolic link keeps its
+ * link, as fopen(path, "wb") followed it before. The state_size path does the same in host_state.h. */
+static int runner_sram_store(const char *path, const void *data, size_t n);
+
+static int store_state_image(const char *resolved, const void *data, size_t n)
+{
+    int ok = data && runner_sram_store(resolved, data, n);
+    if (ok)
+        fprintf(stderr, "[SAVE] saved %s\n", resolved);
+    else
+        fprintf(stderr, "[SAVE] failed while writing %s; previous state retained\n", resolved);
+    return ok;
+}
+
 static int save_exec_image(const char *resolved)
 {
+    enum { HEAD = sizeof(OWN_SAVE_MAGIC_EXEC) + 2 * sizeof(uint64_t) };
     size_t cap = genesis_rb_bound();
-    uint8_t *img = (uint8_t *)malloc(cap);
-    size_t len = img ? genesis_rb_save(img, cap) : 0;
+    uint8_t *img = (uint8_t *)malloc(HEAD + cap);
+    size_t len = img ? genesis_rb_save(img + HEAD, cap) : 0;
     if (!len) {
         free(img);
         fprintf(stderr, "[SAVE] could not capture the game state for %s\n", resolved);
         return 0;
     }
-    FILE *sf = fopen(resolved, "wb");
-    if (!sf) {
-        free(img);
-        fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
-        return 0;
-    }
     uint64_t token = state_session_token(), n = (uint64_t)len;
-    int ok = fwrite(OWN_SAVE_MAGIC_EXEC, 1, sizeof(OWN_SAVE_MAGIC_EXEC), sf) == sizeof(OWN_SAVE_MAGIC_EXEC);
-    ok = ok && fwrite(&token, 1, sizeof token, sf) == sizeof token;
-    ok = ok && fwrite(&n, 1, sizeof n, sf) == sizeof n;
-    ok = ok && fwrite(img, 1, len, sf) == len;
-    ok = ok && !ferror(sf);
-    fclose(sf);
+    memcpy(img, OWN_SAVE_MAGIC_EXEC, sizeof(OWN_SAVE_MAGIC_EXEC));
+    memcpy(img + sizeof(OWN_SAVE_MAGIC_EXEC), &token, sizeof token);
+    memcpy(img + sizeof(OWN_SAVE_MAGIC_EXEC) + sizeof token, &n, sizeof n);
+    int ok = store_state_image(resolved, img, HEAD + len);
     free(img);
-    if (ok)
-        fprintf(stderr, "[SAVE] saved %s\n", resolved);
-    else
-        fprintf(stderr, "[SAVE] failed while writing %s\n", resolved);
     return ok;
 }
 
@@ -1690,9 +1697,18 @@ static int save_state_file(const char *path)
     }
     if (state_needs_exec_image())
         return save_exec_image(resolved);
-    FILE *sf = fopen(resolved, "wb");
+    /* The machine writers take a FILE *: stage the state, then store the bytes. In memory where there is
+     * open_memstream: tmpfile() needs a /tmp, which the Switch's SD card and Android do not have. */
+#if defined(_WIN32) || (defined(__ANDROID_API__) && __ANDROID_API__ < 23)
+#define STATE_STAGED_IN_TMPFILE 1
+    FILE *sf = tmpfile();
+#else
+    char *staged = NULL;
+    size_t staged_size = 0;
+    FILE *sf = open_memstream(&staged, &staged_size);
+#endif
     if (!sf) {
-        fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
+        fprintf(stderr, "[SAVE] could not stage the state for %s; previous state retained\n", resolved);
         return 0;
     }
 
@@ -1703,20 +1719,33 @@ static int save_state_file(const char *path)
     ok = ok && machine_save_state(sf);
     ok = ok && ym2612_save_state(sf);
     ok = ok && psg_save_state(sf);
-    ok = ok && !ferror(sf);
+    ok = ok && fflush(sf) == 0 && !ferror(sf);
+#ifdef STATE_STAGED_IN_TMPFILE
+    long size = ok ? ftell(sf) : -1;
+    uint8_t *img = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
+    ok = img && fseek(sf, 0, SEEK_SET) == 0 && fread(img, 1, (size_t)size, sf) == (size_t)size;
     fclose(sf);
-
-    if (ok)
-        fprintf(stderr, "[SAVE] saved %s\n", resolved);
-    else
-        fprintf(stderr, "[SAVE] failed while writing %s\n", resolved);
+#else
+    ok = fclose(sf) == 0 && ok;   /* sets staged and staged_size; staged is allocated even when a write failed */
+    uint8_t *img = (uint8_t *)staged;
+    size_t size = staged_size;
+#endif
+    ok = store_state_image(resolved, ok ? img : NULL, ok ? (size_t)size : 0);
+    free(img);
     return ok;
 }
 
 int runner_save_state_file(const char *path)
 {
     /* Local change: the message. host_state.h reports its own (host_state_notice). */
-    int ok = save_state_file(path);
+    int ok = 0;
+    /* A slot saved while torn would hold the part-restored machine, and loading
+     * it is a whole load that clears the mark (every format), so none is saved. */
+    if (genesis_rb_load_torn())
+        fprintf(stderr, "[SAVE] unavailable: a state load stopped part-way (episode %u); load a whole state "
+                "first\n", genesis_rb_load_torn());
+    else
+        ok = save_state_file(path);
     if (!g_game_spec.state_size) runner_state_notice(ok ? "Saved" : "Could not save", path);
     return ok;
 }
@@ -1732,6 +1761,7 @@ static int load_state_file(const char *path)
     if (g_game_spec.state_size) {
         int ok = host_state_load(resolved);
         if (ok) {
+            genesis_rb_load_whole();   /* restored outside genesis_rb_load */
             genesis_local_states_clear();
             if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
@@ -1781,6 +1811,7 @@ static int load_state_file(const char *path)
      * their existing resume path. Battery progress files are independent. */
     size_t backup_cap = genesis_rb_bound();
     uint8_t *backup = (uint8_t *)malloc(backup_cap);
+    unsigned backup_torn = genesis_rb_load_torn();
     size_t backup_len = backup ? genesis_rb_save(backup, backup_cap) : 0;
     if (!backup_len) {
         free(backup);
@@ -1812,7 +1843,7 @@ static int load_state_file(const char *path)
         }
     }
 
-    if (!ok && !genesis_rb_load(backup, backup_len)) {
+    if (!ok && !genesis_rb_load_tagged(backup, backup_len, backup_torn)) {
         fprintf(stderr, "[LOAD] fatal: could not restore pre-load state\n");
         abort();
     }
@@ -1830,6 +1861,7 @@ static int load_state_file(const char *path)
     else
         fprintf(stderr, "[LOAD] failed/truncated %s\n", resolved);
     if (ok) {
+        genesis_rb_load_whole();   /* GROWNS4 restores outside genesis_rb_load */
         genesis_local_states_clear();
         if (g_game_spec.on_state_loaded) g_game_spec.on_state_loaded();
             if(g_game_spec.video && g_game_spec.video->presentation_reset)g_game_spec.video->presentation_reset();
@@ -1876,6 +1908,7 @@ static uint64_t s_sram_hash      = 0;  /* last-seen content hash */
 static int      s_sram_dirty     = 0;  /* content changed since last flush */
 static uint32_t s_sram_dirty_at  = 0;  /* frame the pending change was seen */
 static GenesisPersistWriter *s_sram_writer;
+static int s_sram_store_failed;   /* a background store failed; the autosave tick restarts its wait */
 static int s_sram_io_pending;
 
 /* SRAM storage source: the own backend keeps cartridge SRAM in the own bus
@@ -1933,7 +1966,7 @@ static void runner_sram_complete(int wait)
     int ok=wait?genesis_persist_wait(s_sram_writer):genesis_persist_poll(s_sram_writer);
     if(!ok) {
         (void)genesis_persist_destroy(s_sram_writer);s_sram_writer=NULL;
-        s_sram_io_pending=0;s_sram_dirty=1;
+        s_sram_io_pending=0;s_sram_dirty=1;s_sram_store_failed=1;
         fprintf(stderr,"[SRAM] atomic flush failed; previous save retained, retry pending: %s\n",s_sram_path);
     }
 }
@@ -1951,44 +1984,7 @@ static void runner_sram_complete(int wait)
  * through the link, as above. The residual window is the time between that lstat and the rename (two system calls,
  * no I/O between them): a link made inside it is still
  * replaced. Windows: the tag check runs before genesis_atomic_file_store, so its window is the whole store. */
-#ifdef _WIN32
-/* 1 when path is a symbolic link or junction, or its reparse tag cannot be read; 0 when absent or not openable
- * (fopen or the store decides, as before) or another kind of file (cloud-files placeholders included). */
-static int runner_sram_win_linked(const char *path)
-{
-    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    FILE_ATTRIBUTE_TAG_INFO ti;
-    int linked = !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof ti) ||
-                 ((ti.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-                  (ti.ReparseTag == IO_REPARSE_TAG_SYMLINK || ti.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT));
-    CloseHandle(h);
-    return linked;
-}
-/* The real file a link leads to, in UTF-8 as the atomic store takes it; NULL when it cannot be reached. */
-static char *runner_sram_win_target(const char *path)
-{
-    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return NULL;
-    char *real = NULL;
-    DWORD cap = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
-    wchar_t *wide = cap ? malloc(cap * sizeof *wide) : NULL;
-    DWORD n = wide ? GetFinalPathNameByHandleW(h, wide, cap, FILE_NAME_NORMALIZED) : 0;
-    if (n && n < cap) {
-        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
-        real = bytes ? malloc((size_t)bytes) : NULL;
-        if (real && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, real, bytes, NULL, NULL)) {
-            free(real);
-            real = NULL;
-        }
-    }
-    free(wide);
-    CloseHandle(h);
-    return real;
-}
-#else
+#ifndef _WIN32
 /* 1 stored, 0 failed (the destination is unchanged), -1 the destination became a link before the rename (nothing
  * renamed, the temp removed). */
 static int runner_sram_store_at(const char *path, const void *data, size_t n)
@@ -2035,8 +2031,14 @@ static int runner_sram_store(const char *path, const void *data, size_t n)
     }
     return 0;
 #else
-    if (!runner_sram_win_linked(path)) return genesis_atomic_file_store(path, data, n);
-    char *real = runner_sram_win_target(path);
+    if (!host_link_win_linked(path)) {
+        /* The store takes UTF-8; path is in the A functions' code page (init_exe_dir's GetModuleFileNameA). */
+        char *utf8 = genesis_native_path_to_utf8(path);
+        int ok = utf8 && genesis_atomic_file_store(utf8, data, n);
+        free(utf8);
+        return ok;
+    }
+    char *real = host_link_win_target(path);
     if (!real) {
         fprintf(stderr, "[SRAM] %s is a link whose target cannot be reached; not stored\n", path);
         return 0;
@@ -2064,6 +2066,14 @@ static void runner_sram_flush(void)
     /* A guest never publishes the host's SRAM to its local progress file. */
     if (!genesis_netplay_sram_writes_allowed()) {s_sram_dirty=0;return;}
 #endif
+    /* A state load stopped part-way: SRAM and the rest of the machine may come
+     * from different states. Keep the file; s_sram_dirty stays set, so the
+     * autosave stores once a whole state has loaded. */
+    if (genesis_rb_load_torn()) {
+        fprintf(stderr, "[SRAM] held: a state load stopped part-way (episode %u); the save file is kept\n",
+                genesis_rb_load_torn());
+        return;
+    }
     size_t n=sram_size();
     if(!runner_sram_store(s_sram_path,sram_buf(),n)) {
         fprintf(stderr,"[SRAM] atomic flush failed: %s\n",s_sram_path);return;
@@ -2120,7 +2130,7 @@ static void runner_sram_keep_refused(const char *why)
     /* A link's target is never moved aside (link() on a link differs between Linux and macOS and
      * can fail with EXDEV); saves are off, so the link and its target stay as they are. */
 #ifdef _WIN32
-    const int linked = runner_sram_win_linked(s_sram_path);
+    const int linked = host_link_win_linked(s_sram_path);
 #else
     struct stat lst;
     const int linked = lstat(s_sram_path, &lst) == 0 && S_ISLNK(lst.st_mode);
@@ -2165,8 +2175,8 @@ static void runner_sram_keep_refused(const char *why)
 static int runner_sram_link_refused(void)
 {
 #ifdef _WIN32
-    if (!runner_sram_win_linked(s_sram_path)) return 0;   /* absent or not openable: fopen decides, as before */
-    char *real = runner_sram_win_target(s_sram_path);
+    if (!host_link_win_linked(s_sram_path)) return 0;   /* absent or not openable: fopen decides, as before */
+    char *real = host_link_win_target(s_sram_path);
     if (real) { free(real); return 0; }
     s_sram_active = 0;
     fprintf(stderr, "[SRAM] save file %s is a link whose target cannot be reached; this session will NOT write "
@@ -2300,6 +2310,11 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
      * started a second job that nothing polled. Submit only when none is in
      * flight. */
     runner_sram_complete(0);
+    /* A failed store waits the settle delay again before the next try, instead
+     * of a synchronous store per frame. The failure is seen by whichever
+     * runner_sram_complete ran it (this poll, or the main loop's drain at the
+     * start of the frame), so it is kept in a flag until this tick. */
+    if (s_sram_store_failed) { s_sram_store_failed = 0; s_sram_dirty_at = frame_num; }
     uint64_t h = sram_content_hash();
     if (h != s_sram_hash) {
         s_sram_hash     = h;
@@ -2310,10 +2325,13 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
 #if GENESIS_HAS_RECOMP_NET
         if(!genesis_netplay_sram_writes_allowed()){s_sram_dirty=0;return;}
 #endif
+        if(genesis_rb_load_torn())return;   /* held while torn; dirty stays set */
         if(s_sram_writer) {
             s_sram_io_pending=1;
             if(genesis_persist_submit_force(s_sram_writer,sram_buf())<0)runner_sram_complete(1);
         } else runner_sram_flush();
+        /* Still dirty with nothing in flight: that store failed. */
+        if (s_sram_dirty && !s_sram_io_pending) { s_sram_store_failed = 0; s_sram_dirty_at = frame_num; }
     }
 }
 
@@ -4758,7 +4776,13 @@ int main(int argc, char *argv[])
     uint32_t replay_rom_crc=s_original_rom_crc;
     /* --- Load input script (if requested) before the SDL window opens
      * so any parse error fails fast without a flash of black window. */
-    if (input_script_path) input_script_load(input_script_path);
+    if (input_script_path && !input_script_load(input_script_path)) {
+        /* Without its script the run would never reach the script's EXIT. */
+        fprintf(stderr, "input_script: '%s' was refused; not starting\n", input_script_path);
+        free(rom_buf);
+        free(rom_raw);
+        return 2;
+    }
 
     /* --- Load symbol table for crash reports ---
      * Look for `annotations_from_disasm.csv` adjacent to the ROM.
@@ -4891,6 +4915,13 @@ int main(int argc, char *argv[])
     /* Texture scaling filter (settings.ini / launcher): nearest vs bilinear. */
     SDL_SetHint(GENESIS_SDL_HINT_RENDER_SCALE_QUALITY, g_app_config.linear_filter ? "1" : "0");
 
+    /* settings.ini `renderer`: an SDL driver name overrides the defaults below
+     * (normal priority); SDL_RENDER_DRIVER in the environment still wins. */
+    const int renderer_explicit =
+        genesis_render_explicit(getenv("SDL_RENDER_DRIVER"), g_app_config.renderer);
+    if (genesis_render_explicit(NULL, g_app_config.renderer))
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, g_app_config.renderer, SDL_HINT_NORMAL);
+
 #ifdef _WIN32
     /* SDL's D3D9 copy presentation path produces uneven display intervals on
      * high-refresh desktops. Prefer D3D11's flip path. Default priority keeps
@@ -4913,6 +4944,9 @@ int main(int argc, char *argv[])
     if (!renderer) {
         renderer = GENESIS_SDL_CREATE_RENDERER(window, -1, GENESIS_SDL_RENDERER_ACCELERATED);
     }
+    /* A direct3d11 renderer on WARP (no 3D driver) presents slower than SDL's
+     * software renderer: switch unless the player chose a renderer. */
+    renderer = genesis_render_select(window, renderer, renderer_flags, renderer_explicit);
     if (!renderer) {
         fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError());
         return 1;

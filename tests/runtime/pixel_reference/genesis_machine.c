@@ -2,6 +2,13 @@
  * genesis_machine.c — clean-room own-backend scheduler (see genesis_machine.h).
  * Per-scanline frame loop driving the recompiled 68K (glue fiber), the superzazu
  * Z80, and our VDP, delivering V/H interrupts. Original implementation.
+ *
+ * Reference for indexed_machine_test.c: the scheduler with the direct ARGB row
+ * path, from before the indexed sink. Row fetch and sink calls stay frozen.
+ * Later intended timing changes are carried over by hand, so that the test
+ * compares presentation only: V-int 112 cycles into the first vblank line,
+ * H-int after its row, latched H-int, unconditional Z80 vblank INT, VDP write
+ * FIFO in the rollback image.
  */
 #include "genesis_machine.h"
 #ifdef GENESIS_Z80_RECOMP
@@ -148,6 +155,7 @@ uint32_t machine_z80_pc(void)
 /* glue.c hooks (recompiled-68K fiber + own-backend interrupt delivery). */
 extern void glue_run_game_chunk(uint32_t cycles);
 extern void glue_own_interrupt(int level, GVDP *vdp);
+extern int  glue_own_hint_service_latched(GVDP *vdp);
 extern int  glue_own_vint_service_latched(GVDP *vdp);  /* deliver a V-int latched while 68K IRQs were masked */
 
 /* ARGB palette cache: CRAM normal/shadow/highlight, the black-bar sentinel,
@@ -280,6 +288,7 @@ typedef struct MachineRbTail {
     uint32_t snd_line;
     uint32_t pending_stall;   /* VDP DMA stall owed to the 68K */
     uint32_t unlimited_sprites; /* game-set sprite-limit bypass (status flags) */
+    uint32_t fifo_backlog, fifo_time;   /* VDP write FIFO */
 } MachineRbTail;
 
 static void machine_scrub_pointers(GenesisMachine *m)
@@ -310,6 +319,7 @@ size_t machine_rb_save(void *dst, size_t cap)
     t.snd_line = (uint32_t)g_snd_line;
     t.pending_stall = gvdp_rb_pending_stall();
     t.unlimited_sprites = (uint32_t)gvdp_unlimited_sprites();
+    gvdp_rb_fifo(&t.fifo_backlog, &t.fifo_time);
     memcpy(o, &t, sizeof t);
     o += sizeof t;
 #ifdef GENESIS_Z80_RECOMP
@@ -338,6 +348,7 @@ int machine_rb_load(const void *src, size_t len)
     g_snd_line = t.snd_line;
     gvdp_rb_set_pending_stall(t.pending_stall);
     gvdp_set_unlimited_sprites((int)t.unlimited_sprites);
+    gvdp_rb_set_fifo(t.fifo_backlog, t.fifo_time);
 #ifdef GENESIS_Z80_RECOMP
     memcpy(&g_z80, i, sizeof g_z80);
     z80_recomp_mirror_to_interpreter(&g_machine.z80);
@@ -368,6 +379,7 @@ void machine_set_pad_type(int port, int six_button)
 #define LINES_TOTAL     262
 #define MASTER_PER_LINE 3420u
 #define M68K_PER_LINE   488u
+#define M68K_VINT_DELAY 112u
 #define Z80_PER_LINE    228u
 #define MASTER_PER_Z80  (MASTER_PER_LINE / Z80_PER_LINE)   /* 3420/228 = 15 master/Z80 cyc */
 
@@ -510,22 +522,29 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
         g_snd_line = (unsigned)line;   /* [SND-TRACE] */
         s_line_base = (uint32_t)line * MASTER_PER_LINE;
         s_z80_off   = 0;   /* 68K writes during the chunk below land at the line start */
+        gbus_hblank_mark_line(0);
 
         /* Advance the recompiled 68K ~one scanline (it parks at WaitForVBlank). */
-        glue_run_game_chunk(M68K_PER_LINE);
+        if (irq & GVDP_IRQ_VBLANK) {
+            glue_run_game_chunk(M68K_VINT_DELAY);
+            gbus_hblank_mark_line(M68K_VINT_DELAY);
+            glue_own_interrupt(6, &m->vdp);
+            glue_run_game_chunk(M68K_PER_LINE - M68K_VINT_DELAY);
+        } else
+            glue_run_game_chunk(M68K_PER_LINE);
 
         /* If a prior V-int was latched while the 68K had IRQs masked (e.g. a
          * move #$2700,sr screen transition), deliver it now that the chunk above
          * may have dropped the mask — keeps v_vblank_count in step with the
          * oracle instead of losing the masked V-int. */
         glue_own_vint_service_latched(&m->vdp);
+        glue_own_hint_service_latched(&m->vdp);
 
         /* Step the Z80 (SMPS driver) for its share of the line. */
         step_z80(m, Z80_PER_LINE);
 
-        /* Deliver interrupts to the 68K (and the Z80 at vblank). */
-        if (irq & GVDP_IRQ_HBLANK) glue_own_interrupt(4, &m->vdp);
-        if (irq & GVDP_IRQ_VBLANK) {
+        /* Deliver the Z80's vblank interrupt. */
+        if (irq & GVDP_IRQ_Z80) {
             /* Assert the Z80 vblank IRQ and LEAVE it pending — the Z80 takes it
              * on a later step_z80 (when IFF1 is enabled) and superzazu clears
              * int_pending on accept. The old code de-asserted immediately with
@@ -552,7 +571,6 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
 #else
             m->z80.int_pending = 1;   /* level-triggered vblank IRQ assert */
 #endif
-            glue_own_interrupt(6, &m->vdp);
         }
 
         /* Render + emit active scanlines. In interlace mode 2 each raster
@@ -588,6 +606,9 @@ void machine_run_frame_ex(GenesisScanlineSink sink, void *user,
                 }
             }
         }
+
+        /* IRQ4 follows the completed active scanline. */
+        if (irq & (GVDP_IRQ_HBLANK | GVDP_IRQ_HBLANK_PENDING)) glue_own_interrupt(4, &m->vdp);
 
         m->master_cycle += MASTER_PER_LINE;
     }

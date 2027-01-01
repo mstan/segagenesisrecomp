@@ -186,34 +186,149 @@ unsigned gamepad_order_for_instance(const char *guid, uint32_t instance)
     return 0;
 }
 
+int gamepad_identity_rank(const GamepadIdentity *want, const GamepadIdentity *cand)
+{
+    if (!want || !cand) return GAMEPAD_ID_NONE;
+    if (want->serial[0] && !strcmp(want->serial, cand->serial)) return GAMEPAD_ID_SERIAL;
+    if (!want->guid[0] || SDL_strcasecmp(want->guid, cand->guid)) return GAMEPAD_ID_NONE;
+    return want->name[0] && !strcmp(want->name, cand->name) ? GAMEPAD_ID_GUID_NAME : GAMEPAD_ID_GUID;
+}
+
+int gamepad_identity_pick(const GamepadIdentity *want, const GamepadIdentity *cand, int n)
+{
+    /* A serial names one pad. Otherwise the order counts every pad of the
+     * model, as in gamepad_instance_for_order; the name only redirects when
+     * the order-th pad carries another name and a pad with the name is
+     * attached. */
+    unsigned order = want && want->order ? want->order : 1;
+    int ordered = -1, named = -1;
+    for (int i = 0; i < n; ++i) {
+        const int rank = gamepad_identity_rank(want, &cand[i]);
+        if (rank == GAMEPAD_ID_SERIAL) return i;
+        if (rank == GAMEPAD_ID_NONE) continue;
+        if (--order == 0) ordered = i;
+        if (rank == GAMEPAD_ID_GUID_NAME && named < 0) named = i;
+    }
+    if (ordered >= 0 && want->name[0] && named >= 0 &&
+        gamepad_identity_rank(want, &cand[ordered]) != GAMEPAD_ID_GUID_NAME)
+        return named;
+    return ordered;
+}
+
+static void copy_text(char *dst, size_t size, const char *src)
+{
+    SDL_strlcpy(dst, src ? src : "", size);
+}
+
+/* SDL2 reads a serial only from an open controller. Opening is reference
+ * counted, so a pad already held by a port stays open. */
+static int identity_at(int index, int want_serial, GamepadIdentity *out)
+{
+    SDL_memset(out, 0, sizeof *out);
+    if (!SDL_IsGameController(index)) return 0;
+    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), out->guid, sizeof out->guid);
+    copy_text(out->name, sizeof out->name, SDL_GameControllerNameForIndex(index));
+    if (want_serial) {
+        SDL_GameController *c = SDL_GameControllerOpen(index);
+        if (c) {
+            copy_text(out->serial, sizeof out->serial, SDL_GameControllerGetSerial(c));
+            SDL_GameControllerClose(c);
+        }
+    }
+    return 1;
+}
+
+/* *EXACT is set when the pick is the remembered serial. */
+static uint32_t instance_for_identity(const PlayerInput *player, int *exact)
+{
+    enum { MAX_CANDIDATES = 16 };
+    GamepadIdentity want = {0}, cand[MAX_CANDIDATES];
+    int index[MAX_CANDIDATES], n = 0;
+    copy_text(want.guid, sizeof want.guid, player->gamepad_guid);
+    copy_text(want.name, sizeof want.name, player->gamepad_name);
+    copy_text(want.serial, sizeof want.serial, player->gamepad_serial);
+    want.order = player->gamepad_order;
+    for (int i = 0, count = SDL_NumJoysticks(); i < count && n < MAX_CANDIDATES; ++i)
+        if (identity_at(i, want.serial[0] != 0, &cand[n])) index[n++] = i;
+    const int pick = gamepad_identity_pick(&want, cand, n);
+    if (pick < 0) return 0;
+    *exact = gamepad_identity_rank(&want, &cand[pick]) == GAMEPAD_ID_SERIAL;
+    return instance_at(index[pick]);
+}
+
+/* The first time a port opens a pad of its remembered model, note that pad's
+ * serial and name so a later launch can tell identical models apart. A pad
+ * CHOSEN in this session (the title set gamepad_instance) replaces what was
+ * remembered: the old serial would take the seat back at the next launch. A pad
+ * the engine filled in for an absent one never does. */
+static void remember_identity(PlayerInput *player, unsigned port, int chosen)
+{
+    SDL_GameController *c = s_pad[port];
+    char guid[33];
+    if (!c || (!chosen && (player->gamepad_serial[0] || player->gamepad_name[0]))) return;
+    SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(c)), guid, sizeof guid);
+    if (SDL_strcasecmp(guid, player->gamepad_guid)) return;
+    copy_text(player->gamepad_name, sizeof player->gamepad_name, SDL_GameControllerName(c));
+    copy_text(player->gamepad_serial, sizeof player->gamepad_serial, SDL_GameControllerGetSerial(c));
+}
+
+static int open_instance(PlayerInput *player, unsigned port, uint32_t choice, int count)
+{
+    for (int i = 0; choice && i < count; ++i) {
+        if (instance_at(i) == choice && open_pad_at(i, port)) {
+            const int chosen = player->gamepad_instance == choice && player->gamepad_filled != choice;
+            player->gamepad_instance = choice;
+            if (!chosen) player->gamepad_filled = choice;
+            remember_identity(player, port, chosen);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int instance_held(uint32_t instance)
+{
+    for (int p = 0; instance && p < INPUT_MAX_PLAYERS; ++p)
+        if (s_pad[p] && (uint32_t)s_pad_jid[p] + 1u == instance) return 1;
+    return 0;
+}
+
 static void open_assigned_pads(void)
 {
     const int count = GP_DEVICE_COUNT();
-    /* Reserve selected physical pads before filling automatic ports. */
+    uint32_t choice[INPUT_MAX_PLAYERS] = {0};
+    int exact[INPUT_MAX_PLAYERS] = {0};
     for (unsigned port = 0; port < s_player_limit; ++port) {
-        PlayerInput *player = &g_input_map.p[port];
+        const PlayerInput *player = &g_input_map.p[port];
         if (!(player->device & INPUT_DEV_GAMEPAD) || !player->gamepad_guid[0] || s_pad[port])
             continue;
-        uint32_t choice = player->gamepad_instance;
-        if (!gamepad_order_for_instance(player->gamepad_guid, choice))
-            choice = gamepad_instance_for_order(player->gamepad_guid, player->gamepad_order);
-        for (int i = 0; choice && i < count; ++i) {
-            if (instance_at(i) == choice && open_pad_at(i, port)) {
-                player->gamepad_instance = choice;
-                break;
-            }
-        }
+        choice[port] = player->gamepad_instance;
+        exact[port] = gamepad_order_for_instance(player->gamepad_guid, choice[port]) != 0;
+        if (!exact[port])
+            choice[port] = player->gamepad_serial[0] || player->gamepad_name[0]
+                ? instance_for_identity(player, &exact[port])
+                : gamepad_instance_for_order(player->gamepad_guid, player->gamepad_order);
     }
+    /* Reserve selected physical pads before filling automatic ports: first the
+     * exact ones (a live instance or a remembered serial) on every port, then
+     * the name and order choices, so a fallback never takes a pad another
+     * port names exactly. */
+    for (int pass = 1; pass >= 0; --pass)
+        for (unsigned port = 0; port < s_player_limit; ++port)
+            if (choice[port] && exact[port] == pass && !s_pad[port])
+                open_instance(&g_input_map.p[port], port, choice[port], count);
     for (unsigned port = 0; port < s_player_limit; ++port) {
         PlayerInput *player = &g_input_map.p[port];
         if (!(player->device & INPUT_DEV_GAMEPAD) || !player->gamepad_guid[0] ||
-            !player->gamepad_instance || s_pad[port])
+            !(player->gamepad_instance || instance_held(choice[port])) || s_pad[port])
             continue;
-        /* A reconnected identical pad can have a new index. Leave devices
+        /* A reconnected identical pad can have a new index, and a chosen pad
+         * can be held by a port that named it exactly. Leave devices
          * assigned to the other ports in place and fill the vacancy. */
         for (int i = 0; i < count; ++i) {
             if (model_matches(i, player->gamepad_guid) && open_pad_at(i, port)) {
-                player->gamepad_instance = instance_at(i);
+                player->gamepad_instance = player->gamepad_filled = instance_at(i);
+                remember_identity(player, port, 0);
                 break;
             }
         }

@@ -11,7 +11,9 @@
 typedef struct Job {unsigned count;SDL_threadID owner,observed;} Job;
 static void count_job(void *context)
 {Job *j=(Job *)context;++j->count;j->observed=GENESIS_SDL_THREAD_ID();}
+#if GENESIS_ENGINE_WORKERS
 static void delayed_job(void *context){SDL_Delay(1);count_job(context);}
+#endif
 static void worker_lifetime(void)
 {
     Job j={0,GENESIS_SDL_THREAD_ID(),0};
