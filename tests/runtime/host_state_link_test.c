@@ -39,7 +39,7 @@
  * which then sets Windows Server 2003 (no FILE_ATTRIBUTE_TAG_INFO). */
 #define _WIN32_WINNT 0x0601
 #endif
-#include <SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,7 +211,7 @@ static void run_cases(void)
 
 int main(int argc,char **argv)
 {
-    CHECK(argc==2);CHECK(!SDL_Init(SDL_INIT_TIMER));
+    CHECK(argc==2);CHECK(!GENESIS_SDL_RC(SDL_Init(GENESIS_SDL_INIT_TIMER)));
     s_original_rom_crc=rom_crc32(g_rom,sizeof g_rom);s_original_rom_identity_valid=1;
     char base[400];CHECK(snprintf(base,sizeof base,"%s/host-state-link-XXXXXX",argv[1])<(int)sizeof base);
     CHECK(mkdtemp(base));
@@ -310,7 +310,7 @@ static void run_cases(void)
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==2);CHECK(!SDL_Init(SDL_INIT_TIMER));
+    CHECK(argc==2);CHECK(!GENESIS_SDL_RC(SDL_Init(GENESIS_SDL_INIT_TIMER)));
     s_original_rom_crc=rom_crc32(g_rom,sizeof g_rom);s_original_rom_identity_valid=1;
     for(const char *c=argv[1];*c;++c)CHECK((unsigned char)*c<0x80);   /* the slot path stays ASCII */
     CHECK(snprintf(slot,sizeof slot,"%s\\host-state-link-%lu",argv[1],(unsigned long)GetCurrentProcessId())<(int)sizeof slot-16);
