@@ -1,20 +1,23 @@
 """Build the native translators once for cross-compilation."""
 import os
 import shutil
+from recomp_build import build_command, configure_command
 from recomp_toolchain import cmake_compilers
 
 
 def build_host_tools(engine, build, cmake, jobs, run):
     host = build / 'host-tools'
-    common = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF']
-    def native_flags(name):
-        return common + (cmake_compilers(build=host / name) if os.name == 'nt' else [])
-
-    run([cmake, '-S', engine / 'recompiler', '-B', host / 'm68k', *native_flags('m68k')])
-    run([cmake, '--build', host / 'm68k', '--target', 'GenesisRecomp', 'M68kStepRecomp',
-         'M68kSpanRecomp', '--parallel', jobs])
-    run([cmake, '-S', engine / 'tools/z80', '-B', host / 'z80', *native_flags('z80')])
-    run([cmake, '--build', host / 'z80', '--target', 'GenesisZ80Recomp', '--parallel', jobs])
+    projects = [
+        ('m68k', engine / 'recompiler', ['GenesisRecomp', 'M68kStepRecomp', 'M68kSpanRecomp']),
+        ('z80', engine / 'tools/z80', ['GenesisZ80Recomp']),
+    ]
+    for name, source, targets in projects:
+        directory = host / name
+        flags = ['-DBUILD_TESTING=OFF']
+        if os.name == 'nt':
+            flags += cmake_compilers(build=directory)
+        run(configure_command(cmake, source, directory, flags, config='Release'))
+        run(build_command(cmake, directory, targets, jobs=jobs))
     suffix = '.exe' if os.name == 'nt' else ''
     binaries = host / 'bin'
     binaries.mkdir(exist_ok=True)
