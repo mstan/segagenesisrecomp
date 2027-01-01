@@ -20,3 +20,6 @@ add_subdirectory("${SDL2_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/SDL2")
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/sdl-include/SDL2")
 file(COPY "${SDL2_SOURCE_DIR}/include/" DESTINATION "${CMAKE_BINARY_DIR}/sdl-include/SDL2")
 set(SDL2_PARENT_INCLUDE_DIRS "${CMAKE_BINARY_DIR}/sdl-include")
+set(RECOMP_PLATFORM_ROOT "${_genesis_root}/external/shared-cores/recomp-platform-core" CACHE PATH "Shared platform provider")
+add_subdirectory("${RECOMP_PLATFORM_ROOT}"
+                 "${CMAKE_BINARY_DIR}/recomp-platform-core")

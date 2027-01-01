@@ -55,6 +55,8 @@ def main():
     ap.add_argument('--build-dir', required=True, type=Path)
     ap.add_argument('--platform', choices=('desktop','android'), default='desktop')
     ap.add_argument('--android-sdk', type=Path)
+    ap.add_argument('--android-qa', action='store_true',
+                    help='Install a locally signed Android candidate beside the player app')
     ap.add_argument('--android-mode', default='sonic3k')
     ap.add_argument('--android-abi', choices=('arm64-v8a','armeabi-v7a','x86_64'), default='arm64-v8a')
     ap.add_argument('--profile', choices=('quick', 'review', 'release'), default='quick')

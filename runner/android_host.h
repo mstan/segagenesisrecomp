@@ -2,10 +2,9 @@
 #define GENESIS_ANDROID_HOST_H
 #include <stddef.h>
 #if defined(__ANDROID__)
+#include <recomp_platform.h>
 int genesis_android_import(const char *const *args, size_t count, char *error, size_t capacity);
 #endif
-/* Android's touch pad belongs to gameplay; native launcher/menu touch stays free. */
-void genesis_android_set_gameplay(int available);
 #if defined(__ANDROID__) && RECOMP_LAUNCHER
 void genesis_android_register_document_picker(void);
 #endif
