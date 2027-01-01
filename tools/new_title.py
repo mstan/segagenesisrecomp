@@ -9,8 +9,12 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/shared-cores/recomp-platform-core'))
+from recomp_project import install_entry
 
 
 def create_bios_title(args, image, engine):
@@ -20,10 +24,9 @@ def create_bios_title(args, image, engine):
     args.directory.mkdir(parents=True, exist_ok=True)
     game = args.directory / 'game'
     game.mkdir()
-    template = (engine / 'templates/title/CMakeLists.txt.in').read_text(encoding='utf-8')
-    template = template.replace('${CMAKE_CURRENT_SOURCE_DIR}/segagenesisrecomp',
-        '${CMAKE_CURRENT_SOURCE_DIR}/external/segacdrecomp/external/segagenesisrecomp')
-    (args.directory / 'CMakeLists.txt').write_text(template, encoding='utf-8')
+    install_entry(args.directory, engine / 'templates/title/CMakeLists.txt.in',
+                  replacements={'${CMAKE_CURRENT_SOURCE_DIR}/segagenesisrecomp':
+                                '${CMAKE_CURRENT_SOURCE_DIR}/external/segacdrecomp/external/segagenesisrecomp'})
     cover = 'boxart' + args.cover.suffix.lower()
     shutil.copyfile(args.cover, args.directory / cover)
     digest = hashlib.sha256(image).hexdigest()
@@ -97,8 +100,7 @@ def main():
     args.directory.mkdir(parents=True,exist_ok=args.existing_empty_repository)
     game = args.directory / 'game'
     game.mkdir()
-    template = (engine / 'templates/title/CMakeLists.txt.in').read_text(encoding='utf-8')
-    (args.directory / 'CMakeLists.txt').write_text(template, encoding='utf-8', newline='\n')
+    install_entry(args.directory, engine / 'templates/title/CMakeLists.txt.in')
     cover = 'boxart' + args.cover.suffix.lower()
     shutil.copyfile(args.cover, args.directory / cover)
     crc = zlib.crc32(image) & 0xffffffff

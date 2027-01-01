@@ -23,7 +23,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import zipfile
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_archive import payload, write_entries
 
 from release.source_identity import verify_binary_quality
 
@@ -151,20 +152,14 @@ def main():
     out_dir = os.path.dirname(os.path.abspath(args.out))
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    with zipfile.ZipFile(args.out, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in allow:
-            arc = "LICENSE" if p == args.license else os.path.basename(p)
-            z.write(p, arc)
-        for src, arc in asset_files:
-            z.write(src, arc)
-
-    # 7) final audit of the produced zip; delete + fail if anything leaked
-    with zipfile.ZipFile(args.out) as z:
-        names = z.namelist()
+    files = [("LICENSE" if p == args.license else os.path.basename(p), p) for p in allow]
+    files.extend((arc, src) for src, arc in asset_files)
+    data = payload(files, notices=["LICENSE", os.path.basename(args.notices)])
+    names = list(data.hashes)
     leaked = [n for n in names if is_forbidden(n)]
     if leaked:
-        os.remove(args.out)
-        fail("forbidden files leaked into the zip; aborted:\n  " + "\n  ".join(leaked))
+        fail("forbidden archive names:\n  " + "\n  ".join(leaked))
+    write_entries(args.out, data, exclusive=False)
 
     print("OK: wrote " + args.out)
     for n in names:

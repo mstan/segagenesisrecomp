@@ -1,6 +1,6 @@
 """Assemble the shared software-only Clone Driver for a Genesis consumer."""
 from pathlib import Path
-import argparse, hashlib, json, platform, re, stat, struct, subprocess, urllib.parse, urllib.request
+import argparse, hashlib, json, platform, re, stat, struct, subprocess, sys, urllib.parse
 import runtime_tables
 
 SOURCE_COMMIT = '13ca55d1f9bf2268f440616404cc65a3b08a6ad6'
@@ -23,13 +23,13 @@ def fetch(cache, name, spec, repository, commit, offline):
     if offline:
         raise RuntimeError('Missing or damaged pinned input: ' + name)
     url = 'https://raw.githubusercontent.com/' + repository + '/' + commit + '/' + urllib.parse.quote(name, safe='/')
-    with urllib.request.urlopen(url, timeout=60) as stream:
-        data = stream.read(spec['size'] + 1)
-    if len(data) != spec['size'] or digest(data) != spec['sha256']:
-        raise RuntimeError('Pinned input identity mismatch: ' + name)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(data)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'external/shared-cores/recomp-platform-core'))
+    from recomp_toolchain import fetch_pinned
+    fetch_pinned(url, spec['sha256'], p, max_bytes=spec['size'])
+    if p.stat().st_size != spec['size']:
+        raise RuntimeError('Pinned input size mismatch: ' + name)
     return p
+
 
 def write(p, text):
     p.parent.mkdir(parents=True, exist_ok=True)

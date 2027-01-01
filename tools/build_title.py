@@ -16,6 +16,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_project import project_data
+from recomp_build import build_command, configuration, configure_command
 from recomp_toolchain import cmake_compilers, executable
 
 
@@ -43,7 +45,7 @@ def main():
     ap.add_argument('--android-abi', choices=('arm64-v8a','armeabi-v7a','x86_64'), default='arm64-v8a')
     ap.add_argument('--profile', choices=('quick', 'review', 'release'), default='quick')
     ap.add_argument('--execution', choices=('hle', 'lle', 'qa-stop'), default='hle')
-    ap.add_argument('--jobs', type=int, default=3)
+    ap.add_argument('--jobs', type=int, default=os.getenv('CMAKE_BUILD_PARALLEL_LEVEL') or 3)
     ap.add_argument('--cache-dir', type=Path, help='Shared engine/compiler cache (default: sibling engine-cache)')
     ap.add_argument('--engine', type=Path, help='Development engine checkout override')
     ap.add_argument('--input', action='append', default=[], metavar='NAME=PATH',
@@ -81,6 +83,7 @@ def main():
         os.environ[key] = str(scratch)
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     os.environ['XDG_CACHE_HOME'] = str(cache)
+    os.environ['CMAKE_BUILD_PARALLEL_LEVEL'] = str(args.jobs)
     os.environ['CCACHE_DIR'] = str(cache / 'ccache')
     try:
         git = str(executable('git'))
@@ -98,13 +101,11 @@ def main():
         run([git, 'clone', '--recursive', '--filter=blob:none', args.title, title])
     else:
         title = Path(args.title).resolve(strict=True)
-    manifest_path=title/'title.json'
-    manifest_data=json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
+    manifest_data = project_data(title, 'title.json', optional=True)
     if not args.prefix or not args.target:
-        manifest = title / 'title.json'
-        if not manifest.is_file():
+        if not manifest_data:
             ap.error('This legacy title needs --prefix and --target')
-        programs = json.loads(manifest.read_text(encoding='utf-8'))['programs']
+        programs = manifest_data['programs']
         if args.program:
             unknown = set(args.program) - {p['target'] for p in programs}
             if unknown:
@@ -131,8 +132,8 @@ def main():
         from build_android import build_android
         build_android(args, title, build, cache, roms)
         return
-    configure = [cmake, '-S', title, '-B', build, '-G', 'Ninja',
-        '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
+    configure = [
+        '-DBUILD_TESTING=OFF',
         '-DGENESIS_BUILD_PROFILE=' + args.profile,
         '-DGENESIS_EXECUTION_PROFILE=' + args.execution,
         '-DGENESIS_BUILD_TARGETS=' + ';'.join(args.target)]
@@ -165,8 +166,8 @@ def main():
             ap.error('The companion input preparer returned invalid CMake arguments')
         configure+=extra
     configure += args.cmake_arg
-    run(configure)
-    run([cmake, '--build', build, '--target', *args.target, '--parallel', str(args.jobs)])
+    run(configure_command(cmake, title, build, configure, config=configuration(args.profile)))
+    run(build_command(cmake, build, args.target, jobs=args.jobs))
 
 
 if __name__ == '__main__':
