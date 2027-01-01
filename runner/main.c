@@ -4745,7 +4745,13 @@ int main(int argc, char *argv[])
     uint32_t replay_rom_crc=s_original_rom_crc;
     /* --- Load input script (if requested) before the SDL window opens
      * so any parse error fails fast without a flash of black window. */
-    if (input_script_path) input_script_load(input_script_path);
+    if (input_script_path && !input_script_load(input_script_path)) {
+        /* Without its script the run would never reach the script's EXIT. */
+        fprintf(stderr, "input_script: '%s' was refused; not starting\n", input_script_path);
+        free(rom_buf);
+        free(rom_raw);
+        return 2;
+    }
 
     /* --- Load symbol table for crash reports ---
      * Look for `annotations_from_disasm.csv` adjacent to the ROM.
