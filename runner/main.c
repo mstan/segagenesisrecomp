@@ -1674,8 +1674,16 @@ static int save_state_file(const char *path)
     }
     if (state_needs_exec_image())
         return save_exec_image(resolved);
-    /* The machine writers take a FILE *: stage in tmpfile() (as host_state_load stages), then store the bytes. */
+    /* The machine writers take a FILE *: stage the state, then store the bytes. In memory where there is
+     * open_memstream: tmpfile() needs a /tmp, which the Switch's SD card and Android do not have. */
+#if defined(_WIN32) || (defined(__ANDROID_API__) && __ANDROID_API__ < 23)
+#define STATE_STAGED_IN_TMPFILE 1
     FILE *sf = tmpfile();
+#else
+    char *staged = NULL;
+    size_t staged_size = 0;
+    FILE *sf = open_memstream(&staged, &staged_size);
+#endif
     if (!sf) {
         fprintf(stderr, "[SAVE] could not stage the state for %s; previous state retained\n", resolved);
         return 0;
@@ -1689,10 +1697,16 @@ static int save_state_file(const char *path)
     ok = ok && ym2612_save_state(sf);
     ok = ok && psg_save_state(sf);
     ok = ok && fflush(sf) == 0 && !ferror(sf);
+#ifdef STATE_STAGED_IN_TMPFILE
     long size = ok ? ftell(sf) : -1;
     uint8_t *img = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
     ok = img && fseek(sf, 0, SEEK_SET) == 0 && fread(img, 1, (size_t)size, sf) == (size_t)size;
     fclose(sf);
+#else
+    ok = fclose(sf) == 0 && ok;   /* sets staged and staged_size; staged is allocated even when a write failed */
+    uint8_t *img = (uint8_t *)staged;
+    size_t size = staged_size;
+#endif
     ok = store_state_image(resolved, ok ? img : NULL, ok ? (size_t)size : 0);
     free(img);
     return ok;

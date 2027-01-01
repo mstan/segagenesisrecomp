@@ -37,7 +37,7 @@ point), "exec" the GROWNS3 execution image (every title without one).
 
 No case may leave a temporary file. Windows runs the baselines, the writer
 failure and, when the account may create symbolic links, the link cases; the
-file-size limit is POSIX only.
+file-size limit is POSIX only. Off Windows tmpfile() fails in every case.
 """
 import argparse
 import ctypes
@@ -102,6 +102,10 @@ static size_t genesis_rb_bound(void) { return 2 * STATE_BLOB; }
 static size_t genesis_rb_save(void *d, size_t cap) { memset(d, g_fill, cap); return cap; }
 static int genesis_rb_load(const void *d, size_t n) { (void)d; (void)n; return 0; }   /* load_exec_image, cut along */
 
+#ifndef _WIN32
+/* The Switch's SD card and Android have no /tmp: a save must not need tmpfile(). */
+#define tmpfile() ((errno = ENOENT), (FILE *)NULL)
+#endif
 #include "state_cut.inc"
 
 int main(int argc, char **argv)
