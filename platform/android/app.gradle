@@ -137,7 +137,8 @@ android {
 
         minifyEnabled false
         if (qa) {
-            applicationIdSuffix '.qa'
+            applicationIdSuffix '.platformqa'
+            manifestPlaceholders.gameTitle = g.title + ' Platform QA'
             signingConfig signingConfigs.debug
         } else if (signing != null) signingConfig signingConfigs.production
     }

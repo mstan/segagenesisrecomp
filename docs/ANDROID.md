@@ -31,7 +31,7 @@ The command builds all host translators, downloads checksum-verified Gradle
 `<build-dir>/gradle/outputs/apk`. The default quick/debug app uses a separate
 `.qa` application ID. It preserves the installed player application's data. Use
 `--profile release --android-qa` for optimized device review. This keeps
-the separate .qa ID and uses local debug signing with Release native code.
+a separate .platformqa ID and uses local test signing with Release native code.
 Set build, cache and temporary directories to the desired non-system drive.
 Java, Gradle, Android, Python and compiler outputs use those task directories.
 
