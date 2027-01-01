@@ -107,5 +107,5 @@ def build_android(args, title, build, cache, roms):
          '-PgenesisCmake=' + cmake, '-PgenesisCmakeVersion=' + cmake_version,
          '-PgenesisExecution=' + args.execution,
          '-PgenesisAbis=' + args.android_abi, '-PgenesisMode=' + args.android_mode,
-         '-PgenesisQa=' + ('false' if args.profile == 'release' else 'true'),
+         '-PgenesisQa=' + ('false' if args.profile == 'release' and not args.android_qa else 'true'),
          'assembleRelease' if args.profile == 'release' else 'assembleDebug'])

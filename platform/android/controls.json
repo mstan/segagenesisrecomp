@@ -1,0 +1,12 @@
+[
+  {"label":"Up", "key":"KEYCODE_DPAD_UP", "x":0.16, "y":0.57},
+  {"label":"Down", "key":"KEYCODE_DPAD_DOWN", "x":0.16, "y":0.91},
+  {"label":"Left", "key":"KEYCODE_DPAD_LEFT", "x":0.065, "y":0.74},
+  {"label":"Right", "key":"KEYCODE_DPAD_RIGHT", "x":0.255, "y":0.74},
+  {"label":"A", "key":"KEYCODE_Z", "x":0.735, "y":0.86},
+  {"label":"B", "key":"KEYCODE_X", "x":0.835, "y":0.76},
+  {"label":"C", "key":"KEYCODE_C", "x":0.935, "y":0.66},
+  {"label":"Start", "key":"KEYCODE_ENTER", "x":0.50, "y":0.90, "width":1.45},
+  {"label":"Menu", "menu":true, "x":0.09, "y":0.11, "width":1.5},
+  {"label":"Touch controls", "toggle":true, "x":0.865, "y":0.11, "width":2.65}
+]

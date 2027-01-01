@@ -13,6 +13,8 @@ def signingPath = providers.gradleProperty('genesisSigningProperties')
     .orElse(providers.environmentVariable('GENESIS_SIGNING_PROPERTIES'))
 def signing = null
 def signingStore = null
+if (qa && providers.gradleProperty('recompSigningProperties').isPresent())
+    throw new GradleException('Production signing requires genesisQa=false')
 if (signingPath.isPresent()) {
     if (qa) throw new GradleException('Production signing requires genesisQa=false')
     def propertiesFile = file(signingPath.get())
@@ -58,6 +60,7 @@ tasks.register('stagePublicAssets', Sync) {
     from(new File(engine,'external/shared-cores/recomp-persistence-core/third_party/zlib/LICENSE')) {
         into 'payload/notices'; rename { 'ZLIB-LICENSE.txt' }
     }
+    from(new File(engine,'external/shared-cores/recomp-platform-core/LICENSE')) { into 'payload/notices'; rename { 'PLATFORM-LICENSE.txt' } }
     from(new File(sdl,'LICENSE.txt')) { into 'payload/notices'; rename { 'SDL2-LICENSE.txt' } }
     [
         'runner/external/ymfm/LICENSE', 'runner/external/superzazu/LICENSE',
@@ -75,18 +78,20 @@ tasks.register('stagePublicAssets', Sync) {
     }
     from(new File(g.gameRoot,'docs/CLONE_DRIVER_NOTICES.txt')) { into 'payload/notices' }
 }
+def platform = new File(engine, 'external/shared-cores/recomp-platform-core')
+ext.recompApp = [
+    platformRoot: platform, nativeBuildRoot: nativeRoot, sdlRoot: sdl,
+    namespace: 'org.genesisrecompiled', applicationId: g.applicationId,
+    versionCode: g.versionCode, versionName: g.version, title: g.title,
+    target: g.target, icon: g.icon, abis: abis, cmake: new File(g.gameRoot, 'CMakeLists.txt'),
+    cmakeVersion: providers.gradleProperty('genesisCmakeVersion').get(),
+    manifest: new File(engine, 'platform/android/AndroidManifest.xml'),
+    pad: new File(engine, 'platform/android/controls.json')
+]
+apply from: new File(platform, 'android/application.gradle')
+
 android {
-    namespace 'org.genesisrecompiled'
-    compileSdk 35
-    ndkVersion '27.1.12297006'
     defaultConfig {
-        applicationId g.applicationId + (qa ? '.qa' : '')
-        minSdk 24
-        targetSdk 35
-        ndk { abiFilters(*abis) }
-        versionCode g.versionCode
-        versionName g.version
-        manifestPlaceholders = [gameTitle:g.title, gameIcon:g.icon ?: '@android:drawable/sym_def_app_icon']
         buildConfigField 'String','GAME_TITLE','"'+g.title+'"'
         buildConfigField 'String','ROM_CRC','"'+g.romCrc+'"'
         buildConfigField 'int','ROM_SIZE',g.romSize.toString()
@@ -94,9 +99,7 @@ android {
         buildConfigField 'String','NATIVE_LIBRARY','"'+g.target+'"'
         buildConfigField 'String','IMPORT_MODULE','"'+g.importModule+'"'
         externalNativeBuild.cmake {
-            arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
-                "-DSDL2_SOURCE_DIR=${posix(sdl)}",
-                "-DGENESIS_RECOMP_ROOT=${posix(engine)}", "-DRECOMP_UI_ROOT=${posix(ui)}",
+            arguments "-DGENESIS_RECOMP_ROOT=${posix(engine)}", "-DRECOMP_UI_ROOT=${posix(ui)}",
                 "-DGENESIS_RECOMPILER_EXE=${posix(new File(host,'GenesisRecomp'+suffix))}",
                 "-DGENESIS_M68K_STEP_RECOMPILER_EXE=${posix(new File(host,'M68kStepRecomp'+suffix))}",
                 "-DGENESIS_M68K_SPAN_RECOMPILER_EXE=${posix(new File(host,'M68kSpanRecomp'+suffix))}",
@@ -107,10 +110,8 @@ android {
                 "-DGENESIS_ANDROID_TARGET=${g.target}",
                 '-DBUILD_TESTING=OFF',
                 '-DGENESIS_EXECUTION_PROFILE='+providers.gradleProperty('genesisExecution').orElse('hle').get(),
-                '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-Wno-dev'
-            abiFilters(*abis)
-            targets g.target
-            arguments '-DCMAKE_JOB_POOLS=genesis_compile=3;genesis_link=1',
+                '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-Wno-dev'
+            arguments "-DCMAKE_JOB_POOLS=genesis_compile=${gradle.startParameter.maxWorkerCount};genesis_link=1",
                 '-DCMAKE_JOB_POOL_COMPILE=genesis_compile', '-DCMAKE_JOB_POOL_LINK=genesis_link'
             if (providers.gradleProperty('genesisPython').isPresent()) {
                 arguments "-DPython3_EXECUTABLE=${posix(file(providers.gradleProperty('genesisPython').get()))}"
@@ -118,7 +119,6 @@ android {
         }
     }
     buildFeatures.buildConfig true
-    packagingOptions.jniLibs.useLegacyPackaging = true
     signingConfigs {
         if (signing != null) {
             production {
@@ -136,19 +136,14 @@ android {
         externalNativeBuild.cmake.arguments '-DGENESIS_BUILD_PROFILE=release'
 
         minifyEnabled false
-        if (signing != null) signingConfig signingConfigs.production
-    }
-    externalNativeBuild.cmake {
-        path new File(g.gameRoot,'CMakeLists.txt')
-        version providers.gradleProperty('genesisCmakeVersion').get()
-        if (providers.gradleProperty('genesisNativeBuildRoot').isPresent()) {
-            buildStagingDirectory file(providers.gradleProperty('genesisNativeBuildRoot').get())
-        }
+        if (qa) {
+            applicationIdSuffix '.qa'
+            signingConfig signingConfigs.debug
+        } else if (signing != null) signingConfig signingConfigs.production
     }
     sourceSets.main {
-        manifest.srcFile new File(engine,'platform/android/AndroidManifest.xml')
-        java.srcDirs = [new File(engine,'platform/android/java'),new File(sdl,'android-project/app/src/main/java')]
-        assets.srcDirs = [payload]
+        java.srcDir new File(engine,'platform/android/java')
+        assets.srcDir payload
         res.srcDirs = [layout.buildDirectory.dir('generated/titleIconResources')] + (g.resourceRoot ? [g.resourceRoot] : [])
     }
 }
@@ -173,12 +168,24 @@ tasks.register('stageTitleIcon', Sync) {
 tasks.named('preBuild').configure { dependsOn 'stageTitleIcon' }
 tasks.named('stagePublicAssets').configure {
     from(new File(g.gameRoot, 'tools')) {
-        g.importFiles.each { include it }
+        // Keep this filter on the converter's child CopySpec. An unqualified
+        // include inside each can filter every input on the parent Sync task.
+        include(g.importFiles as List)
         into 'content-converter/tools'
     }
     from(new File(engine, 'tools/segacd')) {
         include 'disc_image.py', 'owned_media.py', 'sgcd_owned_extract.py'
         into 'content-converter/tools/segacd'
+    }
+}
+tasks.named('stagePublicAssets').configure {
+    doLast {
+        def root = payload.get().asFile
+        ['assets/fonts/LatoLatin-Regular.ttf', 'assets/img/' + file(g.boxart).name,
+         'notices/PLATFORM-LICENSE.txt', 'notices/GAME-LICENSE.md'].each { name ->
+            if (!new File(root, 'payload/' + name).isFile())
+                throw new GradleException("Android launcher input missing: $name")
+        }
     }
 }
 // A release APK must never consume native libraries from a quick tree.

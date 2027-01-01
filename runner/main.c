@@ -4102,7 +4102,6 @@ int main(int argc, char *argv[])
     }
 #endif
 #if defined(__ANDROID__)
-    genesis_android_set_gameplay(0);
     SDL_SetHint(SDL_HINT_ORIENTATIONS,"LandscapeLeft LandscapeRight");
 #endif
     input_map_init_defaults();   /* today's mapping; app_config_load may override */
@@ -4731,6 +4730,10 @@ int main(int argc, char *argv[])
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+#if defined(__ANDROID__)
+    RpHost platform_host;
+    rp_init(&platform_host, (RpCallbacks){0});
+#endif
     gamepad_init_players(g_game_spec.logical_players);
 
     /* Every Genesis game uses a clean title. Backend/build/debug-port identity
@@ -5363,6 +5366,9 @@ session_begin:;
         int pause_request = 0;   /* Local change: ESC menu */
         SDL_Event ev;
         while (window_poll_event(&ev)) {
+#if defined(__ANDROID__)
+            rp_event(&platform_host, &ev);
+#endif
             if(ev.type==SDL_RENDER_TARGETS_RESET||ev.type==SDL_RENDER_DEVICE_RESET) {
                 genesis_hd_gpu_destroy(hd_gpu);hd_gpu=NULL;hd_checked=0;
                 SDL_DestroyTexture(s_load_hold_texture);s_load_hold_texture=NULL;
@@ -5511,6 +5517,9 @@ session_begin:;
             }
         }
 
+#if defined(__ANDROID__)
+        if (!rp_poll(&platform_host)) { running = 0; window_close_requested = 1; }
+#endif
         if (!running) break; /* Close must not execute another game/render tick. */
         gamepad_retry_open();   /* Local change: pads refused at startup */
         cursor_autohide_update(window, NULL);   /* Local change */
@@ -5597,7 +5606,9 @@ session_begin:;
 
 #if RECOMP_LAUNCHER
         input_set_gameplay_blocked(recomp_runtime_ui_is_open(s_runtime_ui.ui));
-        genesis_android_set_gameplay(!recomp_runtime_ui_is_open(s_runtime_ui.ui) && !genesis_local_states_is_open());
+#if defined(__ANDROID__)
+        rp_gameplay(&platform_host, !recomp_runtime_ui_is_open(s_runtime_ui.ui) && !genesis_local_states_is_open());
+#endif
 #endif
 
         /* LB saves immediately. RB starts a continuous hold to load slot 1;
