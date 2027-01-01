@@ -17,13 +17,12 @@ import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
 from recomp_windows import windows_closure
-from recomp_archive import write_zip
+from recomp_archive import stage_payload, write_entries, write_tar_gz
 
 from title_resources import (GENESIS_FEEDBACK_ACCESSORIES, digest, feedback_accessories, safe_name,
                              is_link, resources, resource_path)
@@ -449,26 +448,16 @@ def check_feedback_accessories(payload: dict[str, Path], accessories: tuple[str,
                          ', '.join(shipped))
 
 
-def write_archive(stage: Path, output: Path, kind: str) -> None:
+def write_archive(stage: Path, output: Path, kind: str, *, version="", sources=None) -> None:
     files = sorted(p for p in stage.rglob('*') if p.is_file())
     if any(is_link(p) for p in stage.rglob('*')):
         raise ValueError('Package stage contains a link or reparse point')
-    expected = {safe_name(p.relative_to(stage).as_posix()): digest(p) for p in files}
+    data = stage_payload(stage, files=[safe_name(p.relative_to(stage).as_posix()) for p in files],
+                         version=version, sources=sources, notices=['LICENSE', 'THIRD-PARTY-LICENSES.md'])
     if kind == 'zip':
-        write_zip(stage, output, hashes=expected, level=9, exclusive=False)
-        return
+        write_entries(output, data, level=9, exclusive=False)
     else:
-        with tarfile.open(output, 'w:gz', compresslevel=9) as archive:
-            for path in files:
-                info = archive.gettarinfo(str(path), path.relative_to(stage).as_posix())
-                info.uid = info.gid = 0
-                info.uname = info.gname = ''
-                with path.open('rb') as stream:
-                    archive.addfile(info, stream)
-        with tarfile.open(output, 'r:gz') as archive:
-            actual = {entry.name: hashlib.sha256(archive.extractfile(entry).read()).hexdigest() for entry in archive if entry.isfile()}
-    if actual != expected:
-        raise ValueError('Archive content does not match the checked release stage')
+        write_tar_gz(output, data, level=9, exclusive=False, numeric_owner=True)
 
 
 def appimage(stage: Path, work: Path, output: Path, program: dict, roots: dict) -> None:
@@ -1361,7 +1350,7 @@ def _package(args, checks, report, build, manifest, output, work) -> int:
         if kind == 'appimage':
             appimage(stage, work, pending, programs[0], roots)
         else:
-            write_archive(stage, pending, kind)
+            write_archive(stage, pending, kind, version=record['version'], sources=public)
         archive_sha = digest(pending)
         os.replace(pending, output)
         (reports / (output.name + '.sha256')).write_text(archive_sha + '  ' + output.name + '\n', encoding='ascii')
