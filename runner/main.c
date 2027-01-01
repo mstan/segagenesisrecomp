@@ -1854,6 +1854,7 @@ static uint64_t s_sram_hash      = 0;  /* last-seen content hash */
 static int      s_sram_dirty     = 0;  /* content changed since last flush */
 static uint32_t s_sram_dirty_at  = 0;  /* frame the pending change was seen */
 static GenesisPersistWriter *s_sram_writer;
+static int s_sram_store_failed;   /* a background store failed; the autosave tick restarts its wait */
 static int s_sram_io_pending;
 
 /* SRAM storage source: the own backend keeps cartridge SRAM in the own bus
@@ -1911,7 +1912,7 @@ static void runner_sram_complete(int wait)
     int ok=wait?genesis_persist_wait(s_sram_writer):genesis_persist_poll(s_sram_writer);
     if(!ok) {
         (void)genesis_persist_destroy(s_sram_writer);s_sram_writer=NULL;
-        s_sram_io_pending=0;s_sram_dirty=1;
+        s_sram_io_pending=0;s_sram_dirty=1;s_sram_store_failed=1;
         fprintf(stderr,"[SRAM] atomic flush failed; previous save retained, retry pending: %s\n",s_sram_path);
     }
 }
@@ -2278,6 +2279,11 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
      * started a second job that nothing polled. Submit only when none is in
      * flight. */
     runner_sram_complete(0);
+    /* A failed store waits the settle delay again before the next try, instead
+     * of a synchronous store per frame. The failure is seen by whichever
+     * runner_sram_complete ran it (this poll, or the main loop's drain at the
+     * start of the frame), so it is kept in a flag until this tick. */
+    if (s_sram_store_failed) { s_sram_store_failed = 0; s_sram_dirty_at = frame_num; }
     uint64_t h = sram_content_hash();
     if (h != s_sram_hash) {
         s_sram_hash     = h;
@@ -2292,6 +2298,8 @@ static void runner_sram_autosave_tick(uint32_t frame_num)
             s_sram_io_pending=1;
             if(genesis_persist_submit_force(s_sram_writer,sram_buf())<0)runner_sram_complete(1);
         } else runner_sram_flush();
+        /* Still dirty with nothing in flight: that store failed. */
+        if (s_sram_dirty && !s_sram_io_pending) { s_sram_store_failed = 0; s_sram_dirty_at = frame_num; }
     }
 }
 
