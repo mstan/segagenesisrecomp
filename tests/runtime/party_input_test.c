@@ -1,5 +1,5 @@
 #define SDL_MAIN_HANDLED
-#include <SDL2/SDL.h>
+#include "../../runner/sdl_compat.h"
 #include "input_map.h"
 #include "gamepad.h"
 #include "app_config.h"

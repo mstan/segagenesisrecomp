@@ -1,6 +1,6 @@
 #include "host_wait.h"
 #define SDL_MAIN_HANDLED
-#include <SDL2/SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdio.h>
 
 int main(void)

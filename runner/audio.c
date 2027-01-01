@@ -1,6 +1,6 @@
 #include "audio.h"
 #include "host_stream.h"
-#include <SDL2/SDL.h>
+#include "sdl_compat.h"
 #include <stdio.h>
 #include <string.h>
 

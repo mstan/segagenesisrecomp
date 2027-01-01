@@ -39,7 +39,7 @@
  * which then sets Windows Server 2003 (no FILE_ATTRIBUTE_TAG_INFO). */
 #define _WIN32_WINNT 0x0601
 #endif
-#include <SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

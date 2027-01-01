@@ -1,7 +1,7 @@
 /* Exercise the production save envelope and writer with deterministic storage
  * stalls/failures. The tiny adapter makes guest mutation observable. */
 #define SDL_MAIN_HANDLED
-#include <SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

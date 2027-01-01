@@ -6,7 +6,6 @@
 #include <dxgi.h>
 #endif
 #include "render_adapter_sdl.h"
-#include <SDL2/SDL_system.h>
 #include <stdio.h>
 #include <string.h>
 

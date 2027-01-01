@@ -2,7 +2,7 @@ set(_aw_root "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(_aw_runner "${_aw_root}/runner")
 set(_aw_ymfm "${_aw_runner}/external/ymfm/src")
 enable_language(CXX)
-find_package(SDL2 REQUIRED CONFIG)
+genesisrecomp_find_sdl()
 add_library(audio_work_original OBJECT
     "${CMAKE_CURRENT_LIST_DIR}/work_reference/mixer_wrapper.c"
     "${_aw_runner}/audio/event_queue.c"
@@ -31,7 +31,7 @@ add_executable(audio_work_test "${CMAKE_CURRENT_LIST_DIR}/audio_work_test.cpp"
 target_compile_features(audio_work_test PRIVATE c_std_11 cxx_std_17)
 target_include_directories(audio_work_test PRIVATE "${_aw_runner}" "${_aw_runner}/include" "${_aw_runner}/audio" "${_aw_ymfm}")
 target_compile_definitions(audio_work_test PRIVATE GENESIS_ENGINE_WORKERS=1 GENESIS_FM_BLOCK_SAMPLES=1 GENESIS_PSG_SILENT_SPANS=1)
-target_link_libraries(audio_work_test PRIVATE SDL2::SDL2)
+genesisrecomp_target_sdl(audio_work_test)
 if(MSVC)
     target_compile_definitions(audio_work_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(audio_work_original PRIVATE _CRT_SECURE_NO_WARNINGS)

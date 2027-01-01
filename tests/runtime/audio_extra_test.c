@@ -1,7 +1,7 @@
 /* Exercise the production mixer, generated WAV tap and callback lifecycle
  * under a dummy SDL device; no speaker output or game data is needed. */
 #define SDL_MAIN_HANDLED
-#include <SDL2/SDL.h>
+#include "../../runner/sdl_compat.h"
 #include "audio.h"
 #include <stdio.h>
 #include <stdlib.h>
