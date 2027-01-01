@@ -136,6 +136,13 @@ target_include_directories(fm_block_test PRIVATE "${_ymfm}"
 target_compile_definitions(fm_block_test PRIVATE GENESIS_FM_BLOCK_SAMPLES=1)
 add_test(NAME fm_block COMMAND fm_block_test)
 
+add_executable(fm_reset_test runtime/fm_reset_test.cpp "${_fm_wrapper}"
+    "${_ymfm}/ymfm_opn.cpp" "${_ymfm}/ymfm_ssg.cpp"
+    "${_ymfm}/ymfm_adpcm.cpp" "${_ymfm}/ymfm_pcm.cpp")
+target_include_directories(fm_reset_test PRIVATE "${_ymfm}"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner")
+add_test(NAME fm_reset COMMAND fm_reset_test)
+
 add_executable(audio_filter_test runtime/audio_filter_test.cpp
     "${_fm_wrapper}" "${_psg_wrapper}"
     "${CMAKE_CURRENT_LIST_DIR}/../runner/audio/mixer.c"
