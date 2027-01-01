@@ -1591,34 +1591,39 @@ static uint64_t state_session_token(void)
     return token;
 }
 
+/* The two state formats below are built in memory and then stored with the battery save's atomic store
+ * (runner_sram_store, below): a temporary file beside the real file, then a rename. A save that fails part-way
+ * (a full disk, a removed card) keeps the slot's previous state, and a slot that is a symbolic link keeps its
+ * link, as fopen(path, "wb") followed it before. The state_size path does the same in host_state.h. */
+static int runner_sram_store(const char *path, const void *data, size_t n);
+
+static int store_state_image(const char *resolved, const void *data, size_t n)
+{
+    int ok = data && runner_sram_store(resolved, data, n);
+    if (ok)
+        fprintf(stderr, "[SAVE] saved %s\n", resolved);
+    else
+        fprintf(stderr, "[SAVE] failed while writing %s; previous state retained\n", resolved);
+    return ok;
+}
+
 static int save_exec_image(const char *resolved)
 {
+    enum { HEAD = sizeof(OWN_SAVE_MAGIC_EXEC) + 2 * sizeof(uint64_t) };
     size_t cap = genesis_rb_bound();
-    uint8_t *img = (uint8_t *)malloc(cap);
-    size_t len = img ? genesis_rb_save(img, cap) : 0;
+    uint8_t *img = (uint8_t *)malloc(HEAD + cap);
+    size_t len = img ? genesis_rb_save(img + HEAD, cap) : 0;
     if (!len) {
         free(img);
         fprintf(stderr, "[SAVE] could not capture the game state for %s\n", resolved);
         return 0;
     }
-    FILE *sf = fopen(resolved, "wb");
-    if (!sf) {
-        free(img);
-        fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
-        return 0;
-    }
     uint64_t token = state_session_token(), n = (uint64_t)len;
-    int ok = fwrite(OWN_SAVE_MAGIC_EXEC, 1, sizeof(OWN_SAVE_MAGIC_EXEC), sf) == sizeof(OWN_SAVE_MAGIC_EXEC);
-    ok = ok && fwrite(&token, 1, sizeof token, sf) == sizeof token;
-    ok = ok && fwrite(&n, 1, sizeof n, sf) == sizeof n;
-    ok = ok && fwrite(img, 1, len, sf) == len;
-    ok = ok && !ferror(sf);
-    fclose(sf);
+    memcpy(img, OWN_SAVE_MAGIC_EXEC, sizeof(OWN_SAVE_MAGIC_EXEC));
+    memcpy(img + sizeof(OWN_SAVE_MAGIC_EXEC), &token, sizeof token);
+    memcpy(img + sizeof(OWN_SAVE_MAGIC_EXEC) + sizeof token, &n, sizeof n);
+    int ok = store_state_image(resolved, img, HEAD + len);
     free(img);
-    if (ok)
-        fprintf(stderr, "[SAVE] saved %s\n", resolved);
-    else
-        fprintf(stderr, "[SAVE] failed while writing %s\n", resolved);
     return ok;
 }
 
@@ -1669,9 +1674,10 @@ static int save_state_file(const char *path)
     }
     if (state_needs_exec_image())
         return save_exec_image(resolved);
-    FILE *sf = fopen(resolved, "wb");
+    /* The machine writers take a FILE *: stage in tmpfile() (as host_state_load stages), then store the bytes. */
+    FILE *sf = tmpfile();
     if (!sf) {
-        fprintf(stderr, "[SAVE] failed to open %s\n", resolved);
+        fprintf(stderr, "[SAVE] could not stage the state for %s; previous state retained\n", resolved);
         return 0;
     }
 
@@ -1682,13 +1688,13 @@ static int save_state_file(const char *path)
     ok = ok && machine_save_state(sf);
     ok = ok && ym2612_save_state(sf);
     ok = ok && psg_save_state(sf);
-    ok = ok && !ferror(sf);
+    ok = ok && fflush(sf) == 0 && !ferror(sf);
+    long size = ok ? ftell(sf) : -1;
+    uint8_t *img = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
+    ok = img && fseek(sf, 0, SEEK_SET) == 0 && fread(img, 1, (size_t)size, sf) == (size_t)size;
     fclose(sf);
-
-    if (ok)
-        fprintf(stderr, "[SAVE] saved %s\n", resolved);
-    else
-        fprintf(stderr, "[SAVE] failed while writing %s\n", resolved);
+    ok = store_state_image(resolved, ok ? img : NULL, ok ? (size_t)size : 0);
+    free(img);
     return ok;
 }
 
@@ -1988,7 +1994,13 @@ static int runner_sram_store(const char *path, const void *data, size_t n)
     }
     return 0;
 #else
-    if (!host_link_win_linked(path)) return genesis_atomic_file_store(path, data, n);
+    if (!host_link_win_linked(path)) {
+        /* The store takes UTF-8; path is in the A functions' code page (init_exe_dir's GetModuleFileNameA). */
+        char *utf8 = genesis_native_path_to_utf8(path);
+        int ok = utf8 && genesis_atomic_file_store(utf8, data, n);
+        free(utf8);
+        return ok;
+    }
     char *real = host_link_win_target(path);
     if (!real) {
         fprintf(stderr, "[SRAM] %s is a link whose target cannot be reached; not stored\n", path);
