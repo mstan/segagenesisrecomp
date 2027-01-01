@@ -143,13 +143,22 @@ endfunction()
 # generator expressions have no value at configure time, so they are ignored.
 function(_genesisrecomp_sdl_link_versions out links)
     set(found "")
+    # An optional target that does not exist links nothing.
+    while(links MATCHES "\\$<TARGET_NAME_IF_EXISTS:([^$<>]*)>")
+        set(expression "${CMAKE_MATCH_0}")
+        set(optional "${CMAKE_MATCH_1}")
+        if(NOT TARGET "${optional}")
+            set(optional "")
+        endif()
+        string(REPLACE "${expression}" "${optional}" links "${links}")
+    endwhile()
     # Unwrap the expressions that always link their content, innermost first,
     # then drop the rest.
     set(before "")
     while(NOT links STREQUAL before)
         set(before "${links}")
         string(REGEX REPLACE
-            "\\$<(1|LINK_ONLY|LINK_LIBRARY|LINK_GROUP|BUILD_INTERFACE|BUILD_LOCAL_INTERFACE|TARGET_NAME|TARGET_NAME_IF_EXISTS|TARGET_FILE|TARGET_LINKER_FILE):([^$<>]*)>"
+            "\\$<(1|LINK_ONLY|LINK_LIBRARY|LINK_GROUP|BUILD_INTERFACE|BUILD_LOCAL_INTERFACE|TARGET_NAME|TARGET_FILE|TARGET_LINKER_FILE):([^$<>]*)>"
             "\\2" links "${links}")
     endwhile()
     string(GENEX_STRIP "${links}" links)
