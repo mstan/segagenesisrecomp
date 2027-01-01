@@ -63,6 +63,7 @@ HARNESS = r'''
 #include <time.h>
 #include <unistd.h>
 #include "host_atomic_file.h"
+#include "host_link.h"
 #include "persist_writer.h"
 
 #define GENESIS_HAS_RECOMP_NET 0

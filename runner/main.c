@@ -56,6 +56,7 @@ static void switch_display(void *context, RpDisplay mode)
 #include "host_stream.h"
 #include "persist_writer.h"
 #include "host_atomic_file.h"
+#include "host_link.h"        /* a linked save file or state slot */
 #include "audio.h"
 #include "host_timing.h"
 #include "cosim.h"
@@ -1930,44 +1931,7 @@ static void runner_sram_complete(int wait)
  * through the link, as above. The residual window is the time between that lstat and the rename (two system calls,
  * no I/O between them): a link made inside it is still
  * replaced. Windows: the tag check runs before genesis_atomic_file_store, so its window is the whole store. */
-#ifdef _WIN32
-/* 1 when path is a symbolic link or junction, or its reparse tag cannot be read; 0 when absent or not openable
- * (fopen or the store decides, as before) or another kind of file (cloud-files placeholders included). */
-static int runner_sram_win_linked(const char *path)
-{
-    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    FILE_ATTRIBUTE_TAG_INFO ti;
-    int linked = !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof ti) ||
-                 ((ti.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-                  (ti.ReparseTag == IO_REPARSE_TAG_SYMLINK || ti.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT));
-    CloseHandle(h);
-    return linked;
-}
-/* The real file a link leads to, in UTF-8 as the atomic store takes it; NULL when it cannot be reached. */
-static char *runner_sram_win_target(const char *path)
-{
-    HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return NULL;
-    char *real = NULL;
-    DWORD cap = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
-    wchar_t *wide = cap ? malloc(cap * sizeof *wide) : NULL;
-    DWORD n = wide ? GetFinalPathNameByHandleW(h, wide, cap, FILE_NAME_NORMALIZED) : 0;
-    if (n && n < cap) {
-        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
-        real = bytes ? malloc((size_t)bytes) : NULL;
-        if (real && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, real, bytes, NULL, NULL)) {
-            free(real);
-            real = NULL;
-        }
-    }
-    free(wide);
-    CloseHandle(h);
-    return real;
-}
-#else
+#ifndef _WIN32
 /* 1 stored, 0 failed (the destination is unchanged), -1 the destination became a link before the rename (nothing
  * renamed, the temp removed). */
 static int runner_sram_store_at(const char *path, const void *data, size_t n)
@@ -2014,8 +1978,8 @@ static int runner_sram_store(const char *path, const void *data, size_t n)
     }
     return 0;
 #else
-    if (!runner_sram_win_linked(path)) return genesis_atomic_file_store(path, data, n);
-    char *real = runner_sram_win_target(path);
+    if (!host_link_win_linked(path)) return genesis_atomic_file_store(path, data, n);
+    char *real = host_link_win_target(path);
     if (!real) {
         fprintf(stderr, "[SRAM] %s is a link whose target cannot be reached; not stored\n", path);
         return 0;
@@ -2099,7 +2063,7 @@ static void runner_sram_keep_refused(const char *why)
     /* A link's target is never moved aside (link() on a link differs between Linux and macOS and
      * can fail with EXDEV); saves are off, so the link and its target stay as they are. */
 #ifdef _WIN32
-    const int linked = runner_sram_win_linked(s_sram_path);
+    const int linked = host_link_win_linked(s_sram_path);
 #else
     struct stat lst;
     const int linked = lstat(s_sram_path, &lst) == 0 && S_ISLNK(lst.st_mode);
@@ -2144,8 +2108,8 @@ static void runner_sram_keep_refused(const char *why)
 static int runner_sram_link_refused(void)
 {
 #ifdef _WIN32
-    if (!runner_sram_win_linked(s_sram_path)) return 0;   /* absent or not openable: fopen decides, as before */
-    char *real = runner_sram_win_target(s_sram_path);
+    if (!host_link_win_linked(s_sram_path)) return 0;   /* absent or not openable: fopen decides, as before */
+    char *real = host_link_win_target(s_sram_path);
     if (real) { free(real); return 0; }
     s_sram_active = 0;
     fprintf(stderr, "[SRAM] save file %s is a link whose target cannot be reached; this session will NOT write "
