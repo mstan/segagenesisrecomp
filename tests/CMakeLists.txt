@@ -253,6 +253,8 @@ add_test(NAME load_hold COMMAND load_hold_test)
 
 add_executable(owner_review_test runtime/owner_review_test.c)
 target_include_directories(owner_review_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+# The bridge is compiled only into review builds (cmd_server_stub.c).
+target_compile_definitions(owner_review_test PRIVATE GENESIS_REVIEW_INTERFACE=1)
 if(WIN32)
     target_link_libraries(owner_review_test PRIVATE ws2_32)
 endif()
