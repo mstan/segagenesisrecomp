@@ -77,12 +77,18 @@ static int gp_device_index(SDL_JoystickID jid)
 #define GP_DEVICE_ID gp_device_id
 #define GP_DEVICE_IS_GAMEPAD(index) SDL_IsGamepad(gp_device_id(index))
 #define GP_DEVICE_OPEN(index) SDL_OpenGamepad(gp_device_id(index))
+#define GP_DEVICE_GUID(index) SDL_GetJoystickGUIDForID(gp_device_id(index))
+#define GP_DEVICE_NAME(index) SDL_GetGamepadNameForID(gp_device_id(index))
+#define GP_GUID_STRING SDL_GUIDToString
 #define GP_JID_INVALID(jid) jid == 0
 #else
 #define GP_DEVICE_COUNT SDL_NumJoysticks
 #define GP_DEVICE_ID SDL_JoystickGetDeviceInstanceID
 #define GP_DEVICE_IS_GAMEPAD SDL_IsGameController
 #define GP_DEVICE_OPEN SDL_GameControllerOpen
+#define GP_DEVICE_GUID SDL_JoystickGetDeviceGUID
+#define GP_DEVICE_NAME SDL_GameControllerNameForIndex
+#define GP_GUID_STRING SDL_JoystickGetGUIDString
 #define GP_JID_INVALID(jid) jid < 0
 #endif
 
@@ -153,11 +159,7 @@ static int model_matches(int index, const char *guid)
 {
     char text[33];
     if (!guid || !*guid || !GP_DEVICE_IS_GAMEPAD(index)) return 0;
-#if GENESIS_SDL3
-    SDL_GUIDToString(SDL_GetJoystickGUIDForID(gp_device_id(index)), text, sizeof text);
-#else
-    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), text, sizeof text);
-#endif
+    GP_GUID_STRING(GP_DEVICE_GUID(index), text, sizeof text);
     return !SDL_strcasecmp(text, guid);
 }
 
@@ -225,11 +227,11 @@ static void copy_text(char *dst, size_t size, const char *src)
 static int identity_at(int index, int want_serial, GamepadIdentity *out)
 {
     SDL_memset(out, 0, sizeof *out);
-    if (!SDL_IsGameController(index)) return 0;
-    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(index), out->guid, sizeof out->guid);
-    copy_text(out->name, sizeof out->name, SDL_GameControllerNameForIndex(index));
+    if (!GP_DEVICE_IS_GAMEPAD(index)) return 0;
+    GP_GUID_STRING(GP_DEVICE_GUID(index), out->guid, sizeof out->guid);
+    copy_text(out->name, sizeof out->name, GP_DEVICE_NAME(index));
     if (want_serial) {
-        SDL_GameController *c = SDL_GameControllerOpen(index);
+        SDL_GameController *c = GP_DEVICE_OPEN(index);
         if (c) {
             copy_text(out->serial, sizeof out->serial, SDL_GameControllerGetSerial(c));
             SDL_GameControllerClose(c);
@@ -248,7 +250,7 @@ static uint32_t instance_for_identity(const PlayerInput *player, int *exact)
     copy_text(want.name, sizeof want.name, player->gamepad_name);
     copy_text(want.serial, sizeof want.serial, player->gamepad_serial);
     want.order = player->gamepad_order;
-    for (int i = 0, count = SDL_NumJoysticks(); i < count && n < MAX_CANDIDATES; ++i)
+    for (int i = 0, count = GP_DEVICE_COUNT(); i < count && n < MAX_CANDIDATES; ++i)
         if (identity_at(i, want.serial[0] != 0, &cand[n])) index[n++] = i;
     const int pick = gamepad_identity_pick(&want, cand, n);
     if (pick < 0) return 0;
@@ -266,7 +268,7 @@ static void remember_identity(PlayerInput *player, unsigned port, int chosen)
     SDL_GameController *c = s_pad[port];
     char guid[33];
     if (!c || (!chosen && (player->gamepad_serial[0] || player->gamepad_name[0]))) return;
-    SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(c)), guid, sizeof guid);
+    GP_GUID_STRING(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(c)), guid, sizeof guid);
     if (SDL_strcasecmp(guid, player->gamepad_guid)) return;
     copy_text(player->gamepad_name, sizeof player->gamepad_name, SDL_GameControllerName(c));
     copy_text(player->gamepad_serial, sizeof player->gamepad_serial, SDL_GameControllerGetSerial(c));

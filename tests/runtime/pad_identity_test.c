@@ -1,8 +1,30 @@
 #define SDL_MAIN_HANDLED 1
-#include <SDL2/SDL.h>
+#include "../../runner/sdl_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Virtual pads: SDL2 returns a device index (>= 0), SDL3 an instance id
+ * (0 on failure). */
+#if GENESIS_SDL3
+static int attach_virtual_pad(void)
+{
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD; desc.naxes = 6; desc.nbuttons = 15;
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    return id ? (int)id : -1;
+}
+#define ATTACH_VIRTUAL_PAD() attach_virtual_pad()
+#define DEVICE_GUID_STRING(pad, text, size) SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad), text, size)
+/* SDL3 returns bool here; keep the SDL2 0-on-success checks below. */
+#undef SDL_JoystickSetVirtualButton
+#define SDL_JoystickSetVirtualButton(joystick, button, value) \
+    GENESIS_SDL_RC(SDL_SetJoystickVirtualButton(joystick, button, value))
+#undef SDL_GameControllerGetSerial   /* an old name; test_serial below */
+#else
+#define ATTACH_VIRTUAL_PAD() SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0)
+#define DEVICE_GUID_STRING(pad, text, size) SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(pad), text, size)
+#endif
 /* Virtual pads report no serial. Give each one a serial by instance id, so
  * two identical models differ only by serial, as two physical pads do. */
 static SDL_JoystickID serial_jid[2];
@@ -97,22 +119,31 @@ int main(int argc, char **argv)
     const char *path = argv[1];
     rank_and_pick();
 
-    SDL_SetMainReady();
+    GENESIS_SDL_SET_MAIN_READY();
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x0000/0x0000");
-    CHECK(!SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS));
+    CHECK(!GENESIS_SDL_RC(SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS)));
     /* Two pads of one model; A was plugged first. */
-    int da = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
-    int db = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
+    int da = ATTACH_VIRTUAL_PAD();
+    int db = ATTACH_VIRTUAL_PAD();
     CHECK(da >= 0 && db >= 0);
     SDL_Joystick *a = SDL_JoystickOpen(da), *b = SDL_JoystickOpen(db);
     CHECK(a && b);
     serial_jid[0] = SDL_JoystickInstanceID(a); serial_text[0] = "SERIAL-A";
     serial_jid[1] = SDL_JoystickInstanceID(b); serial_text[1] = "SERIAL-B";
     char guid[33];
-    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(da), guid, sizeof guid);
+    DEVICE_GUID_STRING(da, guid, sizeof guid);
     char guid_b[33];
-    SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(db), guid_b, sizeof guid_b);
+    DEVICE_GUID_STRING(db, guid_b, sizeof guid_b);
     CHECK(!strcmp(guid, guid_b));
+    /* The lookup reads what an open pad reports: model, name and serial. */
+    int listed = 0;
+    for (int i = 0, n = GP_DEVICE_COUNT(); i < n; ++i) {
+        GamepadIdentity seen;
+        if (!identity_at(i, 1, &seen)) continue;
+        CHECK(!strcmp(seen.guid, guid) && !strcmp(seen.name, SDL_JoystickName(a)));
+        CHECK(!strcmp(seen.serial, listed++ ? "SERIAL-B" : "SERIAL-A"));
+    }
+    CHECK(listed == 2);
 
     /* A first assignment remembers the opened pad's serial and name. */
     input_map_init_defaults();
