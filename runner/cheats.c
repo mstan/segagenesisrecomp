@@ -3,7 +3,6 @@
 #include "cheats.h"
 
 #include <ctype.h>
-#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +19,7 @@
 
 #include "include/genesis_host_mem.h"   /* glue_poke8 / glue_poke16 */
 #include "host_atomic_file.h"
+#include "host_link.h"
 
 extern uint8_t g_rom[0x400000];
 extern uint8_t g_ram[0x10000];   /* Genesis work RAM $FF0000-$FFFFFF, 68K byte order */
@@ -438,28 +438,19 @@ static int save_file(int src)
                      s_cheats[i].enabled ? "true" : "false");
             ok = text_add(&text, &len, &cap, out);
         }
-#ifndef _WIN32
     /* A cheat file that is a symbolic link is stored beside its target, so the
      * rename keeps the link (the store itself does not resolve links). A link
-     * that cannot be resolved fails the save: nothing is stored at its path. */
-    struct stat st;
-    char *real = NULL;
-    if (ok && lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
-        real = realpath(path, NULL);
-        if (!real) {
-            fprintf(stderr, "[cheats] could not resolve the cheat file link %s (%s); not saved\n", path,
-                    strerror(errno));
-            ok = 0;
-        }
+     * that cannot be resolved fails the save: nothing is stored at its path.
+     * The store takes UTF-8, as the link's target already is; path comes from
+     * GetModuleFileNameA/argv, in the ANSI code page on Windows. */
+    char *dst = NULL;
+    if (ok && !host_link_target(path, &dst)) {
+        fprintf(stderr, "[cheats] could not resolve the cheat file link %s; not saved\n", path);
+        ok = 0;
     }
-    ok = ok && genesis_atomic_file_store(real ? real : path, text, len);
-    free(real);
-#else
-    /* The store takes UTF-8; path comes from GetModuleFileNameA/argv, in the ANSI code page. */
-    char *utf8 = ok ? genesis_native_path_to_utf8(path) : NULL;
-    ok = ok && utf8 && genesis_atomic_file_store(utf8, text, len);
-    free(utf8);
-#endif
+    if (ok && !dst) dst = genesis_native_path_to_utf8(path);
+    ok = ok && dst && genesis_atomic_file_store(dst, text, len);
+    free(dst);
     free(text);
     if (ok) s_dirty[src] = 0;
     return ok;

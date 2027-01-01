@@ -2,7 +2,9 @@
  * name is not ASCII ("José"). On Windows the folder is named in the ANSI code
  * page, as the runner's paths are (init_exe_dir takes GetModuleFileNameA), and
  * the narrow fopen that reads the file takes that encoding; elsewhere the name
- * is UTF-8. Skipped (77) when the Windows code page cannot write the name. No
+ * is UTF-8. Skipped (77) when the Windows code page cannot write the name. A
+ * cheat file that is a symbolic link stays one and its target is updated, where
+ * the account may create links (cheats_save_test covers it on POSIX too). No
  * ROM; files under the directory given on the command line only. */
 #include "cheats.h"
 
@@ -18,6 +20,7 @@
 #define make_dir(p) _mkdir(p)
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define make_dir(p) mkdir((p), 0755)
 #endif
 
@@ -75,6 +78,33 @@ int main(int argc, char **argv)
     char *after = slurp(db);
     CHECK(after && strstr(after, "cheat0_enable = true\n"));
     free(after);
+
+    char real_db[1300];
+    snprintf(real_db, sizeof real_db, "%s/real.cht", dir);
+    remove(real_db);
+    CHECK(rename(db, real_db) == 0);
+#ifdef _WIN32
+    char full[1400];
+    CHECK(GetFullPathNameA(real_db, sizeof full, full, NULL));
+    int linked = CreateSymbolicLinkA(db, full, 0x2 /* ALLOW_UNPRIVILEGED_CREATE */) != 0;
+#else
+    int linked = symlink("../real.cht", db) == 0;
+#endif
+    if (linked) {
+        genesis_cheats_set_enabled(0, 0);
+        CHECK(genesis_cheats_save() == 1);
+#ifdef _WIN32
+        CHECK(GetFileAttributesA(db) & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+        struct stat st;
+        CHECK(lstat(db, &st) == 0 && S_ISLNK(st.st_mode));
+#endif
+        after = slurp(real_db);
+        CHECK(after && strstr(after, "cheat0_enable = false\n"));
+        free(after);
+    } else printf("the link case was skipped: this account cannot create symbolic links\n");
+    CHECK(remove(db) == 0);
+    remove(real_db);
     printf("cheats_save_path: all cases passed\n");
     return 0;
 }

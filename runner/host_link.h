@@ -9,7 +9,7 @@
 /* 1 when the handle (opened with FILE_FLAG_OPEN_REPARSE_POINT, then closed here) is a symbolic link or junction, or
  * its reparse tag cannot be read; 0 when the open failed (absent or not openable: fopen or the store decides, as
  * before) or another kind of file (cloud-files placeholders included). */
-static int host_link_win_handle_linked(HANDLE h)
+static inline int host_link_win_handle_linked(HANDLE h)
 {
     if (h == INVALID_HANDLE_VALUE) return 0;
     FILE_ATTRIBUTE_TAG_INFO ti;
@@ -20,14 +20,14 @@ static int host_link_win_handle_linked(HANDLE h)
     return linked;
 }
 /* As host_link_win_handle_linked, for a path in the ANSI code page (as fopen takes it). */
-static int host_link_win_linked(const char *path)
+static inline int host_link_win_linked(const char *path)
 {
     return host_link_win_handle_linked(
         CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL));
 }
 /* As host_link_win_linked, for a UTF-16 path. */
-static int host_link_win_linked_wide(const wchar_t *path)
+static inline int host_link_win_linked_wide(const wchar_t *path)
 {
     return host_link_win_handle_linked(
         CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -35,7 +35,7 @@ static int host_link_win_linked_wide(const wchar_t *path)
 }
 /* A UTF-8 path (as host_link_win_target returns it) in UTF-16, which the caller frees; NULL when it is not valid
  * UTF-8 or memory runs out. The narrow calls (fopen, MoveFileExA) would read it in the ANSI code page. */
-static wchar_t *host_link_win_wide(const char *utf8)
+static inline wchar_t *host_link_win_wide(const char *utf8)
 {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
     wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof *wide) : NULL;
@@ -46,7 +46,7 @@ static wchar_t *host_link_win_wide(const char *utf8)
     return wide;
 }
 /* The real file a link leads to, in UTF-8 as the atomic store takes it; NULL when it cannot be reached. */
-static char *host_link_win_target(const char *path)
+static inline char *host_link_win_target(const char *path)
 {
     HANDLE h = CreateFileA(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -71,7 +71,7 @@ static char *host_link_win_target(const char *path)
 #include <sys/stat.h>
 #endif
 /* 1 when path itself is a link now (POSIX lstat; Windows as host_link_win_linked). */
-static int host_link_present(const char *path)
+static inline int host_link_present(const char *path)
 {
 #ifdef _WIN32
     return host_link_win_linked(path);
@@ -83,7 +83,7 @@ static int host_link_present(const char *path)
 /* Where a store to path goes. 1: *real is NULL (not a link: store at path) or the link's real target, which the
  * caller frees. 0: path is a link whose target cannot be reached (dangling, looping or unreadable; POSIX sets
  * errno); nothing may be stored, so the link stays as it is. Only the last path component counts. */
-static int host_link_target(const char *path, char **real)
+static inline int host_link_target(const char *path, char **real)
 {
     *real = NULL;
     if (!host_link_present(path)) return 1;
