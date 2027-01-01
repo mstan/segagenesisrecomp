@@ -563,6 +563,17 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/src/recomp_launcher.h")
     add_test(NAME video_mod COMMAND video_mod_test "${CMAKE_CURRENT_BINARY_DIR}/video-mod-test.ini")
 endif()
 
+# A failed settings save keeps the previous file. RLIMIT_FSIZE injects the
+# mid-write failure, so this is POSIX only.
+if(NOT WIN32)
+    add_executable(app_config_save_test runtime/app_config_save_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/app_config.c")
+    target_compile_definitions(app_config_save_test PRIVATE GENESIS_PRELOADED_MODS_STUBS=1)
+    target_include_directories(app_config_save_test PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../runner"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon")
+    add_test(NAME app_config_save COMMAND app_config_save_test "${CMAKE_CURRENT_BINARY_DIR}/app-config-save-test.ini")
+endif()
+
 add_executable(console_capture_test runtime/console_capture_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/console_capture.c")
 target_include_directories(console_capture_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
 if(NOT WIN32)
