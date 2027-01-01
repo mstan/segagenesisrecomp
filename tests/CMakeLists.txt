@@ -574,6 +574,16 @@ if(NOT WIN32)
     add_test(NAME app_config_save COMMAND app_config_save_test "${CMAKE_CURRENT_BINARY_DIR}/app-config-save-test.ini")
 endif()
 
+add_executable(app_config_store_test runtime/app_config_store_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/app_config.c")
+target_compile_definitions(app_config_store_test PRIVATE GENESIS_PRELOADED_MODS_STUBS=1)
+if(NOT WIN32)
+    target_compile_definitions(app_config_store_test PRIVATE fchmod=app_config_test_fchmod)
+endif()
+target_include_directories(app_config_store_test PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../runner"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/external/clowncommon")
+add_test(NAME app_config_store COMMAND app_config_store_test "${CMAKE_CURRENT_BINARY_DIR}/app-config-store-test.ini")
+
 add_executable(console_capture_test runtime/console_capture_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/console_capture.c")
 target_include_directories(console_capture_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
 if(NOT WIN32)

@@ -12,7 +12,9 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #else
 #include <errno.h>
 #include <limits.h>
@@ -433,7 +435,7 @@ static int config_link_final(const char *path, char *out, size_t cap)
 #endif
 /* No state is shared between saves: the temporary name is built only from
  * locals (process id, a clock reading, the retry index), and uniqueness comes
- * from the exclusive create (O_EXCL / "wbx"), not from the name. A name that
+ * from the exclusive create (O_EXCL / _O_EXCL), not from the name. A name that
  * already exists is skipped, never reused. Two concurrent saves therefore each
  * write a complete file of their own and the last rename wins. */
 int app_config_save(const char *path)
@@ -456,7 +458,10 @@ int app_config_save(const char *path)
         LARGE_INTEGER now;QueryPerformanceCounter(&now);
         if (snprintf(tmp, sizeof tmp, "%s.tmp.%lu.%llx.%d", dst, (unsigned long)GetCurrentProcessId(),
                      (unsigned long long)now.QuadPart, attempt) >= (int)sizeof tmp) return 0;
-        f = fopen(tmp, "wbx"); /* exclusive: never an existing file */
+        /* Exclusive: never an existing file. Not fopen's "x": msvcrt, which MinGW
+         * builds use, refuses that mode (EINVAL) and no save would succeed. */
+        int fd = _open(tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+        if (fd >= 0 && !(f = _fdopen(fd, "wb"))) { _close(fd); remove(tmp); return 0; }
     }
     if (!f) return 0;
     if (config_save_to(f, dst, tmp)) return 1;
@@ -480,9 +485,9 @@ int app_config_save(const char *path)
         if (fd < 0 && errno != EEXIST) return 0;
     }
     if (fd < 0) return 0;
-    if (stat(dst, &tst) == 0) {
-        if (fchmod(fd, tst.st_mode & 07777) != 0) { close(fd); remove(tmp); return 0; }
-    }
+    /* Best effort: a file system without modes (exFAT, the Switch SD card)
+     * refuses fchmod, and that must not lose the settings. */
+    if (stat(dst, &tst) == 0) (void)fchmod(fd, tst.st_mode & 07777);
     if (!(f = fdopen(fd, "wb"))) { close(fd); remove(tmp); return 0; }
     if (config_save_to(f, dst, tmp)) return 1;
 #endif
