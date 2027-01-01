@@ -103,10 +103,10 @@ function(genesisrecomp_macos_bundle target)
 
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND "${CMAKE_COMMAND}"
-            "-DGENESIS_APP_BUNDLE=$<TARGET_BUNDLE_DIR:${target}>"
-            "-DGENESIS_ADHOC_SIGN=$<BOOL:${GENESIS_MACOS_ADHOC_SIGN}>"
-            "-DGENESIS_RUNTIME_LIBRARIES=$<JOIN:${_runtime_libraries},|>"
-            -P "${_module_dir}/GenesisFixupMacOSBundle.cmake"
+            "-DRECOMP_APP_BUNDLE=$<TARGET_BUNDLE_DIR:${target}>"
+            "-DRECOMP_ADHOC_SIGN=$<BOOL:${GENESIS_MACOS_ADHOC_SIGN}>"
+            "-DRECOMP_RUNTIME_LIBRARIES=$<JOIN:${_runtime_libraries},|>"
+            -P "${_module_dir}/../external/shared-cores/recomp-platform-core/macos/fixup_bundle.cmake"
         COMMENT "Embedding and signing ${GMB_BUNDLE_NAME}.app"
         VERBATIM)
 endfunction()
