@@ -567,6 +567,23 @@ if(NOT WIN32)
 endif()
 add_test(NAME console_capture COMMAND console_capture_test "${CMAKE_CURRENT_BINARY_DIR}/console-capture-test.txt")
 
+# POSIX only: the failed save is injected with RLIMIT_FSIZE.
+if(NOT WIN32)
+    add_executable(cheats_save_test runtime/cheats_save_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/cheats.c"
+        "${CMAKE_CURRENT_LIST_DIR}/../runner/host_atomic_file.c")
+    target_include_directories(cheats_save_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+    # Fault hooks (fgets, ferror, fclose, realpath) for cheats.c; see the header.
+    target_compile_options(cheats_save_test PRIVATE
+        -include "${CMAKE_CURRENT_LIST_DIR}/runtime/cheats_save_faults.h")
+    add_test(NAME cheats_save COMMAND cheats_save_test "${CMAKE_CURRENT_BINARY_DIR}/cheats-save-test")
+endif()
+# A cheat file in a folder with a non-ASCII name (ANSI code page on Windows).
+add_executable(cheats_save_path_test runtime/cheats_save_path_test.c "${CMAKE_CURRENT_LIST_DIR}/../runner/cheats.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../runner/host_atomic_file.c")
+target_include_directories(cheats_save_path_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+add_test(NAME cheats_save_path COMMAND cheats_save_path_test "${CMAKE_CURRENT_BINARY_DIR}/cheats-save-path-test")
+set_tests_properties(cheats_save_path PROPERTIES SKIP_RETURN_CODE 77)
+
 set(RECOMP_SRC "${CMAKE_CURRENT_LIST_DIR}/../recompiler/src")
 add_executable(main_cpu_clock_test runtime/main_cpu_clock_test.c)
 if(MSVC)
