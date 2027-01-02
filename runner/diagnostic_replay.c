@@ -13,10 +13,18 @@
 #include <string.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <process.h>
 #define make_dir(p) _mkdir(p)
+#define make_private_dir(p) _mkdir(p)
+#define remove_dir(p) _rmdir(p)
+#define process_id() _getpid()
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define make_dir(p) mkdir(p, 0755)
+#define make_private_dir(p) mkdir(p, 0700)
+#define remove_dir(p) rmdir(p)
+#define process_id() getpid()
 #endif
 #if RECOMP_LAUNCHER
 #include "recomp_launcher.h"
@@ -38,6 +46,7 @@ static GenesisReplayWriter *writer;
 static FILE *stream, *states;
 static int active, playing, failed, finished, pending, initialized;
 static char path[1280], folder[1024], effective[16384];
+static char scratch[1100];
 static size_t text_bytes, state_bytes, cache_bytes;
 static unsigned executions;
 static uint64_t key_id;
@@ -487,6 +496,41 @@ void genesis_replay_sram_flushed(void) {
   if(active)line("P\n");
 }
 
+/* Playback passes recorded states through real files, because the runner's own
+ * loader and writer are what it replays. They live in a folder this playback
+ * made: creating a folder fails when the name is taken, by a link too, so
+ * nothing the player has is ever opened, replaced or removed. A game's save may
+ * only finish some ticks after its W row, so the folder stays until shutdown. */
+static const char *const scratch_names[] = {"loaded-state.bin", "saved-state.bin"};
+static int scratch_file(unsigned which, char *name, size_t cap) {
+  for (unsigned i = 0; !*scratch; ++i) {
+    snprintf(scratch, sizeof scratch, "%s/replay-%lu-%u.tmp", folder,
+             (unsigned long)process_id(), i);
+    if (!make_private_dir(scratch))
+      break;
+    *scratch = 0;
+    if (errno != EEXIST || i == 9999) {
+      fprintf(stderr, "[feedback-replay] cannot create a working folder in %s: %s\n",
+              folder, strerror(errno));
+      return 0;
+    }
+  }
+  snprintf(name, cap, "%s/%s", scratch, scratch_names[which]);
+  return 1;
+}
+static void scratch_remove(void) {
+  char name[1200];
+  if (!*scratch)
+    return;
+  for (unsigned i = 0; i < 2; ++i)
+    if (scratch_file(i, name, sizeof name))
+      remove(name);
+  if (remove_dir(scratch))
+    fprintf(stderr, "[feedback-replay] could not remove %s: %s\n", scratch,
+            strerror(errno));
+  *scratch = 0;
+}
+
 static int playback_command(char *row, size_t cap) {
   unsigned long long id;
   unsigned count;
@@ -556,23 +600,22 @@ static int playback_command(char *row, size_t cap) {
       if (!read_snapshot(&b, &n))
         break;
       char name[1200];
-      snprintf(name, sizeof name, "%s/replay-loaded-state.bin", folder);
-      FILE *f = fopen(name, "wb");
+      FILE *f = scratch_file(0, name, sizeof name) ? fopen(name, "wb") : NULL;
       int ok = f && fwrite(b, 1, n, f) == n;
       free(b);
       if (f && fclose(f))
         ok = 0;
       if (ok)
         ok = runner_load_state_file(name);
-      remove(name);
+      if (f)
+        remove(name);
       if (!ok)
         break;
       continue;
     }
     if (!strcmp(row, "W\n")) {
       char name[1200];
-      snprintf(name, sizeof name, "%s/replay-saved-state.bin", folder);
-      if (!runner_save_state_file(name))
+      if (!scratch_file(1, name, sizeof name) || !runner_save_state_file(name))
         break;
       continue;
     }
@@ -717,6 +760,7 @@ void genesis_replay_shutdown(void) {
   if (states)
     fclose(states);
   stream = states = NULL;
+  scratch_remove();
   if (keys)
     for (unsigned i = 0; i <= key_count; ++i) {
       free(keys[i].blob);free(keys[i].presentation);

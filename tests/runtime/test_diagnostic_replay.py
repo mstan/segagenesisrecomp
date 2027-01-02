@@ -29,6 +29,28 @@ def main():
         run("record", root)
         assert module.inspect(replay)
         assert "all 30 recorded executions matched" in run("play", root, replay)
+        # Playback leaves the player's files alone, whatever they are called:
+        # a plain file or a link at the names it once used for its own states.
+        names = ("replay-loaded-state.bin", "replay-saved-state.bin")
+        precious = root / "precious"; precious.mkdir()
+        for kind in ("file", "link"):
+            for name in names:
+                (precious / name).write_bytes(b"player's " + name.encode())
+                if kind == "file":
+                    shutil.copy(precious / name, root / name)
+                    continue
+                (root / name).unlink()
+                try:
+                    (root / name).symlink_to(precious / name)
+                except OSError:  # Windows without the right to make symbolic links
+                    os.link(precious / name, root / name)
+            before = {p: (p.is_symlink(), p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+            assert "all 30 recorded executions matched" in run("play", root, replay)
+            after = {p: (p.is_symlink(), p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+            assert before == after, (kind, {p.name for p in before if before[p] != after.get(p)}, set(after) - set(before))
+            assert sorted(p.name for p in root.iterdir() if p.is_dir()) == ["logs", "precious"]
+        for name in names:
+            (root / name).unlink()
         original = replay.read_text()
         # A broken state hash is an actual divergence, not a successful replay.
         damaged = original.replace("H 1 ", "H 1 deadbeef ", 1)
