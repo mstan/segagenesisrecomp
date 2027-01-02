@@ -1,5 +1,7 @@
 # Mechanical Windows release assembly. Title payload/provenance audits run first.
-. "$PSScriptRoot/RuntimeDllClosure.ps1"
+$platformCore = Join-Path $PSScriptRoot '../../external/shared-cores/recomp-platform-core/windows'
+. (Join-Path $platformCore 'RuntimeDllClosure.ps1')
+. (Join-Path $platformCore 'Archive.ps1')
 
 function Assert-GenesisReleaseBuild {
   param([Parameter(Mandatory = $true)][string]$BuildDir)
@@ -34,38 +36,10 @@ function Write-GenesisReleaseArchive {
       throw "Forbidden release file: $rel"
     }
   }
-  Add-Type -AssemblyName System.IO.Compression
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
   $archivePath = [IO.Path]::GetFullPath($Archive)
   [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($archivePath)) | Out-Null
-  $pending = "$archivePath.pending-$([Guid]::NewGuid().ToString('N'))"
-  $zip = [IO.Compression.ZipFile]::Open($pending, [IO.Compression.ZipArchiveMode]::Create)
-  try {
-    foreach ($file in $files) {
-      $entry = $file.FullName.Substring($stage.Length + 1).Replace('\', '/')
-      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-        $zip, $file.FullName, $entry, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
-    }
-  } finally { $zip.Dispose() }
-  $zip = [IO.Compression.ZipFile]::OpenRead($pending)
-  try {
-    if ($zip.Entries.Count -ne $files.Count) { throw 'ZIP entry count mismatch' }
-    foreach ($entry in $zip.Entries) {
-      if ($entry.FullName.Contains('\') -or $entry.FullName.StartsWith('/') -or
-          $entry.FullName -match '(^|/)\.\.(/|$)') { throw "Unsafe ZIP path: $($entry.FullName)" }
-      $source = Join-Path $stage $entry.FullName
-      $sha = [Security.Cryptography.SHA256]::Create()
-      $stream = $entry.Open()
-      try { $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
-      finally { $stream.Dispose(); $sha.Dispose() }
-      if ($actual -ne (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash) {
-        throw "ZIP content mismatch: $($entry.FullName)"
-      }
-    }
-  } finally { $zip.Dispose() }
-  # Replace only after the new archive has been read and checked.
-  Move-Item -LiteralPath $pending -Destination $archivePath -Force
-  $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  New-VerifiedReleaseArchive -Stage $stage -Zip $archivePath
+  $hash = (Get-FileSha256 $archivePath).ToLowerInvariant()
   [IO.File]::WriteAllText("$archivePath.sha256", "$hash  $([IO.Path]::GetFileName($archivePath))`n", (New-Object Text.UTF8Encoding($false)))
   Write-Host "Built $archivePath ($($files.Count) files); SHA256 $hash"
 }
